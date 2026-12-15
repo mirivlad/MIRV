@@ -40,7 +40,7 @@ func jsonResponse(w http.ResponseWriter, code int, value any) {
 	_ = json.NewEncoder(w).Encode(value)
 }
 
-func handler(ping func(context.Context) error) http.Handler {
+func handler(ping func(context.Context) error, identities ...*identity) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -60,6 +60,9 @@ func handler(ping func(context.Context) error) http.Handler {
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusOK, map[string]any{"application": "M.I.R.V.", "stage": "foundation", "build": metadata()})
 	})
+	for _, identity := range identities {
+		identity.register(mux)
+	}
 	return mux
 }
 
@@ -128,7 +131,11 @@ func run() error {
 		return errors.New("could not initialize database pool")
 	}
 	defer pool.Close()
-	srv := &http.Server{Addr: ":" + port, Handler: handler(func(ctx context.Context) error { return ready(ctx, pool) }), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20}
+	identity, err := newIdentity(pool, envDefault("MIRV_PUBLIC_ORIGIN", "http://localhost:8080"))
+	if err != nil {
+		return err
+	}
+	srv := &http.Server{Addr: ":" + port, Handler: handler(func(ctx context.Context) error { return ready(ctx, pool) }, identity), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20}
 	finished := make(chan error, 1)
 	go func() { finished <- srv.ListenAndServe() }()
 	log.Printf("MIRV %s listening on port %s", version, port)
@@ -167,6 +174,12 @@ func main() {
 	}
 	if len(os.Args) == 2 && os.Args[1] == "migrate" {
 		if err := migrate(); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "bootstrap" {
+		if err := bootstrap(); err != nil {
 			log.Fatal(err)
 		}
 		return

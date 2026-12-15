@@ -9,6 +9,7 @@ services:
       MIRV_DB_USER: mirv_runtime
       MIRV_DB_PASSWORD: ${MIRV_DB_PASSWORD:?Set a strong database password}
       MIRV_DB_SSLMODE: disable
+      MIRV_PUBLIC_ORIGIN: ${MIRV_PUBLIC_ORIGIN:-http://localhost:8080}
     depends_on:
       db:
         condition: service_healthy

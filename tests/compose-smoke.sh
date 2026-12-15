@@ -6,6 +6,8 @@ export MIRV_IMAGE="mirv:foundation-smoke"
 export MIRV_DB_PASSWORD="$(openssl rand -hex 24)"
 export MIRV_DB_OWNER_PASSWORD="$(openssl rand -hex 24)"
 export MIRV_PORT=0
+export MIRV_PUBLIC_ORIGIN=http://localhost:8080
+export MIRV_TEST_ADMIN_PASSWORD="$(openssl rand -hex 24)"
 export MIRV_BIND=127.0.0.1
 export MIRV_COMMIT="$(git rev-parse HEAD)"
 export MIRV_BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -23,7 +25,19 @@ curl --fail --silent "$base/readyz" | grep -q '"status":"ready"'
 curl --fail --silent "$base/api/v1/build" | python3 -c 'import json,os,sys; x=json.load(sys.stdin); assert x["commit"]==os.environ["MIRV_COMMIT"]; assert x["built_at"]==os.environ["MIRV_BUILT_AT"]; assert x["repository"]=="https://github.com/mirivlad/MIRV"'
 test "$( "${dc[@]}" exec -T app id -u )" = 65532
 echo 'PASS: health, PostgreSQL readiness, build metadata and non-root user'
+printf '{"username":"rootadmin","password":"%s"}' "$MIRV_TEST_ADMIN_PASSWORD" | "${dc[@]}" run --rm --no-deps -T migrate bootstrap
+if printf '{"username":"another","password":"%s"}' "$MIRV_TEST_ADMIN_PASSWORD" | "${dc[@]}" run --rm --no-deps -T migrate bootstrap; then echo 'Second bootstrap unexpectedly succeeded' >&2; exit 1; fi
 source tests/schema-smoke.sh
+export MIRV_TEST_BASE="$base"
+python3 tests/identity-smoke.py
+test "$(owner_sql -c "SELECT count(*) FROM mirv.audit_events WHERE action='organization.create'")" = 1
+test "$(runtime_sql -c "SELECT has_table_privilege(current_user,'mirv_auth.credentials','SELECT')")" = f
+test "$(runtime_sql -c "SELECT has_table_privilege(current_user,'mirv_auth.sessions','SELECT')")" = f
+owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp(),attempts=30"
+test "$(runtime_sql -c 'SELECT mirv_auth.consume_login_budget()')" = f
+owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
+test "$(runtime_sql -c 'SELECT mirv_auth.consume_login_budget()')" = t
+echo 'PASS: identity table privileges, organization audit and persistent login budget'
 "${dc[@]}" stop db
 test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$base/readyz")" = 503
 test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$base/healthz")" = 200

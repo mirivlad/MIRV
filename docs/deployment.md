@@ -17,3 +17,17 @@ For a fresh dedicated PostgreSQL instance, set two distinct strong random passwo
 The migrate job exits on success; the application starts only after it succeeds. The job must run again for each schema upgrade. Readiness fails for unknown or modified migrations and unsafe runtime privileges. Database traffic stays on the private Compose network; external PostgreSQL requires a separately designed TLS configuration and dedicated credentials. Do not share this role across instances.
 
 This is an unreleased scaffold; existing pre-migration experimental volumes have no supported upgrade path. Do not delete existing data to change roles or passwords. Backup and plan any actual migration separately. Portainer Standalone deployment itself is still to be verified. No public release image exists.
+
+## Local administrator and public origin
+
+Set MIRV_PUBLIC_ORIGIN to the exact external origin, e.g. https://mirv.example.org (no trailing slash). Use HTTPS behind a trusted reverse proxy. Default http://localhost:8080 is development-only; do not expose that configuration to a network.
+
+After successful migration, create the first administrator using the one-shot service (stdin JSON, not command-line arguments or environment variables):
+
+```sh
+docker compose run --rm --no-deps -T migrate bootstrap
+```
+
+Provide one JSON object containing username and password on stdin using a trusted local terminal or secret-input workflow. Usernames are lowercase ASCII letters/digits with dot, underscore or hyphen; password at least 12 bytes. Do not put actual credentials into shell history, logs or repository. The command refuses if a user already exists. It does not change or reset existing users. Account recovery/MFA and web setup are not implemented yet.
+
+For Portainer, the same command may be executed through an authorized Compose client on the host using the stack configuration. Do not expose the migration service to the web. A Portainer-only first-run workflow still needs testing.

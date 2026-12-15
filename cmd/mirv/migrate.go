@@ -19,7 +19,7 @@ import (
 //go:embed migrations/*.sql
 var migrationFiles embed.FS
 
-var migrationNames = []string{"migrations/001_foundation.sql"}
+var migrationNames = []string{"migrations/001_foundation.sql", "migrations/002_identity.sql"}
 
 var schemaVersion = len(migrationNames)
 
@@ -57,8 +57,8 @@ func validateRole(ctx context.Context, tx pgx.Tx, role string) error {
 	err := tx.QueryRow(ctx, `SELECT NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls OR rolinherit)
  AND rolcanlogin AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE member=r.oid)
  AND NOT EXISTS (SELECT 1 FROM pg_database WHERE datname=current_database() AND datdba=r.oid)
- AND NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspowner=r.oid AND nspname IN ('mirv','public'))
- AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname IN ('mirv','public') AND c.relowner=r.oid)
+ AND NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspowner=r.oid AND nspname IN ('mirv','mirv_auth','public'))
+ AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname IN ('mirv','mirv_auth','public') AND c.relowner=r.oid)
  FROM pg_roles r WHERE rolname=$1`, role).Scan(&safe)
 	if err != nil || !safe {
 		return errors.New("runtime role missing or has unsafe privileges")

@@ -73,7 +73,7 @@ jobs:
           PY
           flags=(--latest)
           if [[ "$TAG" == *-rc.* ]]; then flags=(--prerelease --latest=false); fi
-          gh release create "$TAG" --target "$GITHUB_SHA" "${flags[@]}" --title "M.I.R.V. $TAG — Organization directories" --notes-file docs/release-0.2.1.md .work/release/compose.yaml .work/release/env.example docs/deployment.md docs/mcp.md docs/runbooks.md docs/directory.md
+          gh release create "$TAG" --target "$GITHUB_SHA" "${flags[@]}" --title "M.I.R.V. $TAG — Organization directories" --notes-file docs/release-0.2.2.md .work/release/compose.yaml .work/release/env.example docs/deployment.md docs/mcp.md docs/runbooks.md docs/directory.md
 
       - name: Promote tested release to latest
         if: inputs.version == 'v0.2.2'

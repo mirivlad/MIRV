@@ -4,7 +4,7 @@ TMS project 10 tasks 131–139.
 1. Architecture, design system, logo/favicon and verified responsive prototypes.
 2. Foundation 0.1: organizations, local auth, audit, shell, migrations, API, CI/Compose, backup contract.
 3. Runbooks 0.2: docs, revisions, search, attachments, REST/MCP, export/restore.
-4. Vault/Identity 0.3: links, OIDC and emergency access.
+4. Vault/Identity 0.3: integrated encrypted Vault, in-app secret access, own OIDC provider, optional external providers, emergency access.
 5. Inventory 0.4: assets, stock, components, lifecycle, CSV/XLSX.
 6. Discovery 0.5: shared MirvMon agent, remote activation, observations and dedup.
 7. Integrations 0.6: MirvMon/TMS; later BackupHub/ChimePort.

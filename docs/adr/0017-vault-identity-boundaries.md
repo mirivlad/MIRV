@@ -1,6 +1,6 @@
 # ADR 0017 — Vault and Identity integration boundaries
 
-Status: proposed implementation contract for 0.3; provider compatibility and recovery tests pending. Extends ADR 0005, 0006, 0014 and 0016.
+Status: superseded by ADR 0018. Historical exploration only. Extends ADR 0005, 0006, 0014 and 0016.
 
 ## Decision and alternatives
 

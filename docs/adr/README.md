@@ -7,7 +7,7 @@ Approved architecture direction 2026-12-15; specific dependencies remain subject
 | 0002 | Go/PostgreSQL/React/TS/Vite; no mandatory Redis |
 | 0003 | Tenant membership, service ACL plus RLS |
 | 0004 | Own Runbooks, canonical Markdown; editor POC pending |
-| 0005 | Independent Vaultwarden/OIDC; integration tests pending |
+| 0005 | Independent Vaultwarden/OIDC; superseded by 0018 |
 | 0006 | Stable instance/type/object identity and single typed edge |
 | 0007 | REST/MCP shared service authorization, OAuth/DCR/CIMD evaluation |
 | 0008 | Independent lifecycle dimensions, optional component accounting |
@@ -19,6 +19,7 @@ Approved architecture direction 2026-12-15; specific dependencies remain subject
 | 0014 | [Explicit organization deletion and record disposition](0014-organization-purge.md) |
 | 0015 | [Bounded transactional document attachments](0015-runbook-attachments.md) |
 | 0016 | [Organization reference data is independent of identity](0016-organization-directory.md) |
-| 0017 | [Vault and Identity integration boundaries](0017-vault-identity-boundaries.md) |
+| 0017 | [Vault and Identity integration boundaries](0017-vault-identity-boundaries.md) — superseded by 0018 |
+| 0018 | [Integrated Vault and Identity](0018-integrated-vault-oidc.md) |
 
 See architecture/deployment/design documents for rationale and consequences. Future changes get numbered ADRs with context, options, decision, consequences, verification.

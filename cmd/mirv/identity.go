@@ -144,8 +144,7 @@ func (s *identity) register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/auth/login", s.login)
 	mux.HandleFunc("POST /api/v1/auth/logout", s.logout)
 	mux.HandleFunc("GET /api/v1/auth/me", s.me)
-	mux.HandleFunc("POST /api/v1/auth/password", s.changePassword)
-	mux.HandleFunc("POST /api/v1/accounts/{id}/password", s.changePassword)
+	// Password rotation handlers are not exposed in 0.2 until their dedicated acceptance tests pass.
 	mux.HandleFunc("GET /api/v1/accounts", s.accounts)
 	mux.HandleFunc("POST /api/v1/accounts", s.accountCreate)
 	mux.HandleFunc("POST /api/v1/accounts/{id}/change", s.accountChange)

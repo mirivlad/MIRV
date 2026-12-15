@@ -19,7 +19,7 @@ Use the release Compose assets and the same image for app and migrate. Back up t
 ## Known limitations
 
 - Real ChatGPT OAuth and LM Studio Bearer interoperability will be checked after the release; automated synthetic HTTP client tests cover both authorization paths.
-- Local password rotation API exists; password-management UI is not yet complete.
+- Password change/reset handlers are implemented but deliberately not exposed in 0.2 until dedicated integration tests and the management UI are complete. Local login, account creation, membership and account disable/enable remain available.
 - No full collection/history export, individual attachment deletion or malware scanning.
 - No Inventory, Vault/SSO, MirvMon links or other planned modules yet.
 - No CIMD, confidential OAuth clients, MFA or account recovery.

@@ -73,7 +73,7 @@ a used refresh token revokes the grant. Scope can be reduced, not elevated,
 and current membership rights apply. Token secrets are only stored as
 hashes. POST /oauth/revoke revokes the grant. Settings → MCP lists both
 personal and OAuth connections and can revoke either. Account disable,
-password change, membership removal and organization archive also invalidate
+membership removal and organization archive also invalidate
 pending codes and connections.
 
 Scopes: runbooks:read and runbooks:write (write includes read).

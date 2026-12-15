@@ -209,9 +209,9 @@ The API never accepts a destination collection: cloning is confined to the
 source collection. All operations require a session, CSRF on writes, and
 current authorization. The new document is editable like any other document.
 
-## Password rotation API
+## Password rotation groundwork (not exposed in 0.2)
 
-The local identity API supports POST /api/v1/auth/password for self-service
+The implemented but unregistered local identity handlers are intended for POST /api/v1/auth/password for self-service
 rotation and POST /api/v1/accounts/{id}/password for instance-admin reset
 of an ordinary account. Both require the caller's current password for
 reauthentication, a new password of at least 12 bytes, a valid session, and
@@ -221,7 +221,7 @@ credential again under the lifecycle lock before issuing a new session, so
 a concurrent password change invalidates a stale login attempt. A successful
 self-change clears the current browser cookie. Password values must never be
 written to logs, command histories or audit events. MFA, recovery and the
-password-change UI remain pending.
+password-change UI remain pending. The two routes are deliberately not registered in 0.2: dedicated integration tests have not been completed. Do not call them until a later verified release exposes them.
 
 ## Portable document bundle (version 1)
 

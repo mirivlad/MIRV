@@ -247,3 +247,7 @@ Limits: 54 MiB compressed archive, 1 MiB Markdown, 10 MiB/file,
 may run at a time. Import is transactional and request-key protected.
 This portable format is not a substitute for a full database backup;
 collection/bulk export and historical-revision transfer are future work.
+
+## Workspace navigation (0.2.1)
+
+Open Runbooks to browse collections or search across the knowledge base. Choose a collection to browse its documents; use active/archive tabs and sorting for the current page. Existing documents open in a dedicated reader. Select Edit to enter the full-width editor, Save to return to the reader, or Cancel to discard changes after confirmation. Focus mode hides the application navigation; Escape exits it. Collection and document administrative actions are in contextual menus. Templates, attachments, revision history and import/export retain their existing ACL and API semantics.

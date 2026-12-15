@@ -18,7 +18,7 @@ Canonical Markdown, Milkdown candidate, CodeMirror source, GFM, Mermaid, attachm
 Stable key = system instance UUID + object type + immutable object ID. One typed edge with reverse index, uniqueness and audit. Both endpoints independently authorized; external permission verification fails closed, including metadata/edge existence. Network failure does not delete edge. Vault links open authorized in-app disclosure without embedding values. Integrated Vault and OIDC per ADR 0018, external providers optional.
 
 ## Vault
-Integrated encrypted KV, organization keys wrapped by a separately provisioned root key, independent record permissions and reveal audit. Server process is trusted; no zero-knowledge claim. See [ADR 0018](adr/0018-integrated-vault-oidc.md).
+Integrated encrypted KV, organization keys wrapped by a separately provisioned root key, independent record permissions and reveal audit. Server process is trusted; no zero-knowledge claim. See [ADR 0018](adr/0018-integrated-vault-oidc.md) and the [Vault implementation and operations contract](vault.md).
 
 ## API
 REST /api/v1, OpenAPI 3.1; MCP Streamable HTTP. Common application service authorization. Paginate and scope every call. request_key scoped by actor/tenant/operation with payload hash; conflict on changed replay; atomic audit. ETag/revision edits. OAuth authorization code+PKCE, discovery, audience-bound scopes, DCR compatibility, evaluate CIMD; restricted revocable Bearer local tokens. No secret content tools. Actual ChatGPT/local client tests required.

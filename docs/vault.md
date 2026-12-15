@@ -1,0 +1,73 @@
+# Integrated Vault — implementation and operational boundary
+
+Status: development branch 0.3, internal storage only. Do not install or expose
+Vault in production yet. See [ADR 0018](adr/0018-integrated-vault-oidc.md).
+
+## Storage and authorization
+
+Migration 016 adds a private `mirv_vault` schema. Record labels and opaque IDs
+are metadata; they must not contain secret values. Every record revision holds
+only an AEAD envelope, organization ID, record ID, revision, key generation and
+actor ID. A separate envelope contains the organization DEK. The root key
+itself is not an SQL parameter. PostgreSQL enforces relationships across record
+revisions and keys; existing revisions are not updated by the runtime service.
+
+Metadata, reveal, write and grant are independent bits. A creator with
+organization owner/admin/editor role receives all four on the new record.
+Neither instance nor organization administration alone grants access to other
+records. Grant managers can explicitly grant themselves or another current
+member rights, so grant management is privileged. Membership deletion removes
+grants and increments ACL revisions; re-adding a member does not restore
+them. Removing/disabling the final active grant manager is refused. Archive
+blocks operations while retaining history. Physical organization purge with
+Vault keys is refused until disposition and key ownership are reviewed.
+
+SQL access follows the existing restricted role and fully qualified
+SECURITY DEFINER entry-point pattern. Authorization uses the browser session
+digest and current organization membership, not a caller-supplied actor ID;
+the trusted service role is not an independent security boundary against a
+compromised app. No Vault HTTP, MCP, search or export entry points are registered.
+
+The internal Go service opens a transaction, authorizes, unwraps the selected
+organization key, seals and appends a revision with an expected revision
+number, and commits the audit with the write. Disclosure uses a separate
+transaction, authenticates both envelopes, and returns plaintext only after
+the audit commits. Failed decryption rolls back the disclosure audit. Future
+HTTP-level denial/failure logging must be bounded and avoid values. The
+in-process root key necessarily enables decryption; memory clearing is
+best-effort, not a guarantee of erasure or zero knowledge.
+
+## Root key provisioning contract (not yet wired to startup)
+
+Proposed configuration is an explicit canonical nonzero UUID and an absolute
+path to a private regular file containing exactly 32 random raw bytes; use a
+read-only bind mount readable by the app's non-root UID 65532. The root
+loader rejects incomplete configuration, invalid IDs, symlinks, special
+files, group/other access, executable modes, wrong file size and all-zero
+keys. Keep the directory operator-controlled. Both settings absent disables
+Vault. Never replace a missing or incorrect key automatically. The database
+and its snapshots must be backed up separately from the root key and its ID.
+Restore and root rewrap tools, persistent DEK rotation, provisioning
+automation and startup/status integration are future acceptance work. Do not
+commit, print, or send root key bytes through the UI.
+
+## Verification
+
+`go test ./...` checks crypto and root file logic. The isolated
+`tests/vault-db-smoke.sh` creates a temporary private Docker network, a fresh
+PostgreSQL 17 database and a test process using synthetic fixtures. It tests the
+015-to-016 migration (including repeat migration), two immutable versions,
+independent grants, no admin bypass, cross-tenant denial, stale revision and ACL
+conflicts, grant manager safeguards, membership removal, wrong key, tampering,
+audit commit/rollback, session revocation and organization archive/purge.
+No production database is used. This test is wired into CI; it needs the Go
+module cache populated by the preceding normal Go test step.
+
+## Remaining before release
+
+Root configuration and disabled/unavailable UX, KV validation and browser
+session HTTP API (CSRF, no-store, no MCP), idempotent request handling, list and
+grant UI, links from Runbooks and Inventory, browser negative tests,
+archive/transfer/restore and rotation acceptance, backup recovery with actual
+encrypted data, documented operations and independent security review.
+OIDC provider selection and implementation remain separate.

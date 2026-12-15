@@ -50,6 +50,8 @@ jobs:
             -e HOME=/work/.work -e GOCACHE=/work/.work/gocache \
             -e GOMODCACHE=/work/.work/gomodcache -e GOBIN=/work/.work/bin \
             -v "$PWD:/work" -w /work golang:1.26-alpine sh -ec 'go install golang.org/x/vuln/cmd/govulncheck@v1.11.0; /work/.work/bin/govulncheck ./...'
+      - name: Isolated Vault database integration
+        run: ./tests/vault-db-smoke.sh
       - name: Compose smoke test
         run: |
           ./tests/compose-smoke.sh

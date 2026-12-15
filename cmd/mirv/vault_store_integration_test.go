@@ -1,0 +1,263 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Only tests/vault-db-smoke.sh should enable this, against its disposable DB.
+func TestVaultStoreIntegration(t *testing.T) {
+	if os.Getenv("MIRV_VAULT_INTEGRATION_TEST") != "1" {
+		t.Skip("isolated DB integration test")
+	}
+	if os.Getenv("MIRV_DB_NAME") != "mirv_vault_test" {
+		t.Fatal("refusing non-test database")
+	}
+	ctx := context.Background()
+	cfg, err := ownerConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := owner.Exec(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var empty bool
+	if err := owner.QueryRow(ctx, "SELECT to_regclass('public.mirv_schema_migrations') IS NULL").Scan(&empty); err != nil || !empty {
+		t.Fatal("test database must be fresh")
+	}
+	// Exercise migration 015 -> 016 without rewriting the historical files.
+	func() {
+		names, ver := migrationNames, schemaVersion
+		defer func() { migrationNames, schemaVersion = names, ver }()
+		migrationNames, schemaVersion = names[:15], 15
+		if err := applyMigrations(ctx, owner, os.Getenv("MIRV_DB_PASSWORD")); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	const alice = "10000000-0000-4000-8000-000000000001"
+	const bob = "10000000-0000-4000-8000-000000000002"
+	const carol = "10000000-0000-4000-8000-000000000003"
+	const outsider = "10000000-0000-4000-8000-000000000004"
+	const org = "20000000-0000-4000-8000-000000000001"
+	const other = "20000000-0000-4000-8000-000000000002"
+	const record = "30000000-0000-4000-8000-000000000001"
+	const rootID = "40000000-0000-4000-8000-000000000001"
+	exec("INSERT INTO mirv.users(id,username,display_name) VALUES($1,'alice','Alice'),($2,'bob','Bob'),($3,'carol','Carol'),($4,'other','Other')", alice, bob, carol, outsider)
+	exec("INSERT INTO mirv_auth.credentials(user_id,password_hash,instance_admin) SELECT id,'unusable-test-fixture',username IN ('bob','other') FROM mirv.users")
+	exec("INSERT INTO mirv.organizations(id,name) VALUES($1,'Existing org'),($2,'Empty org')", org, other)
+	exec("INSERT INTO mirv.memberships(org_id,user_id,role) VALUES($1,$2,'owner'),($1,$3,'owner'),($1,$4,'viewer'),($5,$6,'owner')", org, alice, bob, carol, other, outsider)
+	for i := 1; i <= 2; i++ {
+		if err := applyMigrations(ctx, owner, os.Getenv("MIRV_DB_PASSWORD")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var count int
+	if err := owner.QueryRow(ctx, "SELECT count(*) FROM mirv.organizations").Scan(&count); err != nil || count != 2 {
+		t.Fatal("upgrade lost organizations")
+	}
+	rcfg, err := dbConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := pgxpool.NewWithConfig(ctx, rcfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close()
+	if err := ready(ctx, runtime); err != nil {
+		t.Fatal(err)
+	}
+	session := func(user string) []byte {
+		t.Helper()
+		token, err := newVaultKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec("INSERT INTO mirv_auth.sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '1 hour')", token[:], user)
+		return token[:]
+	}
+	a, b, c, x := session(alice), session(bob), session(carol), session(outsider)
+	key, err := newVaultKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := &vaultStore{runtime, &vaultRoot{rootID, key}}
+	assertCode := func(err error, code string) {
+		t.Helper()
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != code {
+			t.Fatalf("expected SQLSTATE %s, got %v", code, err)
+		}
+	}
+	auditCount := func() int {
+		t.Helper()
+		var n int
+		if err := owner.QueryRow(ctx, "SELECT count(*) FROM mirv.audit_events WHERE object_id=$1 AND action LIKE 'vault.reveal.%'", record).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	acl := func() int64 {
+		t.Helper()
+		var n int64
+		if err := owner.QueryRow(ctx, "SELECT acl_version FROM mirv_vault.records WHERE org_id=$1 AND id=$2", org, record).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	grant := func(user string, perm int, version int64) error {
+		_, err := runtime.Exec(ctx, "SELECT mirv_vault.set_grant($1,$2,$3,$4,$5,$6)", a, org, record, user, perm, version)
+		return err
+	}
+	read := func(token []byte, scope string, want []byte) {
+		t.Helper()
+		out, err := v.reveal(ctx, token, scope, record, "view")
+		if err != nil || !bytes.Equal(out, want) {
+			t.Fatalf("reveal failed: %v", err)
+		}
+		clear(out)
+	}
+	denied := func(token []byte, scope string) {
+		t.Helper()
+		out, err := v.reveal(ctx, token, scope, record, "copy")
+		if out != nil {
+			t.Fatal("unauthorized plaintext")
+		}
+		assertCode(err, "42501")
+	}
+	meta := func(token []byte) error {
+		var raw []byte
+		return runtime.QueryRow(ctx, "SELECT mirv_vault.metadata($1,$2,$3)", token, org, record).Scan(&raw)
+	}
+	p1, p2 := []byte("synthetic revision one"), []byte("synthetic revision two")
+	if _, err := v.write(ctx, c, org, record, 0, "Lab service", p1); err == nil {
+		t.Fatal("viewer created a record")
+	}
+	rev, err := v.write(ctx, a, org, record, 0, "Lab service", p1)
+	if err != nil || rev != 1 {
+		t.Fatalf("create failed: %v", err)
+	}
+	if err := meta(a); err != nil {
+		t.Fatal(err)
+	}
+	assertCode(meta(b), "42501")
+	denied(b, org)
+	denied(x, org)
+	denied(a, other)
+	denied(make([]byte, 32), org)
+	if auditCount() != 0 {
+		t.Fatal("denied reveal wrote success audit")
+	}
+	read(a, org, p1)
+	if auditCount() != 1 {
+		t.Fatal("success audit missing")
+	}
+	if err := grant(bob, 2, acl()); err != nil {
+		t.Fatal(err)
+	}
+	read(b, org, p1)
+	assertCode(meta(b), "42501")
+	_, err = v.write(ctx, b, org, record, 1, "Lab service", p2)
+	assertCode(err, "42501")
+	if err := grant(carol, 4, acl()); err != nil {
+		t.Fatal(err)
+	}
+	denied(c, org)
+	assertCode(meta(c), "42501")
+	rev, err = v.write(ctx, c, org, record, 1, "Lab service", p2)
+	if err != nil || rev != 2 {
+		t.Fatalf("append failed: %v", err)
+	}
+	read(a, org, p2)
+	_, err = v.write(ctx, c, org, record, 1, "Lab service", p1)
+	assertCode(err, "M0011")
+	assertCode(grant(bob, 1, acl()-1), "M0011")
+	assertCode(grant(outsider, 2, acl()), "M0022")
+	assertCode(grant(alice, 0, acl()), "M0020")
+	_, err = owner.Exec(ctx, "DELETE FROM mirv.memberships WHERE org_id=$1 AND user_id=$2", org, alice)
+	assertCode(err, "M0020")
+	_, err = owner.Exec(ctx, "UPDATE mirv.users SET disabled=true WHERE id=$1", alice)
+	assertCode(err, "M0020")
+
+	if err := grant(bob, 8, acl()); err != nil {
+		t.Fatal(err)
+	}
+	denied(b, org)
+	_, err = runtime.Exec(ctx, "SELECT mirv_vault.set_grant($1,$2,$3,$4,2,$5)", b, org, record, bob, acl())
+	if err != nil {
+		t.Fatal("explicit grant manager cannot delegate", err)
+	}
+	read(b, org, p2)
+	// Revocation of membership destroys the grant, not merely hides it.
+	oldACL := acl()
+	exec("DELETE FROM mirv.memberships WHERE org_id=$1 AND user_id=$2", org, bob)
+	if acl() <= oldACL {
+		t.Fatal("membership deletion did not advance ACL revision")
+	}
+	exec("INSERT INTO mirv.memberships(org_id,user_id,role) VALUES($1,$2,'owner')", org, bob)
+	denied(b, org)
+	// No direct SQL table access or helper execution by runtime.
+	for _, q := range []string{"SELECT * FROM mirv_vault.keys", "SELECT * FROM mirv_vault.revisions", "SELECT * FROM mirv_vault.grants", "SELECT mirv_vault.actor(NULL,NULL,NULL,0)"} {
+		_, err := runtime.Exec(ctx, q)
+		assertCode(err, "42501")
+	}
+	if err := owner.QueryRow(ctx, "SELECT count(*) FROM mirv_vault.revisions").Scan(&count); err != nil || count != 2 {
+		t.Fatal("immutable history not preserved")
+	}
+	if err := owner.QueryRow(ctx, "SELECT count(*) FROM mirv_vault.keys").Scan(&count); err != nil || count != 1 {
+		t.Fatal("wrong key count")
+	}
+	var ciphertext []byte
+	if err := owner.QueryRow(ctx, "SELECT envelope FROM mirv_vault.revisions WHERE org_id=$1 AND record_id=$2 AND revision=2", org, record).Scan(&ciphertext); err != nil || bytes.Contains(ciphertext, p2) {
+		t.Fatal("invalid stored ciphertext")
+	}
+	before := auditCount()
+	wrong, err := newVaultKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalid := &vaultStore{runtime, &vaultRoot{rootID, wrong}}
+	if plain, err := invalid.reveal(ctx, a, org, record, "view"); plain != nil || !errors.Is(err, errVaultUnavailable) {
+		t.Fatal("wrong root accepted")
+	}
+	if _, err := invalid.write(ctx, a, org, record, 2, "Lab service", p1); !errors.Is(err, errVaultUnavailable) {
+		t.Fatal("write with wrong root accepted")
+	}
+	exec("UPDATE mirv_vault.revisions SET envelope=set_byte(envelope,20,get_byte(envelope,20)#1) WHERE org_id=$1 AND record_id=$2 AND revision=2", org, record)
+	if plain, err := v.reveal(ctx, a, org, record, "view"); plain != nil || !errors.Is(err, errVaultUnavailable) {
+		t.Fatal("tampered record accepted")
+	}
+	if auditCount() != before {
+		t.Fatal("failed AEAD should roll back disclosure audit")
+	}
+	exec("UPDATE mirv_vault.revisions SET envelope=$3 WHERE org_id=$1 AND record_id=$2 AND revision=2", org, record, ciphertext)
+	read(a, org, p2)
+	exec("UPDATE mirv.organizations SET archived_at=now() WHERE id=$1", org)
+	denied(a, org)
+	_, err = runtime.Exec(ctx, "SELECT mirv_auth.purge_organization($1,$2,'delete',$3,NULL)", a, org, org)
+	assertCode(err, "M0003")
+	exec("UPDATE mirv.organizations SET archived_at=NULL WHERE id=$1", org)
+	read(a, org, p2)
+	exec("UPDATE mirv.organizations SET archived_at=now() WHERE id=$1", other)
+	if _, err := runtime.Exec(ctx, "SELECT mirv_auth.purge_organization($1,$2,'delete',$3,NULL)", x, other, other); err != nil {
+		t.Fatal("empty organization purge regression", err)
+	}
+	exec("DELETE FROM mirv_auth.sessions WHERE token_hash=$1", a)
+	denied(a, org)
+	t.Log("PASS: upgrade, encrypted version persistence, independent grants, membership removal, denied/tampered disclosure, audit, archive and purge boundaries")
+}

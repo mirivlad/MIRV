@@ -19,7 +19,7 @@ import (
 //go:embed migrations/*.sql
 var migrationFiles embed.FS
 
-var migrationNames = []string{"migrations/001_foundation.sql", "migrations/002_identity.sql", "migrations/003_org_management.sql", "migrations/004_org_purge.sql", "migrations/005_runbooks.sql", "migrations/006_attachments.sql", "migrations/007_runbooks_lifecycle.sql", "migrations/008_accounts.sql", "migrations/009_runbooks_acl.sql", "migrations/010_password_rotation.sql", "migrations/011_runbooks_templates.sql", "migrations/012_runbooks_bundle.sql", "migrations/013_mcp_credentials.sql", "migrations/014_oauth.sql", "migrations/015_directory.sql"}
+var migrationNames = []string{"migrations/001_foundation.sql", "migrations/002_identity.sql", "migrations/003_org_management.sql", "migrations/004_org_purge.sql", "migrations/005_runbooks.sql", "migrations/006_attachments.sql", "migrations/007_runbooks_lifecycle.sql", "migrations/008_accounts.sql", "migrations/009_runbooks_acl.sql", "migrations/010_password_rotation.sql", "migrations/011_runbooks_templates.sql", "migrations/012_runbooks_bundle.sql", "migrations/013_mcp_credentials.sql", "migrations/014_oauth.sql", "migrations/015_directory.sql", "migrations/016_vault.sql"}
 
 var schemaVersion = len(migrationNames)
 
@@ -57,8 +57,8 @@ func validateRole(ctx context.Context, tx pgx.Tx, role string) error {
 	err := tx.QueryRow(ctx, `SELECT NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls OR rolinherit)
  AND rolcanlogin AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE member=r.oid)
  AND NOT EXISTS (SELECT 1 FROM pg_database WHERE datname=current_database() AND datdba=r.oid)
- AND NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspowner=r.oid AND nspname IN ('mirv','mirv_auth','mirv_kb','mirv_dir','public'))
- AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname IN ('mirv','mirv_auth','mirv_kb','mirv_dir','public') AND c.relowner=r.oid)
+ AND NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspowner=r.oid AND nspname IN ('mirv','mirv_auth','mirv_kb','mirv_dir','mirv_vault','public'))
+ AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname IN ('mirv','mirv_auth','mirv_kb','mirv_dir','mirv_vault','public') AND c.relowner=r.oid)
  FROM pg_roles r WHERE rolname=$1`, role).Scan(&safe)
 	if err != nil || !safe {
 		return errors.New("runtime role missing or has unsafe privileges")

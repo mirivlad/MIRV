@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+type integrationContext struct{}
+type integrationAccess struct {
+	digest   []byte
+	writable bool
+}
+
+func (s *identity) integrationCreate(w http.ResponseWriter, r *http.Request) {
+	if !s.mutation(w, r) {
+		return
+	}
+	_, session, ok := s.session(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		OrgID string `json:"org_id"`
+		Label string `json:"label"`
+		Write *bool  `json:"can_write"`
+		Days  int    `json:"days"`
+	}
+	if decodeJSON(w, r, &in) != nil || !orgIDPattern.MatchString(in.OrgID) || in.Write == nil || in.Days < 1 || in.Days > 90 || len([]rune(strings.TrimSpace(in.Label))) < 1 || len([]rune(in.Label)) > 100 {
+		failure(w, 400, "invalid_input")
+		return
+	}
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		failure(w, 503, "unavailable")
+		return
+	}
+	encoded := base64.RawURLEncoding.EncodeToString(raw[:])
+	digest, _ := tokenDigest(encoded)
+	var out json.RawMessage
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_auth.integration_create($1,$2,$3::uuid,$4,$5,$6)", session, digest, in.OrgID, strings.TrimSpace(in.Label), *in.Write, in.Days).Scan(&out); err != nil {
+		kbError(w, err)
+		return
+	}
+	jsonResponse(w, 200, map[string]any{"credential": out, "token": "mirv_" + encoded})
+}
+func (s *identity) integrationList(w http.ResponseWriter, r *http.Request) {
+	_, session, ok := s.session(w, r)
+	if !ok {
+		return
+	}
+	var out json.RawMessage
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_auth.integration_list($1)", session).Scan(&out); err != nil {
+		kbError(w, err)
+		return
+	}
+	jsonResponse(w, 200, out)
+}
+func (s *identity) integrationRevoke(w http.ResponseWriter, r *http.Request) {
+	if !s.mutation(w, r) {
+		return
+	}
+	_, session, ok := s.session(w, r)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	if !orgIDPattern.MatchString(id) {
+		failure(w, 400, "invalid_input")
+		return
+	}
+	if _, err := s.pool.Exec(r.Context(), "SELECT mirv_auth.integration_revoke($1,$2::uuid)", session, id); err != nil {
+		kbError(w, err)
+		return
+	}
+	jsonResponse(w, 200, map[string]string{"status": "ok"})
+}
+
+type mcpPage struct {
+	Offset int `json:"offset,omitempty" jsonschema:"Pagination offset, page size 100"`
+}
+type mcpSearch struct {
+	Q            string `json:"q,omitempty" jsonschema:"Search title and Markdown content"`
+	CollectionID string `json:"collection_id,omitempty" jsonschema:"Optional collection UUID"`
+	Offset       int    `json:"offset,omitempty"`
+}
+type mcpDocument struct {
+	ID string `json:"id" jsonschema:"Document UUID"`
+}
+type mcpHistory struct {
+	ID     string `json:"id"`
+	Offset int    `json:"offset,omitempty"`
+}
+type mcpRevision struct {
+	ID     string `json:"id"`
+	Offset int    `json:"offset" jsonschema:"Exact revision number, not a page offset"`
+}
+type mcpCollectionCreate struct {
+	Title string `json:"title"`
+	Key   string `json:"request_key" jsonschema:"Unique idempotency key; reuse only for identical operation"`
+}
+type mcpDocumentCreate struct {
+	CollectionID string `json:"collection_id"`
+	Title        string `json:"title"`
+	Body         string `json:"body" jsonschema:"Markdown source"`
+	Key          string `json:"request_key"`
+}
+type mcpDocumentUpdate struct {
+	ID       string `json:"id"`
+	Title    string `json:"title"`
+	Body     string `json:"body"`
+	Revision int    `json:"revision" jsonschema:"Current revision obtained from get_document"`
+	Key      string `json:"request_key"`
+}
+
+func mcpAdd[T any](s *identity, server *mcp.Server, name, action, description string, write bool) {
+	closed := false
+	destructive := false
+	mcp.AddTool(server, &mcp.Tool{Name: name, Description: description, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: !write, OpenWorldHint: &closed, DestructiveHint: &destructive, IdempotentHint: write}},
+		func(ctx context.Context, _ *mcp.CallToolRequest, args T) (*mcp.CallToolResult, any, error) {
+			access, ok := ctx.Value(integrationContext{}).(integrationAccess)
+			if !ok || write && !access.writable {
+				return nil, nil, errors.New("access denied")
+			}
+			payload, err := json.Marshal(args)
+			if err != nil || len(payload) > 7<<20 {
+				return nil, nil, errors.New("invalid arguments")
+			}
+			var out json.RawMessage
+			err = s.pool.QueryRow(ctx, "SELECT mirv_kb.integration_call($1,$2,$3::jsonb)", access.digest, action, payload).Scan(&out)
+			if err != nil {
+				var pe *pgconn.PgError
+				if errors.As(err, &pe) {
+					switch pe.Code {
+					case "42501", "M0010":
+						return nil, nil, errors.New("record unavailable or access denied")
+					case "M0011", "M0014", "23505":
+						return nil, nil, errors.New("revision, state or request-key conflict")
+					case "22023", "22P02":
+						return nil, nil, errors.New("invalid arguments")
+					}
+				}
+				return nil, nil, errors.New("operation unavailable")
+			}
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(out)}}}, nil, nil
+		})
+}
+func (s *identity) mcpServer(write bool) *mcp.Server {
+	server := mcp.NewServer(&mcp.Implementation{Name: "M.I.R.V. Runbooks", Version: version}, nil)
+	mcpAdd[mcpPage](s, server, "list_collections", "collections", "List active accessible collections in the authorized organization.", false)
+	mcpAdd[mcpSearch](s, server, "search_documents", "documents", "Search active accessible documents. Results contain IDs and revisions; page size 100.", false)
+	mcpAdd[mcpDocument](s, server, "get_document", "document", "Read one accessible document including Markdown and current revision.", false)
+	mcpAdd[mcpHistory](s, server, "list_revisions", "history", "List historical revisions of an accessible document.", false)
+	mcpAdd[mcpRevision](s, server, "get_revision", "revision", "Read one exact historical revision of an accessible document.", false)
+	if write {
+		mcpAdd[mcpCollectionCreate](s, server, "create_collection", "collection.create", "Create a collection in the authorized organization.", true)
+		mcpAdd[mcpDocumentCreate](s, server, "create_document", "document.create", "Create a Markdown document in an accessible collection.", true)
+		mcpAdd[mcpDocumentUpdate](s, server, "update_document", "document.update", "Save a new revision without overwriting history; requires current revision and request key.", true)
+	}
+	return server
+}
+func (s *identity) registerMCP(mux *http.ServeMux) {
+	readServer, writeServer := s.mcpServer(false), s.mcpServer(true)
+	transport := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
+		if a, ok := r.Context().Value(integrationContext{}).(integrationAccess); ok && a.writable {
+			return writeServer
+		}
+		return readServer
+	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
+	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if origin := r.Header.Get("Origin"); origin != "" && origin != s.origin {
+			failure(w, 403, "origin_rejected")
+			return
+		}
+		fields := strings.Fields(r.Header.Get("Authorization"))
+		var digest []byte
+		var ok bool
+		if len(fields) == 2 && strings.EqualFold(fields[0], "Bearer") && strings.HasPrefix(fields[1], "mirv_") {
+			digest, ok = tokenDigest(strings.TrimPrefix(fields[1], "mirv_"))
+		}
+		unauthorized := func() {
+			w.Header().Set("WWW-Authenticate", "Bearer realm=\"MIRV\"")
+			failure(w, 401, "unauthenticated")
+		}
+		if !ok {
+			unauthorized()
+			return
+		}
+		var a integrationAccess
+		a.digest = digest
+		err := s.pool.QueryRow(r.Context(), "SELECT can_write FROM mirv_auth.integration_principal($1)", digest).Scan(&a.writable)
+		if errors.Is(err, pgx.ErrNoRows) {
+			unauthorized()
+			return
+		}
+		if err != nil {
+			failure(w, 503, "unavailable")
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 8<<20)
+		transport.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), integrationContext{}, a)))
+	})
+	mux.HandleFunc("GET /api/v1/integrations/tokens", s.integrationList)
+	mux.HandleFunc("POST /api/v1/integrations/tokens", s.integrationCreate)
+	mux.HandleFunc("POST /api/v1/integrations/tokens/{id}/revoke", s.integrationRevoke)
+}

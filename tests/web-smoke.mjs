@@ -216,6 +216,18 @@ try{
  await wait("!document.querySelector('dialog[open]') && !document.querySelector('tbody')");
  await ev("document.querySelectorAll('.org-tabs button')[0].click()");
  await check('purge removes only chosen organization',"document.querySelectorAll('tbody tr').length===2 && !document.querySelector('tbody').textContent.includes('Renamed third')");
+ await ev("Array.from(document.querySelectorAll('nav button')).find(b=>b.textContent==='Настройки').click()");
+ await wait("!!document.querySelector('#integration-new')");
+ await ev("document.querySelector('#integration-new').click()");
+ await wait("!!document.querySelector('dialog[open] #integration-label')");
+ await ev("(()=>{const x=document.querySelector('#integration-label');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(x,'Browser MCP fixture');x.dispatchEvent(new Event('input',{bubbles:true}));return true})()");
+ await ev("document.querySelector('dialog[open] button.primary').click()");
+ await wait("document.querySelector('#integration-issued')?.value.startsWith('mirv_')");
+ await check('MCP token created and displayed once',"document.querySelector('#integration-issued').value.length===48");
+ await ev("document.querySelector('dialog[open] button.primary').click()");
+ await wait("!document.querySelector('dialog[open]') && document.querySelector('.integration-list').textContent.includes('Browser MCP fixture')");
+ await ev("Array.from(document.querySelectorAll('nav button')).find(b=>b.textContent==='Организации').click()");
+ await wait("document.querySelectorAll('tbody tr').length===2");
  await ev("document.querySelector('#theme').click()");
  await check('theme switch',"!!document.documentElement.dataset.theme");
  await ev("document.querySelector('#locale').click()");

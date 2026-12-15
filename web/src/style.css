@@ -16,3 +16,5 @@ body{margin:0;color:var(--ink);background:var(--bg);font:14px/1.5 system-ui,-app
 .kb-acl-dialog{width:min(580px,calc(100% - 24px))}.kb-acl-users{max-height:38vh;overflow:auto;padding:6px}.kb-acl-users label{margin:6px 0}.kb-acl-dialog .purge-confirm{display:flex;align-items:flex-start;gap:8px}.kb-acl-dialog .purge-confirm input{width:auto;flex-shrink:0}
 
 .kb-bundle-link{font-size:12px;padding:6px 8px;white-space:normal}
+
+.integrations{grid-column:1/-1}.integration-list{display:grid;gap:8px;margin-top:12px}.integration-row{display:flex;align-items:center;justify-content:space-between;gap:10px;border-top:1px solid var(--line);padding:10px 0;overflow-wrap:anywhere}.integration-row p{margin:4px 0}.integration-row small{color:var(--muted)}.integrations textarea{width:100%;font-family:monospace;overflow-wrap:anywhere}

@@ -139,6 +139,7 @@ func (s *identity) session(w http.ResponseWriter, r *http.Request) (userInfo, []
 	return u, digest, true
 }
 func (s *identity) register(mux *http.ServeMux) {
+	s.registerMCP(mux)
 	mux.HandleFunc("POST /api/v1/auth/login", s.login)
 	mux.HandleFunc("POST /api/v1/auth/logout", s.logout)
 	mux.HandleFunc("GET /api/v1/auth/me", s.me)

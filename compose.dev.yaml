@@ -1,0 +1,8 @@
+services:
+  app:
+    build:
+      context: .
+      args:
+        VERSION: development
+        COMMIT: ${MIRV_COMMIT:-unknown}
+        BUILT_AT: ${MIRV_BUILT_AT:-unknown}

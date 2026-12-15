@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+var version = "development"
+var commit = "unknown"
+var builtAt = "unknown"
+
+type buildInfo struct {
+	Version    string `json:"version"`
+	Commit     string `json:"commit"`
+	BuiltAt    string `json:"built_at"`
+	Repository string `json:"repository"`
+}
+
+func metadata() buildInfo {
+	return buildInfo{version, commit, builtAt, "https://github.com/mirivlad/MIRV"}
+}
+
+func jsonResponse(w http.ResponseWriter, code int, value any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func handler(ping func(context.Context) error) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		jsonResponse(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if ping(ctx) != nil {
+			jsonResponse(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable"})
+			return
+		}
+		jsonResponse(w, http.StatusOK, map[string]string{"status": "ready"})
+	})
+	mux.HandleFunc("GET /api/v1/build", func(w http.ResponseWriter, r *http.Request) {
+		jsonResponse(w, http.StatusOK, metadata())
+	})
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		jsonResponse(w, http.StatusOK, map[string]any{"application": "M.I.R.V.", "stage": "foundation", "build": metadata()})
+	})
+	return mux
+}
+
+func requiredEnv(key string) (string, error) {
+	v := os.Getenv(key)
+	if v == "" {
+		return "", fmt.Errorf("%s is required", key)
+	}
+	return v, nil
+}
+
+func dbConfig() (*pgxpool.Config, error) {
+	// Do not interpolate credentials into a DSN or print the resulting config.
+	host, err := requiredEnv("MIRV_DB_HOST")
+	if err != nil {
+		return nil, err
+	}
+	user, err := requiredEnv("MIRV_DB_USER")
+	if err != nil {
+		return nil, err
+	}
+	password, err := requiredEnv("MIRV_DB_PASSWORD")
+	if err != nil {
+		return nil, err
+	}
+	name, err := requiredEnv("MIRV_DB_NAME")
+	if err != nil {
+		return nil, err
+	}
+	sslMode := os.Getenv("MIRV_DB_SSLMODE")
+	if sslMode == "" {
+		sslMode = "require"
+	}
+	switch sslMode {
+	case "disable", "require", "verify-ca", "verify-full":
+	default:
+		return nil, errors.New("invalid MIRV_DB_SSLMODE")
+	}
+	return makeDBConfig(host, user, password, name, sslMode)
+}
+
+func envDefault(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func run() error {
+	port := envDefault("MIRV_HTTP_PORT", "8080")
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 {
+		return errors.New("invalid MIRV_HTTP_PORT")
+	}
+	cfg, err := dbConfig()
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return errors.New("could not initialize database pool")
+	}
+	defer pool.Close()
+	srv := &http.Server{Addr: ":" + port, Handler: handler(pool.Ping), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20}
+	finished := make(chan error, 1)
+	go func() { finished <- srv.ListenAndServe() }()
+	log.Printf("MIRV %s listening on port %s", version, port)
+	select {
+	case <-ctx.Done():
+		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return srv.Shutdown(shutdown)
+	case err := <-finished:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	}
+}
+
+func healthcheck() error {
+	client := http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get("http://127.0.0.1:" + envDefault("MIRV_HTTP_PORT", "8080") + "/readyz")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return errors.New("not ready")
+	}
+	return nil
+}
+
+func main() {
+	if len(os.Args) == 2 && os.Args[1] == "healthcheck" {
+		if err := healthcheck(); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) != 1 {
+		log.Fatal("unsupported command")
+	}
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}

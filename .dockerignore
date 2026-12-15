@@ -1,0 +1,8 @@
+.git
+.work
+.env
+.env.*
+node_modules
+prototype
+docs
+tests

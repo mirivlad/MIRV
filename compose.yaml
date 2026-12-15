@@ -1,0 +1,49 @@
+# Portainer / Compose release stack. Set MIRV_IMAGE to an actual published version.
+services:
+  app:
+    image: ${MIRV_IMAGE:?Set an explicit MIRV image}
+    restart: unless-stopped
+    environment:
+      MIRV_DB_HOST: db
+      MIRV_DB_NAME: ${MIRV_DB_NAME:-mirv}
+      MIRV_DB_USER: ${MIRV_DB_USER:-mirv}
+      MIRV_DB_PASSWORD: ${MIRV_DB_PASSWORD:?Set a strong database password}
+      MIRV_DB_SSLMODE: disable
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "${MIRV_BIND:-127.0.0.1}:${MIRV_PORT:-8080}:8080"
+    volumes:
+      - attachments:/var/lib/mirv/attachments
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - frontend
+      - database
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${MIRV_DB_NAME:-mirv}
+      POSTGRES_USER: ${MIRV_DB_USER:-mirv}
+      POSTGRES_PASSWORD: ${MIRV_DB_PASSWORD:?Set a strong database password}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    networks:
+      - database
+volumes:
+  database:
+  attachments:
+networks:
+  frontend:
+  database:
+    internal: true

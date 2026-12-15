@@ -4,7 +4,7 @@
 Free, self-hosted infrastructure memory for administrators of multiple organizations.
 Not an ITSM, RMM or monitoring replacement.
 
-**Status:** initial architecture and UX prototype; not a production application.
+**Status:** architecture, UX prototype and initial Foundation runtime scaffold; not a production application.
 
 - Inventory: assets, components, lifecycle, software and licenses.
 - Runbooks: Markdown documentation, attachments, revisions and search.
@@ -17,3 +17,5 @@ See [architecture](docs/architecture.md), [deployment](docs/deployment.md), [dec
 Open `prototype/index.html` locally to explore synthetic demonstration data. No backend, authentication or real inventory in the prototype.
 
 Server/UI: AGPL-3.0-or-later. Shared MirvMon agent remains in its existing repository and license.
+
+See [Foundation status and local checks](docs/foundation.md). No published container image yet.

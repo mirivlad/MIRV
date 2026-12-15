@@ -6,7 +6,7 @@ on:
         description: 'Preview tag (v0.1.0-alpha.N or v0.1.0-rc.N)'
         type: string
         required: true
-        default: v0.1.0-alpha.2
+        default: v0.1.0-alpha.3
 permissions:
   contents: write
   packages: write
@@ -45,6 +45,7 @@ jobs:
         run: |
           MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" MIRV_EXPECT_VERSION="$TAG" ./tests/compose-smoke.sh
           MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/org-upgrade-smoke.sh
+          MIRV_UPGRADE_FROM=v0.1.0-alpha.2 MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/org-upgrade-smoke.sh
       - name: Publish image
         env:
           GH_TOKEN: ${{ github.token }}

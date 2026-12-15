@@ -142,6 +142,7 @@ func (s *identity) register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/organizations", s.organizations)
 	mux.HandleFunc("POST /api/v1/organizations", s.createOrganization)
 	mux.HandleFunc("POST /api/v1/organizations/{id}/change", s.changeOrganization)
+	mux.HandleFunc("POST /api/v1/organizations/{id}/purge", s.purgeOrganization)
 }
 func (s *identity) login(w http.ResponseWriter, r *http.Request) {
 	if !s.mutation(w, r) {
@@ -382,6 +383,51 @@ func (s *identity) changeOrganization(w http.ResponseWriter, r *http.Request) {
 			switch pe.Code {
 			case "M0001":
 				failure(w, 409, "organization_name_unavailable")
+				return
+			case "42501":
+				failure(w, 403, "forbidden")
+				return
+			case "22023":
+				failure(w, 400, "invalid_input")
+				return
+			}
+		}
+		failure(w, 503, "unavailable")
+		return
+	}
+	jsonResponse(w, 200, map[string]string{"status": "ok"})
+}
+
+func (s *identity) purgeOrganization(w http.ResponseWriter, r *http.Request) {
+	if !s.mutation(w, r) {
+		return
+	}
+	_, digest, ok := s.session(w, r)
+	if !ok {
+		return
+	}
+	id := strings.ToLower(r.PathValue("id"))
+	var in struct {
+		Mode         string `json:"mode"`
+		Confirmation string `json:"confirmation"`
+	}
+	if !orgIDPattern.MatchString(id) || decodeJSON(w, r, &in) != nil || (in.Mode != "detach" && in.Mode != "delete") || in.Confirmation != id {
+		failure(w, 400, "invalid_input")
+		return
+	}
+	_, err := s.pool.Exec(r.Context(), "SELECT mirv_auth.purge_organization($1,$2::uuid,$3,$4)", digest, id, in.Mode, in.Confirmation)
+	if err != nil {
+		var pe *pgconn.PgError
+		if errors.As(err, &pe) {
+			switch pe.Code {
+			case "M0002":
+				failure(w, 409, "organization_archive_required")
+				return
+			case "M0003", "23503":
+				failure(w, 409, "organization_dependencies")
+				return
+			case "23505":
+				failure(w, 409, "request_key_conflict")
 				return
 			case "42501":
 				failure(w, 403, "forbidden")

@@ -34,3 +34,5 @@ For Portainer, the same command may be executed through an authorized Compose cl
 
 ## Portainer updates
 For the rolling preview channel use `ghcr.io/mirivlad/mirv:latest` in BOTH app and migrate services. The versioned tag is published too. Latest advances only after the release image passes its tests and the GitHub prerelease is created. Before re-pull/redeploy, back up PostgreSQL and keep the existing volumes and passwords. The migration service must be recreated/run and exit successfully before the updated app is ready. If Portainer does not recreate it, use an authorized Compose client to run the migration job explicitly. No automatic schema downgrade. Existing duplicate organization names are not modified by migration 003; resolve them using the directory actions.
+
+Migration 004 enables explicit permanent deletion from the archive. It does not delete organizations during upgrade. Keep backups before upgrading; purged organizations cannot be restored through the UI.

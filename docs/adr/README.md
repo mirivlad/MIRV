@@ -16,5 +16,6 @@ Approved architecture direction 2026-12-15; specific dependencies remain subject
 | 0011 | AGPL-3.0-or-later application; optional Apache-2.0 SDK |
 | 0012 | Compose/Portainer and GHCR first |
 | 0013 | [Embedded migrations and a separate migration job](0013-embedded-migrations.md) |
+| 0014 | [Explicit organization deletion and record disposition](0014-organization-purge.md) |
 
 See architecture/deployment/design documents for rationale and consequences. Future changes get numbered ADRs with context, options, decision, consequences, verification.

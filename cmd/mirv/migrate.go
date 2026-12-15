@@ -19,7 +19,7 @@ import (
 //go:embed migrations/*.sql
 var migrationFiles embed.FS
 
-var migrationNames = []string{"migrations/001_foundation.sql", "migrations/002_identity.sql", "migrations/003_org_management.sql"}
+var migrationNames = []string{"migrations/001_foundation.sql", "migrations/002_identity.sql", "migrations/003_org_management.sql", "migrations/004_org_purge.sql"}
 
 var schemaVersion = len(migrationNames)
 

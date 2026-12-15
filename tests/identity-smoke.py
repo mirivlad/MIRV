@@ -56,6 +56,24 @@ assert request(org,200)[0]["archived_at"] is not None
 request(change, 200, {"action":"restore"})
 assert request(org,200)[0]["archived_at"] is None
 request(change, 200, {"action":"rename", "name":"Test organization"})
+for mode in ("detach", "delete"):
+    payload = {"name":"Purge test "+mode,"request_key":"purge-create-"+mode}
+    target=request(org,200,payload)
+    endpoint=org+"/"+target["id"]+"/purge"
+    args={"mode":mode,"confirmation":target["id"]}
+    request(endpoint,409,args)
+    request(org+"/"+target["id"]+"/change",200,{"action":"archive"})
+    request(endpoint,403,args,csrf=False)
+    request(endpoint,400,{"mode":mode,"confirmation":"wrong-id"})
+    request(endpoint,400,{"mode":"invalid","confirmation":target["id"]})
+    request(endpoint,200,args)
+    request(endpoint,200,args)
+    request(endpoint,409,{"mode":"delete" if mode=="detach" else "detach","confirmation":target["id"]})
+    request(org+"/"+target["id"]+"/change",403,{"action":"restore"})
+    request(org,409,payload)
+    assert request(org,200)==[created]
+request(org+"/20000000-0000-4000-8000-000000000001/purge",403,{"mode":"delete","confirmation":"20000000-0000-4000-8000-000000000001"})
+print("PASS: archive-only purge, explicit mode and confirmation, tenant permissions, replay safety, other organizations unchanged")
 request("/api/v1/auth/logout", 200, {})
 request(me, 401)
 print("PASS: local login, CSRF, organizations, idempotency and logout")

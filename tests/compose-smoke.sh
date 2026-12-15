@@ -32,7 +32,20 @@ source tests/schema-smoke.sh
 export MIRV_TEST_BASE="$base"
 python3 tests/identity-smoke.py
 node tests/web-smoke.mjs
-test "$(owner_sql -c "SELECT count(*) FROM mirv.audit_events WHERE action='organization.create'")" = 3
+owner_sql -c 'CREATE TABLE mirv.test_unhandled_dependency (org_id uuid REFERENCES mirv.organizations(id) ON DELETE CASCADE)'
+owner_sql -c "INSERT INTO mirv.test_unhandled_dependency SELECT id FROM mirv.organizations WHERE name='Test organization'"
+python3 tests/purge-dependency-smoke.py
+test "$(owner_sql -c 'SELECT count(*) FROM mirv.test_unhandled_dependency')" = 1
+owner_sql -c 'DROP TABLE mirv.test_unhandled_dependency'
+test "$(owner_sql -c "SELECT count(*) FROM mirv.audit_events WHERE action='organization.create'")" = 5
+test "$(owner_sql -c 'SELECT count(*) FROM mirv_auth.organization_purges')" = 3
+test "$(owner_sql -c "SELECT count(*) FROM mirv.audit_events WHERE action LIKE 'organization.purge.%'")" = 3
+test "$(owner_sql -c 'SELECT count(*) FROM mirv.organizations o JOIN mirv_auth.organization_purges p ON o.id=p.org_id')" = 0
+test "$(owner_sql -c 'SELECT count(*) FROM mirv.memberships m JOIN mirv_auth.organization_purges p ON m.org_id=p.org_id')" = 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv_auth.org_requests r JOIN mirv_auth.organization_purges p ON r.org_id=p.org_id WHERE r.name<>''")" = 0
+test "$(owner_sql -c 'SELECT count(*) FROM mirv.users')" = 4
+test "$(runtime_sql -c "SELECT has_table_privilege(current_user,'mirv_auth.organization_purges','SELECT')")" = f
+echo 'PASS: physical organization removal, users retained, audit and replay tombstones preserved'
 test "$(runtime_sql -c "SELECT has_table_privilege(current_user,'mirv_auth.credentials','SELECT')")" = f
 test "$(runtime_sql -c "SELECT has_table_privilege(current_user,'mirv_auth.sessions','SELECT')")" = f
 owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp(),attempts=30"

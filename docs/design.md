@@ -9,3 +9,5 @@ Brand: interlocking archive/module tiles, no weapons imagery. Wordmark M.I.R.V.,
 Footer: version, short linked commit, UTC build date, GitHub. Prototype clearly labeled, no fabricated release info.
 
 Sections: overview, assets, stock, Runbooks, Vault, integrations, settings. Asset tabs: overview, configuration, software, accounting, docs, links, history. Documents: collections, search, editor/source/preview, versions. Vault: metadata/links only, provider ACLs.
+
+Archived organizations have Restore and Delete permanently actions. Permanent deletion requires choosing record disposition and explicitly confirming the selected organization. Never preselect a destructive mode; show affected record counts once modules exist.

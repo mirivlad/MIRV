@@ -2,7 +2,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 project="mirv-org-upgrade-$$"
-old=ghcr.io/mirivlad/mirv:v0.1.0-alpha.1
+old="ghcr.io/mirivlad/mirv:${MIRV_UPGRADE_FROM:-v0.1.0-alpha.1}"
+old_schema=2
+if [[ "$old" == *:v0.1.0-alpha.2 ]]; then old_schema=3; fi
 new="${MIRV_TEST_IMAGE:-mirv:foundation-smoke}"
 export MIRV_IMAGE="$old"
 export MIRV_DB_PASSWORD="$(openssl rand -hex 24)"
@@ -17,7 +19,7 @@ docker pull "$old"
 sql() {
  "${dc[@]}" exec -T -e PGPASSWORD="$MIRV_DB_OWNER_PASSWORD" db psql -X -h 127.0.0.1 -U mirv_owner -d mirv -v ON_ERROR_STOP=1 -At "$@"
 }
-test "$(sql -c 'SELECT max(version) FROM public.mirv_schema_migrations')" = 2
+test "$(sql -c 'SELECT max(version) FROM public.mirv_schema_migrations')" = "$old_schema"
 sql <<'SQL'
 INSERT INTO mirv.users(id,username,display_name) VALUES ('10000000-0000-4000-8000-000000000001','legacy','Legacy');
 INSERT INTO mirv.organizations(id,name) VALUES
@@ -29,10 +31,10 @@ SQL
 export MIRV_IMAGE="$new"
 # Changing the image recreates app and migrate, while preserving the database.
 "${dc[@]}" up --no-build --pull never -d --wait --wait-timeout 120
-test "$(sql -c 'SELECT max(version) FROM public.mirv_schema_migrations')" = 3
+test "$(sql -c 'SELECT max(version) FROM public.mirv_schema_migrations')" = 4
 test "$(sql -c "SELECT count(*) FROM mirv.organizations WHERE name='Duplicate' AND archived_at IS NULL")" = 2
 test "$(sql -c 'SELECT count(*) FROM mirv.memberships')" = 2
 test "$(sql -c 'SELECT count(*) FROM mirv.audit_events')" = 2
 test "$(sql -c "SELECT count(*) FROM mirv.organizations WHERE id IN ('20000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000002')")" = 2
 curl -fsS "$MIRV_PUBLIC_ORIGIN/readyz" >/dev/null
-echo 'PASS: actual alpha.1 upgrade preserves legacy duplicates, identifiers, memberships and audit'
+echo "PASS: actual $old upgrade preserves legacy duplicates, identifiers, memberships and audit"

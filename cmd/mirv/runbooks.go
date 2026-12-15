@@ -26,6 +26,9 @@ func kbError(w http.ResponseWriter, err error) {
 		case "M0010":
 			failure(w, 404, "not_found")
 			return
+		case "M0013":
+			failure(w, 409, "attachment_quota")
+			return
 		case "M0011":
 			failure(w, 409, "revision_conflict")
 			return

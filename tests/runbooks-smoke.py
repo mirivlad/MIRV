@@ -3,6 +3,8 @@ import os
 import http.cookiejar
 import urllib.request
 import urllib.error
+import urllib.parse
+import base64
 
 base=os.environ["MIRV_TEST_BASE"]
 origin=os.environ["MIRV_PUBLIC_ORIGIN"]
@@ -45,22 +47,66 @@ assert updated["revision"]==2
 write("document.update","kb-stale",409,id=did,title="Stale",body="old",revision=1)
 assert [r["revision"] for r in request(kb+"history?id="+did,200)]==[2,1]
 assert "unique restored database" in request(kb+"revision?id="+did+"&offset=1",200)["body"]
+def upload(name,data,key,expected=200,doc=did):
+    path=kb+"attachments?id="+doc+"&name="+urllib.parse.quote(name)
+    req=urllib.request.Request(base+path,data=data,headers={"Content-Type":"application/octet-stream","Origin":origin,"X-MIRV-CSRF":"1","X-MIRV-Request-Key":key})
+    try: resp=client.open(req,timeout=15)
+    except urllib.error.HTTPError as e: resp=e
+    with resp:
+        out=json.load(resp)
+        assert resp.status==expected,(resp.status,out)
+        return out
+def fetch_attachment(aid,expected=200,inline=False,opener=None):
+    req=urllib.request.Request(base+kb+"attachment/"+aid+("?inline=1" if inline else ""))
+    try: resp=(opener or client).open(req,timeout=15)
+    except urllib.error.HTTPError as e: resp=e
+    with resp:
+        assert resp.status==expected,resp.status
+        return resp.read(),resp.headers
+png=base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0u8AAAAASUVORK5CYII=")
+pic=upload("схема.png",png,"kb-image")
+assert upload("схема.png",png,"kb-image")==pic
+upload("схема.png",b"changed","kb-image",409)
+upload("../bad",b"test","kb-invalid-name",400)
+assert pic["mime"]=="image/png"
+file=upload("sample.html",b"<html>not executed</html>","kb-html")
+assert file["mime"]=="application/octet-stream"
+assert len(request(kb+"attachments?id="+did,200))==2
+data,h=fetch_attachment(pic["id"],inline=True)
+assert data==png and h["Content-Type"]=="image/png" and h["Content-Disposition"].startswith("inline")
+data,h=fetch_attachment(file["id"],inline=True)
+assert h["Content-Type"]=="application/octet-stream" and h["Content-Disposition"].startswith("attachment")
+fetch_attachment(pic["id"],401,opener=urllib.request.build_opener())
+# A different organization member cannot access the file even with its UUID.
+request(logout,200,{})
+request(login,200,{"username":"bob","password":os.environ["MIRV_TEST_ADMIN_PASSWORD"]})
+fetch_attachment(pic["id"],404)
+request(kb+"attachments?id="+did,404)
+upload("forbidden.txt",b"test","kb-forbidden-attachment",403)
+request(logout,200,{})
+request(login,200,{"username":"rootadmin","password":os.environ["MIRV_TEST_ADMIN_PASSWORD"]})
 request(org+"/"+target["id"]+"/change",200,{"action":"archive"})
+fetch_attachment(pic["id"],404)
 assert request(kb+"collections",200)==[]
 request(kb+"document?id="+did,404)
 impact=request(kb+"purge-impact?id="+target["id"],200)
-assert impact["collections"]==1 and impact["documents"]==1
+assert impact["collections"]==1 and impact["documents"]==1 and impact["attachments"]==2
 endpoint=org+"/"+target["id"]+"/purge"
 request(endpoint,409,{"mode":"detach","confirmation":target["id"],"snapshot":"stale"})
 request(endpoint,200,{"mode":"detach","confirmation":target["id"],"snapshot":impact["snapshot"]})
 assert request(kb+"document?id="+did,200)["org_id"] is None
 assert len(request(kb+"history?id="+did,200))==2
+assert fetch_attachment(pic["id"],inline=True)[0]==png
 write("collection.assign","kb-assign",collection_id=cid,org_id=other["id"],title="Operations")
 assert request(kb+"document?id="+did,200)["org_id"]==other["id"]
+assert fetch_attachment(pic["id"],inline=True)[0]==png
 request(org+"/"+other["id"]+"/change",200,{"action":"archive"})
 impact=request(kb+"purge-impact?id="+other["id"],200)
 request(org+"/"+other["id"]+"/purge",200,{"mode":"delete","confirmation":other["id"],"snapshot":impact["snapshot"]})
 request(kb+"document?id="+did,404)
 request(kb+"history?id="+did,404)
+fetch_attachment(pic["id"],404)
+fetch_attachment(file["id"],404)
+print("PASS: attachments, safe MIME, idempotency, cross-tenant denial, detach/reassign and purge")
 request(logout,200,{})
 print("PASS: Runbooks collection/doc creation, FTS, immutable history, revision conflict, ACL, detach/reassign and permanent deletion")

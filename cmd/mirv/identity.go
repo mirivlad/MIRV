@@ -149,6 +149,9 @@ func (s *identity) register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/runbooks/{kind}", s.kbRead)
 	mux.HandleFunc("POST /api/v1/runbooks/write", s.kbWrite)
 	mux.HandleFunc("GET /api/v1/runbooks/purge-impact", s.kbImpact)
+	mux.HandleFunc("GET /api/v1/runbooks/attachments", s.kbAttachments)
+	mux.HandleFunc("POST /api/v1/runbooks/attachments", s.kbUpload)
+	mux.HandleFunc("GET /api/v1/runbooks/attachment/{id}", s.kbAttachment)
 }
 func (s *identity) login(w http.ResponseWriter, r *http.Request) {
 	if !s.mutation(w, r) {

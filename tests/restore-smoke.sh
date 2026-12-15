@@ -1,4 +1,15 @@
 # Sourced only by compose-smoke.sh; all data is synthetic and the DB is disposable.
+# Preserve a non-empty attachment in the backup, not merely an empty table.
+owner_sql <<'SQL'
+INSERT INTO mirv_kb.collections(id,org_id,name)
+VALUES ('30000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000001','Backup fixture');
+INSERT INTO mirv_kb.documents(id,collection_id,title,body,revision)
+VALUES ('40000000-0000-4000-8000-000000000001','30000000-0000-4000-8000-000000000001','Backup fixture','Synthetic backup document',1);
+INSERT INTO mirv_kb.revisions(document_id,revision,title,body,actor_id)
+VALUES ('40000000-0000-4000-8000-000000000001',1,'Backup fixture','Synthetic backup document','10000000-0000-4000-8000-000000000001');
+INSERT INTO mirv_kb.attachments(document_id,filename,mime,content,actor_id,request_key)
+VALUES ('40000000-0000-4000-8000-000000000001','backup.txt','application/octet-stream',convert_to('synthetic backup bytes','UTF8'),'10000000-0000-4000-8000-000000000001','backup-fixture-attachment');
+SQL
 backup_dir="$(mktemp -d "$PWD/.work/restore.XXXXXX")"
 dump="$backup_dir/mirv.dump"
 "${dc[@]}" exec -T -e PGPASSWORD="$MIRV_DB_OWNER_PASSWORD" db pg_dump -h 127.0.0.1 -U mirv_owner -d mirv -Fc > "$dump"
@@ -8,11 +19,13 @@ owner_sql -c 'CREATE DATABASE mirv_restore TEMPLATE template0'
 restored() {
   "${dc[@]}" exec -T -e PGPASSWORD="$MIRV_DB_OWNER_PASSWORD" db psql -X -h 127.0.0.1 -U mirv_owner -d mirv_restore -v ON_ERROR_STOP=1 -At "$@"
 }
-for relation in mirv.users mirv.organizations mirv.memberships mirv.audit_events mirv_auth.credentials mirv_auth.organization_purges mirv_kb.collections mirv_kb.documents mirv_kb.revisions public.mirv_schema_migrations; do
+for relation in mirv.users mirv.organizations mirv.memberships mirv.audit_events mirv_auth.credentials mirv_auth.organization_purges mirv_kb.collections mirv_kb.documents mirv_kb.revisions mirv_kb.attachments public.mirv_schema_migrations; do
   test "$(owner_sql -c "SELECT count(*) FROM $relation")" = "$(restored -c "SELECT count(*) FROM $relation")"
 done
 test "$(restored -c "SELECT count(*) FROM pg_policies WHERE schemaname='mirv'")" = "$(owner_sql -c "SELECT count(*) FROM pg_policies WHERE schemaname='mirv'")"
 test "$("${dc[@]}" exec -T -e PGPASSWORD="$MIRV_DB_PASSWORD" db psql -X -h 127.0.0.1 -U mirv_runtime -d mirv_restore -v ON_ERROR_STOP=1 -At -c 'SELECT count(*) FROM mirv.organizations')" = 0
+test "$(restored -c "SELECT encode(sha256(content),'hex') FROM mirv_kb.attachments WHERE request_key='backup-fixture-attachment'")" = "$(owner_sql -c "SELECT encode(sha256(content),'hex') FROM mirv_kb.attachments WHERE request_key='backup-fixture-attachment'")"
+echo 'PASS: non-empty attachment content preserved by dump/restore'
 echo 'PASS: PostgreSQL dump/restore to an independent database, record counts, ACL and RLS'
 rm -f "$dump"
 rmdir "$backup_dir"

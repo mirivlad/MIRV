@@ -55,7 +55,10 @@ test "$(runtime_sql -c 'SELECT mirv_auth.consume_login_budget()')" = t
 echo 'PASS: identity table privileges, organization audit and persistent login budget'
 # The existing identity/browser tests leave two active organizations.
 owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
+owner_sql -c "INSERT INTO mirv_auth.credentials(user_id,password_hash) SELECT u.id,c.password_hash FROM mirv.users u CROSS JOIN mirv_auth.credentials c JOIN mirv.users a ON a.id=c.user_id WHERE u.username='bob' AND a.username='rootadmin'"
 python3 tests/runbooks-smoke.py
+test "$(owner_sql -c 'SELECT count(*) FROM mirv_kb.attachments')" = 0
+test "$(runtime_sql -c "SELECT has_table_privilege(current_user,'mirv_kb.attachments','SELECT')")" = f
 test "$(owner_sql -c 'SELECT count(*) FROM mirv_kb.documents')" = 0
 test "$(owner_sql -c 'SELECT count(*) FROM mirv_kb.revisions')" = 0
 test "$(runtime_sql -c "SELECT has_table_privilege(current_user,'mirv_kb.documents','SELECT')")" = f

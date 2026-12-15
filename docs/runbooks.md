@@ -222,3 +222,28 @@ a concurrent password change invalidates a stale login attempt. A successful
 self-change clears the current browser cookie. Password values must never be
 written to logs, command histories or audit events. MFA, recovery and the
 password-change UI remain pending.
+
+## Portable document bundle (version 1)
+
+GET /api/v1/runbooks/bundle?id=DOCUMENT_UUID returns a ZIP containing
+manifest.json (format mirv-runbook-1, title, attachment IDs and original
+filenames), document.md (current saved Markdown), and attachments/UUID
+entries for the document's own immutable files. The attachment identifiers
+in document-local URLs are rewritten to relative paths. A bundle contains
+only the current saved revision, not history, ACLs, credentials, or data
+from linked documents. Cross-document references are not resolved. Export
+is available to users with read access to that document.
+
+POST /api/v1/runbooks/bundle?collection=COLLECTION_UUID takes an application/zip
+body, X-MIRV-Request-Key, and the same-origin CSRF header. Import requires
+owner/admin access to the selected active collection. It creates a new,
+restricted document (owners/admins only), revision 1, and fresh attachment
+IDs, remapping internal relative links. Review the imported content and
+explicitly assign access afterwards. Existing records are never overwritten.
+The archive is processed in memory, never extracted onto the filesystem.
+Unexpected paths, duplicate entries and non-regular files are rejected.
+Limits: 54 MiB compressed archive, 1 MiB Markdown, 10 MiB/file,
+50 MiB total attachments, 100 files. One bundle operation per app process
+may run at a time. Import is transactional and request-key protected.
+This portable format is not a substitute for a full database backup;
+collection/bulk export and historical-revision transfer are future work.

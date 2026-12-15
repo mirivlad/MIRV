@@ -157,6 +157,8 @@ func (s *identity) register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/runbooks/write", s.kbWrite)
 	mux.HandleFunc("POST /api/v1/runbooks/manage", s.kbManage)
 	mux.HandleFunc("POST /api/v1/runbooks/template", s.kbTemplate)
+	mux.HandleFunc("GET /api/v1/runbooks/bundle", s.kbBundleExport)
+	mux.HandleFunc("POST /api/v1/runbooks/bundle", s.kbBundleImport)
 	mux.HandleFunc("GET /api/v1/runbooks/acl", s.kbACLRead)
 	mux.HandleFunc("POST /api/v1/runbooks/acl", s.kbACLWrite)
 	mux.HandleFunc("GET /api/v1/runbooks/purge-impact", s.kbImpact)

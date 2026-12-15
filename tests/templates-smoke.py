@@ -54,6 +54,38 @@ change(root,"unmark","template-unmark",version=2)
 assert list_templates(root)==[]
 linked=write(root,"document.create","template-linked",collection_id=col,title="Attachment link",body="[file](/api/v1/runbooks/attachment/00000000-0000-0000-0000-000000000001)")["id"]
 change(root,"mark","template-linked-mark",409,id=linked)
+# Exercise the portable format using the already authenticated test clients.
+import io,zipfile
+def binary(c,path,expected,body=None,media="application/zip",key="portable-import"):
+    headers={"Content-Type":media,"Origin":origin,"X-MIRV-CSRF":"1","X-MIRV-Request-Key":key} if body is not None else {}
+    try: r=c.open(urllib.request.Request(base+path,data=body,headers=headers),timeout=30)
+    except urllib.error.HTTPError as e: r=e
+    with r:
+        out=r.read()
+        assert r.status==expected,(path,r.status)
+        return out
+file_bytes=b"portable test fixture"
+attached=json.loads(binary(root,"/runbooks/attachments?id="+clone["id"]+"&name=fixture.txt",200,file_bytes,"application/octet-stream","portable-attachment"))
+aid=attached["id"]
+write(root,"document.update","portable-link",id=clone["id"],title="Portable example",body="[fixture](/api/v1/runbooks/attachment/"+aid+")",revision=1)
+bundle=binary(root,"/runbooks/bundle?id="+clone["id"],200)
+with zipfile.ZipFile(io.BytesIO(bundle)) as z:
+    assert z.read("attachments/"+aid)==file_bytes
+    assert z.read("document.md").decode()=="[fixture](attachments/"+aid+")"
+destination="/runbooks/bundle?collection="+col
+binary(viewer,destination,403,bundle)
+created=json.loads(binary(root,destination,200,bundle))
+assert json.loads(binary(root,destination,200,bundle))==created
+assert created["id"]!=clone["id"]
+new_doc=read(root,created["id"])
+new_files=req(root,"/runbooks/attachments?id="+created["id"],200)
+assert new_doc["restricted"] and new_doc["revision"]==1 and len(new_files)==1
+new_id=new_files[0]["id"]
+assert new_id!=aid and new_doc["body"]=="[fixture](/api/v1/runbooks/attachment/"+new_id+")"
+assert binary(root,"/runbooks/attachment/"+new_id,200)==file_bytes
+req(viewer,"/runbooks/document?id="+created["id"],404)
+binary(root,destination,400,b"not a zip",key="portable-invalid")
+print("PASS: portable ZIP roundtrip, attachment remap, restricted import, replay, invalid archive rejection")
 req(root,"/organizations/"+org+"/change",200,{"action":"archive"})
 impact=req(root,"/runbooks/purge-impact?id="+org,200)
 req(root,"/organizations/"+org+"/purge",200,{"mode":"delete","confirmation":org,"snapshot":impact["snapshot"]})

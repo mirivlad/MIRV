@@ -1,6 +1,6 @@
 # Integrated Vault — implementation and operational boundary
 
-Status: development branch 0.3, internal storage only. Do not install or expose
+Status: development branch 0.3, development HTTP API and initial browser UI. Do not install or expose
 Vault in production yet. See [ADR 0018](adr/0018-integrated-vault-oidc.md).
 
 ## Storage and authorization
@@ -26,7 +26,7 @@ SQL access follows the existing restricted role and fully qualified
 SECURITY DEFINER entry-point pattern. Authorization uses the browser session
 digest and current organization membership, not a caller-supplied actor ID;
 the trusted service role is not an independent security boundary against a
-compromised app. No Vault HTTP, MCP, search or export entry points are registered.
+compromised app. Vault HTTP routes are browser-session only. No Vault MCP, search or export entry points are registered.
 
 The internal Go service opens a transaction, authorizes, unwraps the selected
 organization key, seals and appends a revision with an expected revision
@@ -37,7 +37,7 @@ HTTP-level denial/failure logging must be bounded and avoid values. The
 in-process root key necessarily enables decryption; memory clearing is
 best-effort, not a guarantee of erasure or zero knowledge.
 
-## Root key provisioning contract (not yet wired to startup)
+## Root key provisioning contract
 
 Proposed configuration is an explicit canonical nonzero UUID and an absolute
 path to a private regular file containing exactly 32 random raw bytes; use a
@@ -56,7 +56,7 @@ commit, print, or send root key bytes through the UI.
 `go test ./...` checks crypto and root file logic. The isolated
 `tests/vault-db-smoke.sh` creates a temporary private Docker network, a fresh
 PostgreSQL 17 database and a test process using synthetic fixtures. It tests the
-015-to-016 migration (including repeat migration), two immutable versions,
+015-to-017 migration (including repeat migration), two immutable versions,
 independent grants, no admin bypass, cross-tenant denial, stale revision and ACL
 conflicts, grant manager safeguards, membership removal, wrong key, tampering,
 audit commit/rollback, session revocation and organization archive/purge.
@@ -65,9 +65,8 @@ module cache populated by the preceding normal Go test step.
 
 ## Remaining before release
 
-Root configuration and disabled/unavailable UX, KV validation and browser
-session HTTP API (CSRF, no-store, no MCP), idempotent request handling, list and
-grant UI, links from Runbooks and Inventory, browser negative tests,
+Full startup/restore acceptance, idempotent request handling, grant UI, links
+from Runbooks and Inventory, browser negative tests,
 archive/transfer/restore and rotation acceptance, backup recovery with actual
 encrypted data, documented operations and independent security review.
 OIDC provider selection and implementation remain separate.
@@ -82,6 +81,30 @@ read-only in the app only (not in the migration or database container).
 For Portainer, merge its app environment and volume entries into the
 base stack when enabling Vault. MIRV_VAULT_ROOT_PATH is a host path;
 MIRV_VAULT_ROOT_FILE is the container path. The file must already exist
-and be readable by UID 65532. No HTTP routes are enabled by this change.
+and be readable by UID 65532. The development HTTP routes are available when the root is configured.
 A valid file format does not prove that the key matches existing envelopes;
 the internal service authenticates those on use.
+
+
+## Development browser API and catalog
+
+Migration 017 adds a metadata-only, paginated catalog. An active organization
+membership and explicit metadata bit are required; no admin bypass. No
+encrypted field names or values are loaded in the list.
+
+- GET /api/v1/vault/status: configuration flag (not a proof of key validity).
+- GET /api/v1/vault/catalog?org=UUID&offset=0: up to 100 permitted records.
+- POST /api/v1/vault/write: org_id, id, label, revision (0 for creation),
+  fields (ordered array of name/value strings). Complete replacement;
+  an ambiguous retry requires refresh, not automatic overwrite.
+- POST /api/v1/vault/reveal: org_id, id, purpose (view/copy).
+  Exactly one record, browser session and CSRF required. Response is no-store.
+  Copy requests are separately audited; a reveal returns the record, not
+  just one field. Metadata labels are not encrypted and must contain no secrets.
+
+The initial UI provides a catalog, creation, full replacement, and an
+explicit reveal dialog with masked values and per-field clipboard copy.
+No values are persisted in browser storage. Closing the view drops the
+component state; memory erasure and clipboard history are not guaranteed.
+The real-browser acceptance test, grant administration, link integration,
+archival, key rotation and nonempty Vault recovery are still pending.

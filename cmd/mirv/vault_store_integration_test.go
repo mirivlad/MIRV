@@ -4,7 +4,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
 
@@ -152,6 +156,21 @@ func TestVaultStoreIntegration(t *testing.T) {
 	if err != nil || rev != 1 {
 		t.Fatalf("create failed: %v", err)
 	}
+	catalog := func(token []byte, scope string, want int) {
+		t.Helper()
+		var n int
+		err := runtime.QueryRow(ctx, "SELECT jsonb_array_length(mirv_vault.catalog($1,$2,$3))", token, scope, 0).Scan(&n)
+		if want < 0 {
+			assertCode(err, "42501")
+			return
+		}
+		if err != nil || n != want {
+			t.Fatalf("catalog count %d, want %d: %v", n, want, err)
+		}
+	}
+	catalog(a, org, 1)
+	catalog(b, org, 0)
+	catalog(x, org, -1)
 	if err := meta(a); err != nil {
 		t.Fatal(err)
 	}
@@ -170,6 +189,7 @@ func TestVaultStoreIntegration(t *testing.T) {
 	if err := grant(bob, 2, acl()); err != nil {
 		t.Fatal(err)
 	}
+	catalog(b, org, 0)
 	read(b, org, p1)
 	assertCode(meta(b), "42501")
 	_, err = v.write(ctx, b, org, record, 1, "Lab service", p2)
@@ -257,6 +277,70 @@ func TestVaultStoreIntegration(t *testing.T) {
 	if _, err := runtime.Exec(ctx, "SELECT mirv_auth.purge_organization($1,$2,'delete',$3,NULL)", x, other, other); err != nil {
 		t.Fatal("empty organization purge regression", err)
 	}
+	// Exercise the actual browser HTTP boundary using isolated synthetic sessions.
+	h := &identity{pool: runtime, origin: "https://fixture.invalid", cookie: "test_session", vault: v}
+	mux := http.NewServeMux()
+	h.registerVault(mux)
+	cookie := func(user string) string {
+		raw, e := newVaultKey()
+		if e != nil {
+			t.Fatal(e)
+		}
+		token := base64.RawURLEncoding.EncodeToString(raw[:])
+		digest, _ := tokenDigest(token)
+		exec("INSERT INTO mirv_auth.sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '1 hour')", digest, user)
+		return token
+	}
+	ca, cb, cx := cookie(alice), cookie(bob), cookie(outsider)
+	request := func(method, path, token string, body any, csrf bool, want int) []byte {
+		t.Helper()
+		raw, _ := json.Marshal(body)
+		r := httptest.NewRequest(method, path, bytes.NewReader(raw))
+		if token != "" {
+			r.AddCookie(&http.Cookie{Name: h.cookie, Value: token})
+		}
+		r.Header.Set("Content-Type", "application/json")
+		if csrf {
+			r.Header.Set("Origin", h.origin)
+			r.Header.Set("X-MIRV-CSRF", "1")
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("HTTP %s %s: got %d want %d", method, path, w.Code, want)
+		}
+		if want != 405 && w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal("missing no-store")
+		}
+		return w.Body.Bytes()
+	}
+	const httpID = "30000000-0000-4000-8000-000000000009"
+	write := map[string]any{"org_id": org, "id": httpID, "label": "HTTP fixture", "revision": 0, "fields": []vaultField{{"fixture-key", "fixture-value"}}}
+	reveal := map[string]any{"org_id": org, "id": httpID, "purpose": "view"}
+	request("POST", "/api/v1/vault/write", ca, write, false, 403)
+	request("POST", "/api/v1/vault/write", "", write, true, 401)
+	request("POST", "/api/v1/vault/write", ca, write, true, 200)
+	request("POST", "/api/v1/vault/write", ca, write, true, 409)
+	for _, token := range []string{cb, cx} {
+		request("POST", "/api/v1/vault/reveal", token, reveal, true, 403)
+	}
+	request("POST", "/api/v1/vault/reveal", ca, reveal, false, 403)
+	request("GET", "/api/v1/vault/reveal", ca, nil, false, 405)
+	raw := request("GET", "/api/v1/vault/catalog?org="+org, ca, nil, false, 200)
+	if bytes.Contains(raw, []byte("fixture-value")) || bytes.Contains(raw, []byte("fixture-key")) {
+		t.Fatal("catalog leaked encrypted fields")
+	}
+	raw = request("POST", "/api/v1/vault/reveal", ca, reveal, true, 200)
+	var decoded vaultPayload
+	if json.Unmarshal(raw, &decoded) != nil || len(decoded.Fields) != 1 || decoded.Fields[0].Value != "fixture-value" {
+		t.Fatal("HTTP reveal round trip")
+	}
+	request("GET", "/api/v1/vault/catalog?org="+org, cx, nil, false, 403)
+	h.vault = nil
+	request("GET", "/api/v1/vault/catalog?org="+org, ca, nil, false, 503)
+	request("POST", "/api/v1/vault/reveal", ca, reveal, true, 503)
+	h.vault = v
+	t.Log("PASS: HTTP authentication, CSRF, no-store, revision conflict, catalog isolation and authorized reveal")
 	exec("DELETE FROM mirv_auth.sessions WHERE token_hash=$1", a)
 	denied(a, org)
 	t.Log("PASS: upgrade, encrypted version persistence, independent grants, membership removal, denied/tampered disclosure, audit, archive and purge boundaries")

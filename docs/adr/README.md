@@ -1,0 +1,19 @@
+# ADR index
+Approved architecture direction 2026-12-15; specific dependencies remain subject to validation.
+
+| ID | Decision |
+|---|---|
+| 0001 | Modular monolith, independent external services |
+| 0002 | Go/PostgreSQL/React/TS/Vite; no mandatory Redis |
+| 0003 | Tenant membership, service ACL plus RLS |
+| 0004 | Own Runbooks, canonical Markdown; editor POC pending |
+| 0005 | Independent Vaultwarden/OIDC; integration tests pending |
+| 0006 | Stable instance/type/object identity and single typed edge |
+| 0007 | REST/MCP shared service authorization, OAuth/DCR/CIMD evaluation |
+| 0008 | Independent lifecycle dimensions, optional component accounting |
+| 0009 | Existing MirvMon agent, independent modes, remote opt-in |
+| 0010 | UX-first, local assets, CI metadata footer |
+| 0011 | AGPL-3.0-or-later application; optional Apache-2.0 SDK |
+| 0012 | Compose/Portainer and GHCR first |
+
+See architecture/deployment/design documents for rationale and consequences. Future changes get numbered ADRs with context, options, decision, consequences, verification.

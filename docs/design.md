@@ -1,0 +1,11 @@
+# Design system
+Calm professional dense interface, no decorative oversized cards. Desktop collapsible sidebar 220px; responsive mobile navigation. Shared organization selector and global search (Ctrl+K), Esc closes. One heading and at most one breadcrumb. Table rows 36px, compact 28–32px optional; text 14px; spacing 4/8/12/16/24. Context editing, saved filters, configurable columns and bulk actions. RU/EN, keyboard focus, WCAG AA target, states not color only, reduced motion.
+
+Light: background #f5f6f8, surface #fff, text #182230, border #dce2eb, accent #365fc4.
+Dark: background #10151d, surface #1a222e, text #e5e9f0, border #344052, accent #7c9df5.
+Local Inter/JetBrains Mono planned; system fallbacks in prototype. No CDN.
+
+Brand: interlocking archive/module tiles, no weapons imagery. Wordmark M.I.R.V., Built to remember. SVG mark and favicon, check small sizes and monochrome; PNG variants later.
+Footer: version, short linked commit, UTC build date, GitHub. Prototype clearly labeled, no fabricated release info.
+
+Sections: overview, assets, stock, Runbooks, Vault, integrations, settings. Asset tabs: overview, configuration, software, accounting, docs, links, history. Documents: collections, search, editor/source/preview, versions. Vault: metadata/links only, provider ACLs.

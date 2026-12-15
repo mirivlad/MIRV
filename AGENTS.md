@@ -1,0 +1,11 @@
+# Working agreements
+
+- TMS project 10, tasks 131–139, is the authoritative work tracker. Read relevant tasks first; update verified checklist items only.
+- On tomas, work exclusively inside ~/git/MIRV. No changes to existing services or other repositories without authorization. Never commit credentials.
+- Go modular monolith, PostgreSQL, React/TypeScript/Vite, canonical Markdown. Independent Vault and OIDC. No mandatory broker/search server.
+- One existing MirvMon Go agent; no GLPI Agent or duplicate agent. Separate modes, credentials, endpoints, queues; old monitoring unaffected.
+- UX is a release gate. Prototype before feature implementation; verify desktop/mobile, light/dark, keyboard, accessibility, empty/error/loading states, RU/EN. No duplicate breadcrumbs; minimum mandatory fields.
+- Original logo, favicon, local assets. Footer: version, linked commit hash, build time, official GitHub link. Generate real metadata at build time.
+- REST/MCP share authorized service layer. Explicit tenant scope, independent external ACLs, idempotent mutations, optimistic revision checks, audit. No secret values through MCP.
+- Docker Compose and Portainer Stack with published GHCR images, persistent volumes, healthchecks and non-root app. No host Docker socket. Document and verify restore.
+- Commit migrations, lockfiles, tests and ADRs. Do not claim release, CI success or production readiness without verification.

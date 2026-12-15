@@ -8,3 +8,6 @@ coverage/
 playwright-report/
 test-results/
 .work/
+
+cmd/mirv/webdist/*
+!cmd/mirv/webdist/.keep

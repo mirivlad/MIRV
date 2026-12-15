@@ -5,8 +5,8 @@ project="mirv-smoke-$$"
 export MIRV_IMAGE="mirv:foundation-smoke"
 export MIRV_DB_PASSWORD="$(openssl rand -hex 24)"
 export MIRV_DB_OWNER_PASSWORD="$(openssl rand -hex 24)"
-export MIRV_PORT=0
-export MIRV_PUBLIC_ORIGIN=http://localhost:8080
+export MIRV_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
+export MIRV_PUBLIC_ORIGIN="http://127.0.0.1:$MIRV_PORT"
 export MIRV_TEST_ADMIN_PASSWORD="$(openssl rand -hex 24)"
 export MIRV_BIND=127.0.0.1
 export MIRV_COMMIT="$(git rev-parse HEAD)"
@@ -30,7 +30,8 @@ if printf '{"username":"another","password":"%s"}' "$MIRV_TEST_ADMIN_PASSWORD" |
 source tests/schema-smoke.sh
 export MIRV_TEST_BASE="$base"
 python3 tests/identity-smoke.py
-test "$(owner_sql -c "SELECT count(*) FROM mirv.audit_events WHERE action='organization.create'")" = 1
+node tests/web-smoke.mjs
+test "$(owner_sql -c "SELECT count(*) FROM mirv.audit_events WHERE action='organization.create'")" = 2
 test "$(runtime_sql -c "SELECT has_table_privilege(current_user,'mirv_auth.credentials','SELECT')")" = f
 test "$(runtime_sql -c "SELECT has_table_privilege(current_user,'mirv_auth.sessions','SELECT')")" = f
 owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp(),attempts=30"

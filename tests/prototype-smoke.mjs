@@ -1,18 +1,20 @@
 import {spawn} from 'node:child_process';
-import {mkdir,readFile,rm} from 'node:fs/promises';
+import {mkdir,readFile,mkdtemp} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
-const root=resolve('.work/browser-test');
-await mkdir(root,{recursive:true});
-await rm(resolve(root,'DevToolsActivePort'),{force:true});
-const chrome=spawn(process.env.CHROME_BIN||'google-chrome',['--headless','--disable-gpu','--no-first-run','--no-default-browser-check','--remote-debugging-port=0','--user-data-dir='+root,'about:blank'],{stdio:'ignore'});
+await mkdir(resolve('.work'),{recursive:true});
+const root=await mkdtemp(resolve('.work/browser-test-'));
+const chrome=spawn(process.env.CHROME_BIN||'google-chrome',['--headless','--disable-gpu','--disable-dev-shm-usage',...(process.env.CI?['--no-sandbox']:[]),'--no-first-run','--no-default-browser-check','--remote-debugging-port=0','--user-data-dir='+root,'about:blank'],{stdio:['ignore','ignore','pipe']});
 let ws;
+let diagnostics='';
+chrome.stderr.on('data',chunk=>{diagnostics=(diagnostics+chunk).slice(-6000)});
+chrome.on('error',err=>{diagnostics+=String(err)});
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 try{
  let port;
- for(let i=0;i<80;i++){try{port=(await readFile(resolve(root,'DevToolsActivePort'),'utf8')).split('\n')[0];break}catch{await delay(100)}}
- assert.ok(port,'Chrome debugging port');
+ for(let i=0;i<250;i++){try{port=(await readFile(resolve(root,'DevToolsActivePort'),'utf8')).split('\n')[0];break}catch{await delay(100)}}
+ assert.ok(port,'Chrome debugging port: '+diagnostics);
  const targets=await (await fetch('http://127.0.0.1:'+port+'/json/list')).json();
  ws=new WebSocket(targets.find(x=>x.type==='page').webSocketDebuggerUrl);
  await new Promise((ok,fail)=>{ws.onopen=ok;ws.onerror=fail});

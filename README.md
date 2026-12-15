@@ -4,7 +4,7 @@
 Free, self-hosted infrastructure memory for administrators of multiple organizations.
 Not an ITSM, RMM or monitoring replacement.
 
-**Status:** architecture, UX prototype and initial Foundation runtime scaffold; not a production application.
+**Status:** Foundation preview: architecture, database/identity layer and embedded React workspace; not a production application.
 
 - Inventory: assets, components, lifecycle, software and licenses.
 - Runbooks: Markdown documentation, attachments, revisions and search.

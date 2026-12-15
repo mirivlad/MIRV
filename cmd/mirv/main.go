@@ -57,9 +57,7 @@ func handler(ping func(context.Context) error, identities ...*identity) http.Han
 	mux.HandleFunc("GET /api/v1/build", func(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusOK, metadata())
 	})
-	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
-		jsonResponse(w, http.StatusOK, map[string]any{"application": "M.I.R.V.", "stage": "foundation", "build": metadata()})
-	})
+	registerWeb(mux)
 	for _, identity := range identities {
 		identity.register(mux)
 	}

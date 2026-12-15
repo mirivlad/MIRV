@@ -1,0 +1,57 @@
+import {spawn} from 'node:child_process';
+import {mkdir,readFile,mkdtemp} from 'node:fs/promises';
+import {resolve} from 'node:path';
+import assert from 'node:assert/strict';
+await mkdir(resolve('.work'),{recursive:true});
+const root=await mkdtemp(resolve('.work/live-browser-'));
+const chrome=spawn(process.env.CHROME_BIN||'google-chrome',['--headless','--disable-gpu','--disable-dev-shm-usage',...(process.env.CI?['--no-sandbox']:[]),'--no-first-run','--no-default-browser-check','--remote-debugging-port=0','--user-data-dir='+root,'about:blank'],{stdio:['ignore','ignore','pipe']});
+let ws;
+let diagnostics='';
+chrome.stderr.on('data',chunk=>{diagnostics=(diagnostics+chunk).slice(-6000)});
+chrome.on('error',err=>{diagnostics+=String(err)});
+const delay=ms=>new Promise(r=>setTimeout(r,ms));
+try{
+ let port;
+ for(let i=0;i<250;i++){try{port=(await readFile(resolve(root,'DevToolsActivePort'),'utf8')).split('\n')[0];break}catch{await delay(100)}}
+ assert.ok(port,'Chrome debugging port: '+diagnostics);
+ const targets=await (await fetch('http://127.0.0.1:'+port+'/json/list')).json();
+ ws=new WebSocket(targets.find(x=>x.type==='page').webSocketDebuggerUrl);
+ await new Promise((ok,fail)=>{ws.onopen=ok;ws.onerror=fail});
+ let seq=0;const pending=new Map();ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id&&pending.has(m.id)){const {ok,fail}=pending.get(m.id);pending.delete(m.id);m.error?fail(Error(m.error.message)):ok(m.result)}};
+ const cdp=(method,params={})=>new Promise((ok,fail)=>{const id=++seq;pending.set(id,{ok,fail});ws.send(JSON.stringify({id,method,params}))});
+ const ev=async expression=>{const r=await cdp('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value};
+ const wait=async (expression)=>{for(let i=0;i<40;i++){if(await ev(expression))return;await delay(100)}throw Error('timeout: '+expression)};
+ const check=async(name,expression)=>{assert.ok(await ev(expression),name);console.log('PASS '+name)};
+ const base=process.env.MIRV_TEST_BASE;
+ assert.ok(base);
+ await cdp('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+ await cdp('Page.navigate',{url:base});
+ await wait("!!document.querySelector('#username')");
+ await check('live login layout',"document.documentElement.scrollWidth<=innerWidth && !!document.querySelector('img[src=\"/mark.svg\"]')");
+ const form=JSON.stringify({username:'rootadmin',password:process.env.MIRV_TEST_ADMIN_PASSWORD});
+ // Use native input setters and dispatch input so React sees the change.
+ await ev(`(()=>{const v=${form};for(const id of ['username','password']){const input=document.getElementById(id);Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,v[id]);input.dispatchEvent(new Event('input',{bubbles:true}))}document.querySelector('form button').click();return true})()`);
+ await wait("!!document.querySelector('#org')");
+ await check('live authenticated workspace',"!!document.querySelector('#logout') && !!document.querySelector('#create-org')");
+ await check('real build footer',"document.querySelector('footer a[href*=\"/commit/\"]')?.textContent.length===7");
+ await ev("document.querySelector('#create-org').click()");
+ await wait("document.querySelector('dialog').open");
+ await ev("(()=>{const input=document.getElementById('org-name');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'Browser test organization');input.dispatchEvent(new Event('input',{bubbles:true}));return true})()");
+ await wait("!document.querySelector('dialog button.primary').disabled");
+ await ev("document.querySelector('dialog button.primary').click()");
+ await wait("!document.querySelector('dialog').open && document.querySelector('tbody')?.textContent.includes('Browser test organization')");
+ await check('live organization creation and selection',"document.querySelector('#org').selectedOptions[0].textContent==='Browser test organization'");
+ await ev("document.querySelector('#theme').click()");
+ await check('theme switch',"!!document.documentElement.dataset.theme");
+ await ev("document.querySelector('#locale').click()");
+ await wait("document.documentElement.lang==='en'");
+ await check('English localization',"document.querySelector('h1').textContent==='Organizations'");
+ await cdp('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+ await check('mobile layout',"document.documentElement.scrollWidth<=innerWidth");
+ await ev("document.querySelector('#menu').click()");
+ await check('mobile navigation',"document.querySelector('aside').classList.contains('open')");
+ await ev("document.querySelector('.backdrop').click()");
+ await ev("document.querySelector('#logout').click()");
+ await wait("!!document.querySelector('#username')");
+ console.log('PASS live logout');
+}finally{ws?.close();chrome.kill();}

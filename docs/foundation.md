@@ -11,8 +11,8 @@ node tests/prototype-smoke.mjs
 ./tests/compose-smoke.sh
 ```
 
-The Compose smoke test starts an isolated stack with random credentials and an ephemeral loopback port. It checks non-root runtime, build metadata, role permissions, tenant isolation, disabled identities, audit restrictions, repeat migration, invalid role and migration history, database outage/recovery. It deletes only its own test containers/volumes.
+The Compose smoke test also exercises the actual web application in Chrome. It starts an isolated stack with random credentials and an ephemeral loopback port. It checks non-root runtime, build metadata, role permissions, tenant isolation, disabled identities, audit restrictions, repeat migration, invalid role and migration history, database outage/recovery. It deletes only its own test containers/volumes.
 
-Next: user/membership administration, MFA, account recovery, more granular login throttling, React shell and footer. No web UI yet. Verify backups, restore, upgrades and Portainer before release. This is not a production application; do not store real infrastructure data or expose it publicly.
+The embedded React/TypeScript/Vite shell implements real login/logout, organization creation/list/selection/search, account details, language and theme preferences, responsive navigation and build metadata footer. Unimplemented modules are visibly disabled. No demo tenant data is shipped. Next: user/membership administration, MFA, recovery, more granular login throttling and Runbooks. Verify backups, restore, upgrades and Portainer before release. This is not a production application; do not store real infrastructure data or expose it publicly.
 
 No published image or production tag yet. End-to-end HTTPS reverse-proxy and session-expiration/disabled-account scenarios still need dedicated verification. Race detector and vulnerability scanning remain release-gate work.

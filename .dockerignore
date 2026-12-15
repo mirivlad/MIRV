@@ -6,3 +6,8 @@ node_modules
 prototype
 docs
 tests
+
+**/node_modules
+**/dist
+cmd/mirv/webdist/*
+!cmd/mirv/webdist/.keep

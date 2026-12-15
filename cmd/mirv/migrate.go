@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"embed"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"regexp"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+//go:embed migrations/*.sql
+var migrationFiles embed.FS
+
+var migrationNames = []string{"migrations/001_foundation.sql"}
+
+var schemaVersion = len(migrationNames)
+
+const runtimeRole = "mirv_runtime"
+
+func ownerConfig() (*pgxpool.Config, error) {
+	host, err := requiredEnv("MIRV_DB_HOST")
+	if err != nil {
+		return nil, err
+	}
+	user, err := requiredEnv("MIRV_DB_OWNER_USER")
+	if err != nil {
+		return nil, err
+	}
+	pass, err := requiredEnv("MIRV_DB_OWNER_PASSWORD")
+	if err != nil {
+		return nil, err
+	}
+	name, err := requiredEnv("MIRV_DB_NAME")
+	if err != nil {
+		return nil, err
+	}
+	mode := envDefault("MIRV_DB_SSLMODE", "require")
+	if !regexp.MustCompile("^(disable|require|verify-ca|verify-full)$").MatchString(mode) {
+		return nil, errors.New("invalid TLS mode")
+	}
+	if user == runtimeRole {
+		return nil, errors.New("owner and runtime must differ")
+	}
+	return makeDBConfig(host, user, pass, name, mode)
+}
+
+func validateRole(ctx context.Context, tx pgx.Tx, role string) error {
+	var safe bool
+	err := tx.QueryRow(ctx, `SELECT NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls OR rolinherit)
+ AND rolcanlogin AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE member=r.oid)
+ AND NOT EXISTS (SELECT 1 FROM pg_database WHERE datname=current_database() AND datdba=r.oid)
+ AND NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspowner=r.oid AND nspname IN ('mirv','public'))
+ AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname IN ('mirv','public') AND c.relowner=r.oid)
+ FROM pg_roles r WHERE rolname=$1`, role).Scan(&safe)
+	if err != nil || !safe {
+		return errors.New("runtime role missing or has unsafe privileges")
+	}
+	return nil
+}
+
+func applyMigrations(ctx context.Context, pool *pgxpool.Pool, password string) error {
+	if len(password) < 24 || len(password) > 512 {
+		return errors.New("runtime DB password must be 24–512 bytes")
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return errors.New("migration connection unavailable")
+	}
+	defer tx.Rollback(context.Background())
+	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(736420109)"); err != nil {
+		return errors.New("migration lock failed")
+	}
+	var exists bool
+	if err = tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname=$1)", runtimeRole).Scan(&exists); err != nil {
+		return errors.New("runtime role lookup failed")
+	}
+	if !exists {
+		if _, err = tx.Exec(ctx, "CREATE ROLE mirv_runtime LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"); err != nil {
+			return errors.New("runtime role creation failed")
+		}
+	}
+	if err = validateRole(ctx, tx, runtimeRole); err != nil {
+		return err
+	}
+	// Use PostgreSQL's literal quoting, never interpolate untrusted passwords.
+	var ddl string
+	if err = tx.QueryRow(ctx, "SELECT format('ALTER ROLE mirv_runtime PASSWORD %L', $1::text)", password).Scan(&ddl); err != nil {
+		return errors.New("runtime password preparation failed")
+	}
+	if _, err = tx.Exec(ctx, ddl); err != nil {
+		return errors.New("runtime password update failed")
+	}
+	if _, err = tx.Exec(ctx, `REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+ CREATE TABLE IF NOT EXISTS public.mirv_schema_migrations (version integer PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now());
+ REVOKE ALL ON public.mirv_schema_migrations FROM PUBLIC;
+ GRANT SELECT ON public.mirv_schema_migrations TO mirv_runtime;`); err != nil {
+		return errors.New("migration metadata initialization failed")
+	}
+	var highest int
+	if err = tx.QueryRow(ctx, "SELECT coalesce(max(version),0) FROM public.mirv_schema_migrations").Scan(&highest); err != nil {
+		return errors.New("migration metadata read failed")
+	}
+	if highest > schemaVersion {
+		return errors.New("database schema is newer than this binary")
+	}
+	for i := 1; i <= schemaVersion; i++ {
+		name := migrationNames[i-1]
+		sql, err := migrationFiles.ReadFile(name)
+		if err != nil {
+			return errors.New("embedded migration missing")
+		}
+		digest := sha256.Sum256(sql)
+		checksum := hex.EncodeToString(digest[:])
+		var old string
+		err = tx.QueryRow(ctx, "SELECT checksum FROM public.mirv_schema_migrations WHERE version=$1", i).Scan(&old)
+		if err == nil {
+			if old != checksum {
+				return errors.New("migration checksum mismatch")
+			}
+			continue
+		}
+		if !errors.Is(err, pgx.ErrNoRows) || i <= highest {
+			return errors.New("migration history invalid")
+		}
+		if _, err = tx.Exec(ctx, string(sql)); err != nil {
+			return fmt.Errorf("migration %d failed: %w", i, err)
+		}
+		if _, err = tx.Exec(ctx, "INSERT INTO public.mirv_schema_migrations(version,checksum) VALUES ($1,$2)", i, checksum); err != nil {
+			return errors.New("migration metadata write failed")
+		}
+	}
+	if _, err = tx.Exec(ctx, `GRANT USAGE ON SCHEMA mirv TO mirv_runtime;
+ GRANT SELECT ON mirv.users,mirv.organizations,mirv.memberships,mirv.audit_events TO mirv_runtime;
+ GRANT INSERT (org_id,actor_id,action,object_type,object_id) ON mirv.audit_events TO mirv_runtime;`); err != nil {
+		return errors.New("runtime grant failed")
+	}
+	return tx.Commit(ctx)
+}
+
+func migrate() error {
+	if os.Getenv("MIRV_DB_USER") != runtimeRole {
+		return errors.New("MIRV_DB_USER must be mirv_runtime")
+	}
+	password, err := requiredEnv("MIRV_DB_PASSWORD")
+	if err != nil {
+		return err
+	}
+	cfg, err := ownerConfig()
+	if err != nil {
+		return err
+	}
+	if cfg.ConnConfig.Password == password {
+		return errors.New("owner and runtime passwords must differ")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return errors.New("migration pool initialization failed")
+	}
+	defer pool.Close()
+	return applyMigrations(ctx, pool, password)
+}
+
+func ready(ctx context.Context, pool *pgxpool.Pool) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(context.Background())
+	var role string
+	if err = tx.QueryRow(ctx, "SELECT current_user").Scan(&role); err != nil || role != runtimeRole {
+		return errors.New("unexpected runtime role")
+	}
+	if err = validateRole(ctx, tx, role); err != nil {
+		return err
+	}
+	var highest int
+	if err = tx.QueryRow(ctx, "SELECT coalesce(max(version),0) FROM public.mirv_schema_migrations").Scan(&highest); err != nil || highest != schemaVersion {
+		return errors.New("schema not ready")
+	}
+	for i, name := range migrationNames {
+		sql, err := migrationFiles.ReadFile(name)
+		if err != nil {
+			return errors.New("embedded migration missing")
+		}
+		digest := sha256.Sum256(sql)
+		var checksum string
+		if err := tx.QueryRow(ctx, "SELECT checksum FROM public.mirv_schema_migrations WHERE version=$1", i+1).Scan(&checksum); err != nil || checksum != hex.EncodeToString(digest[:]) {
+			return errors.New("schema history not ready")
+		}
+	}
+	return tx.Commit(ctx)
+}

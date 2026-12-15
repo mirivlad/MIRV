@@ -1,7 +1,19 @@
 # Deployment contract
 
-Required: app + PostgreSQL. Optional independent Vaultwarden/authentik stacks. Production target ghcr.io/mirivlad/mirv (not published yet). Docker Compose v2+ and Portainer Docker Standalone Stack. Release compose references pinned prebuilt images, no local build context or source clone; persistent database and attachment volumes, private DB network, configurable app port behind TLS proxy, non-root app, health/readiness checks, no Docker socket, no default admin password. Explicit secure first-run setup.
+Required: app + PostgreSQL, plus a short-lived migration service using the same image. Optional independent Vaultwarden/authentik stacks. Production target ghcr.io/mirivlad/mirv (not published yet). Docker Compose v2+ and Portainer Docker Standalone Stack. Release compose references pinned prebuilt images, no local build context or source clone; persistent database and attachment volumes, private DB network, configurable app port behind TLS proxy, non-root app, health/readiness checks, no Docker socket, no default admin password. Explicit secure first-run setup.
 
 CI embeds version, full commit and UTC build time; footer links to official repo and commit. Document migration compatibility, backup before upgrades and rollback constraints.
 
 Backup consistent checkpoint of database, attachments, instance config and manifest. Restore into isolated stack and verify. Open export Markdown/JSON/CSV plus original files and UUID manifest; no vault secret values. Vault and IdP backed up independently. No deployable release yet.
+
+## Foundation database bootstrap
+
+For a fresh dedicated PostgreSQL instance, set two distinct strong random passwords in Portainer stack environment or a protected local .env file:
+
+- MIRV_DB_OWNER_PASSWORD: database owner; supplied only to db and migrate.
+- MIRV_DB_PASSWORD: restricted application role; at least 24 bytes.
+- MIRV_DB_OWNER_USER defaults to mirv_owner; the app role is fixed to mirv_runtime.
+
+The migrate job exits on success; the application starts only after it succeeds. The job must run again for each schema upgrade. Readiness fails for unknown or modified migrations and unsafe runtime privileges. Database traffic stays on the private Compose network; external PostgreSQL requires a separately designed TLS configuration and dedicated credentials. Do not share this role across instances.
+
+This is an unreleased scaffold; existing pre-migration experimental volumes have no supported upgrade path. Do not delete existing data to change roles or passwords. Backup and plan any actual migration separately. Portainer Standalone deployment itself is still to be verified. No public release image exists.

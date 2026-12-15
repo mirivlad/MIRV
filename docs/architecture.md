@@ -1,7 +1,7 @@
 # Architecture baseline (approved direction)
 
 ## Boundaries
-Modular Go application with embedded React/TypeScript/Vite UI, PostgreSQL (pgx/sqlc, Goose), FTS/pg_trgm, local persistent attachments, optional S3 later. Modules: identity, organizations, runbooks, inventory, relations, integrations, search, audit. No cross-application database reads. MirvMon owns metrics, TMS tasks, BackupHub backups, ChimePort notifications, Vault secrets, identity provider identity. Local functionality survives external outages.
+Modular Go application with embedded React/TypeScript/Vite UI, PostgreSQL (pgx/sqlc planned; embedded SQL migrations (ADR 0013)), FTS/pg_trgm, local persistent attachments, optional S3 later. Modules: identity, organizations, runbooks, inventory, relations, integrations, search, audit. No cross-application database reads. MirvMon owns metrics, TMS tasks, BackupHub backups, ChimePort notifications, Vault secrets, identity provider identity. Local functionality survives external outages.
 
 ## Identity
 Local emergency login independent of OIDC. External identities bound by issuer+subject. Explicit membership and permissions, tenant-scoped service queries plus PostgreSQL RLS with non-bypass application role and transaction-local tenant context. Negative tests cover search, files, exports, audit, API/MCP. Argon2id, rate limits, MFA design. Protect integration credentials separately; never return credentials through MCP.

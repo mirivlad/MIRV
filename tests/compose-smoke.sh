@@ -4,6 +4,7 @@ cd "$(dirname "$0")/.."
 project="mirv-smoke-$$"
 export MIRV_IMAGE="mirv:foundation-smoke"
 export MIRV_DB_PASSWORD="$(openssl rand -hex 24)"
+export MIRV_DB_OWNER_PASSWORD="$(openssl rand -hex 24)"
 export MIRV_PORT=0
 export MIRV_BIND=127.0.0.1
 export MIRV_COMMIT="$(git rev-parse HEAD)"
@@ -12,7 +13,9 @@ dc=(docker compose -p "$project" -f compose.yaml -f compose.dev.yaml)
 cleanup() { "${dc[@]}" down -v --remove-orphans >/dev/null; }
 trap cleanup EXIT
 "${dc[@]}" config --quiet
-"${dc[@]}" up --build -d --wait --wait-timeout 120
+"${dc[@]}" build app
+"${dc[@]}" pull db
+"${dc[@]}" up --no-build --pull never -d --wait --wait-timeout 120
 addr="$("${dc[@]}" port app 8080)"
 base="http://$addr"
 curl --fail --silent "$base/healthz" | grep -q '"status":"ok"'
@@ -20,6 +23,7 @@ curl --fail --silent "$base/readyz" | grep -q '"status":"ready"'
 curl --fail --silent "$base/api/v1/build" | python3 -c 'import json,os,sys; x=json.load(sys.stdin); assert x["commit"]==os.environ["MIRV_COMMIT"]; assert x["built_at"]==os.environ["MIRV_BUILT_AT"]; assert x["repository"]=="https://github.com/mirivlad/MIRV"'
 test "$( "${dc[@]}" exec -T app id -u )" = 65532
 echo 'PASS: health, PostgreSQL readiness, build metadata and non-root user'
+source tests/schema-smoke.sh
 "${dc[@]}" stop db
 test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$base/readyz")" = 503
 test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$base/healthz")" = 200

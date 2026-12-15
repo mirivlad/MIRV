@@ -6,12 +6,14 @@ services:
     environment:
       MIRV_DB_HOST: db
       MIRV_DB_NAME: ${MIRV_DB_NAME:-mirv}
-      MIRV_DB_USER: ${MIRV_DB_USER:-mirv}
+      MIRV_DB_USER: mirv_runtime
       MIRV_DB_PASSWORD: ${MIRV_DB_PASSWORD:?Set a strong database password}
       MIRV_DB_SSLMODE: disable
     depends_on:
       db:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     ports:
       - "${MIRV_BIND:-127.0.0.1}:${MIRV_PORT:-8080}:8080"
     volumes:
@@ -24,13 +26,37 @@ services:
     networks:
       - frontend
       - database
+  migrate:
+    image: ${MIRV_IMAGE:?Set an explicit MIRV image}
+    command: ["migrate"]
+    restart: "no"
+    healthcheck:
+      disable: true
+    environment:
+      MIRV_DB_HOST: db
+      MIRV_DB_NAME: ${MIRV_DB_NAME:-mirv}
+      MIRV_DB_USER: mirv_runtime
+      MIRV_DB_PASSWORD: ${MIRV_DB_PASSWORD:?Set a strong database password}
+      MIRV_DB_OWNER_USER: ${MIRV_DB_OWNER_USER:-mirv_owner}
+      MIRV_DB_OWNER_PASSWORD: ${MIRV_DB_OWNER_PASSWORD:?Set a distinct strong owner password}
+      MIRV_DB_SSLMODE: disable
+    depends_on:
+      db:
+        condition: service_healthy
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - database
   db:
     image: postgres:17-alpine
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${MIRV_DB_NAME:-mirv}
-      POSTGRES_USER: ${MIRV_DB_USER:-mirv}
-      POSTGRES_PASSWORD: ${MIRV_DB_PASSWORD:?Set a strong database password}
+      POSTGRES_USER: ${MIRV_DB_OWNER_USER:-mirv_owner}
+      POSTGRES_PASSWORD: ${MIRV_DB_OWNER_PASSWORD:?Set a distinct strong owner password}
     volumes:
       - database:/var/lib/postgresql/data
     healthcheck:

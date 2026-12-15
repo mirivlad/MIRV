@@ -118,6 +118,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if cfg.ConnConfig.User != runtimeRole {
+		return errors.New("application requires restricted runtime database role")
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
@@ -125,7 +128,7 @@ func run() error {
 		return errors.New("could not initialize database pool")
 	}
 	defer pool.Close()
-	srv := &http.Server{Addr: ":" + port, Handler: handler(pool.Ping), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20}
+	srv := &http.Server{Addr: ":" + port, Handler: handler(func(ctx context.Context) error { return ready(ctx, pool) }), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20}
 	finished := make(chan error, 1)
 	go func() { finished <- srv.ListenAndServe() }()
 	log.Printf("MIRV %s listening on port %s", version, port)
@@ -159,6 +162,12 @@ func main() {
 	if len(os.Args) == 2 && os.Args[1] == "healthcheck" {
 		if err := healthcheck(); err != nil {
 			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "migrate" {
+		if err := migrate(); err != nil {
+			log.Fatal(err)
 		}
 		return
 	}

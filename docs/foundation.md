@@ -1,16 +1,18 @@
-# Foundation — initial runtime scaffold
+# Foundation — implementation status
 
-Implemented: Go HTTP process, graceful termination, liveness (/healthz), PostgreSQL readiness (/readyz), build metadata (/api/v1/build), unit tests, Dockerfile and separate image-based / development Compose files. No real user, asset or document data is stored yet. This is not an application release.
+Implemented: Go HTTP process, graceful termination, liveness (/healthz), PostgreSQL and schema readiness (/readyz), build metadata (/api/v1/build), Dockerfile, separate production/development Compose files, and CI.
 
-Local tests (on tomas, use repository only):
+The first migration creates users, organizations, memberships, audit events and a checksum ledger. A short-lived migration job has separate owner credentials; app runs with a non-owner, non-BYPASSRLS runtime role. SQL row-level policies restrict reads by authenticated actor context and audit by organization and role. No public tenant data endpoints exist yet. GUC values are trusted service-layer inputs, not a defense against arbitrary SQL execution by the runtime credential. Future services must set them transaction-locally using verified identities and must separately authorize mutations. Runtime cannot modify or delete audit rows. The identity and membership administration paths, credentials, sessions and CSRF are not implemented.
+
+Local checks on tomas (repository only):
 
 ```sh
 node tests/prototype-smoke.mjs
 ./tests/compose-smoke.sh
 ```
 
-The Compose smoke test starts an isolated temporary stack with random credentials and ephemeral loopback port, checks metadata and non-root app, stops its own DB, checks liveness/readiness, restarts DB and removes only its own containers/volumes. It does not deploy to production.
+The Compose smoke test starts an isolated stack with random credentials and an ephemeral loopback port. It checks non-root runtime, build metadata, role permissions, tenant isolation, disabled identities, audit restrictions, repeat migration, invalid role and migration history, database outage/recovery. It deletes only its own test containers/volumes.
 
-Next: split migration-owner and restricted runtime database roles before tenant data is accepted. Current bootstrap POSTGRES_USER is a superuser and is appropriate only for this disposable scaffold. Implement migrations and organizations, users/memberships, sessions and local login, audit, React shell and CI-generated footer. Verify isolation and backups, then Runbooks. Do not use this stage for actual infrastructure information or expose it publicly.
+Next: secure local bootstrap, password hashing, sessions, rate limits, CSRF, service-layer permission checks and organization management; then React shell and footer. Verify backups, restore, upgrades and Portainer before release. This is not a production application; do not store real infrastructure data or expose it publicly.
 
-CI checks prototype, Go unit tests/vet and Compose integration. No published container image or production tag yet. Race detector and vulnerability scanning remain release-gate work.
+No published image or production tag yet. Race detector and vulnerability scanning remain release-gate work.

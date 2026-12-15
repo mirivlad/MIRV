@@ -40,24 +40,50 @@ to a caller or committed to the session table. The lifecycle lock serializes
 calls with membership, archive, credential revocation and document moves.
 Existing direct runtime-table restrictions remain in force.
 
-## OAuth — required for 0.2, not implemented in this slice
 
-The OAuth authorization server must issue the same scoped integration
-credentials using authorization code + PKCE S256, dynamic client
-registration, resource and issuer binding, explicit consent to organization
-and read/write scope, short-lived access credentials and revocable refresh
-credentials. Publish protected resource and authorization server metadata;
-advertise the exact metadata URI in the 401 challenge only when the OAuth
-flow is implemented. Require exact redirect URI matching, no wildcard
-redirects, and bind authorization codes to their client, redirect, resource
-and PKCE verifier. Return the issuer on authorization responses (RFC 9207).
-No token passthrough. Use the same ACL adapter for both credential types.
-Test discovery, DCR, consent, code exchange, refresh, scope reduction,
-revocation and cross-organization denial before marking OAuth complete.
+## OAuth authorization code flow (unreleased)
+
+OAuth discovery is published at /.well-known/oauth-protected-resource/mcp
+and /.well-known/oauth-authorization-server. The MCP challenge points to
+protected resource metadata. The issuer is MIRV_PUBLIC_ORIGIN, and the exact
+resource is MIRV_PUBLIC_ORIGIN + /mcp. The same origin must be used through
+authorization and token exchange; OAuth credentials are bound to the resource.
+
+Public OAuth clients register dynamically at POST /oauth/register using
+token_endpoint_auth_method=none. Only authorization code + PKCE S256 and
+refresh_token grants are supported. Redirect URIs are registered and matched
+exactly; HTTPS (or numeric loopback HTTP) is required. Client metadata URLs
+are never fetched. DCR is capped at 30 registrations per minute and 1,000
+registered clients per instance. Client management/cleanup is future work.
+
+GET /oauth/authorize displays the client name, exact redirect URI, resource,
+scope and a list of eligible organizations. The user must explicitly select
+an organization and allow access. If no browser session is available, sign
+in in another tab and continue on the consent page; the existing Strict
+SameSite browser cookie policy is retained. POST consent is origin-checked
+and bound cryptographically to the browser session and exact request.
+Authorization responses to validated redirect URIs include the issuer and
+original state. Denial returns access_denied.
+
+POST /oauth/token (form encoding) exchanges a one-use, five-minute code
+bound to client, redirect, resource, scope and S256 challenge. Opaque access
+tokens are valid for up to one hour, with refresh grants valid for 30 days.
+Refresh rotates both tokens, invalidating the old access token; replay of
+a used refresh token revokes the grant. Scope can be reduced, not elevated,
+and current membership rights apply. Token secrets are only stored as
+hashes. POST /oauth/revoke revokes the grant. Settings → MCP lists both
+personal and OAuth connections and can revoke either. Account disable,
+password change, membership removal and organization archive also invalidate
+pending codes and connections.
+
+Scopes: runbooks:read and runbooks:write (write includes read).
+Both authentication paths use the same MCP tools, ACL checks and audit.
+The initial implementation is a local authorization server, not an OIDC
+provider: no CIMD, ID tokens, confidential client authentication, SSO or MFA
+yet. Test against real ChatGPT and LM Studio after deployment; a synthetic
+OAuth client test does not establish actual host interoperability.
 
 References:
 - https://developers.openai.com/plugins/build/auth
 - https://github.com/modelcontextprotocol/go-sdk
 - https://modelcontextprotocol.io/specification/
-
-Do not publish 0.2 until both authentication paths pass integration tests.

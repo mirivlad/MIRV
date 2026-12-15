@@ -189,7 +189,7 @@ func (s *identity) registerMCP(mux *http.ServeMux) {
 			digest, ok = tokenDigest(strings.TrimPrefix(fields[1], "mirv_"))
 		}
 		unauthorized := func() {
-			w.Header().Set("WWW-Authenticate", "Bearer realm=\"MIRV\"")
+			w.Header().Set("WWW-Authenticate", "Bearer realm=\"MIRV\", resource_metadata=\""+s.origin+"/.well-known/oauth-protected-resource/mcp\"")
 			failure(w, 401, "unauthenticated")
 		}
 		if !ok {
@@ -198,7 +198,7 @@ func (s *identity) registerMCP(mux *http.ServeMux) {
 		}
 		var a integrationAccess
 		a.digest = digest
-		err := s.pool.QueryRow(r.Context(), "SELECT can_write FROM mirv_auth.integration_principal($1)", digest).Scan(&a.writable)
+		err := s.pool.QueryRow(r.Context(), "SELECT can_write FROM mirv_auth.integration_principal($1) WHERE mirv_auth.integration_resource($1,$2)", digest, s.resource()).Scan(&a.writable)
 		if errors.Is(err, pgx.ErrNoRows) {
 			unauthorized()
 			return

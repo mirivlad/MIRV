@@ -67,6 +67,73 @@ assert call(w,"update_document",{"id":did,"title":"Updated through MCP","body":"
 assert len(call(r,"list_revisions",{"id":did}))==2
 assert call(r,"get_revision",{"id":did,"offset":1})["body"]=="test"
 assert all("token" not in x and "token_hash" not in x for x in api("/integrations/tokens"))
+# OAuth uses the same isolated organization and MCP tools.
+import base64,hashlib,html,re,urllib.parse
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,req,fp,code,msg,headers,newurl):return None
+browser=urllib.request.build_opener(NoRedirect(),urllib.request.HTTPCookieProcessor(client.handlers[0].cookiejar if hasattr(client.handlers[0],"cookiejar") else next(h.cookiejar for h in client.handlers if isinstance(h,urllib.request.HTTPCookieProcessor))))
+def exchange(path,expected,fields=None,opener=plain):
+    headers={}
+    data=None
+    if fields is not None:
+        headers={"Content-Type":"application/x-www-form-urlencoded","Origin":origin}
+        data=urllib.parse.urlencode(fields).encode()
+    try:resp=opener.open(urllib.request.Request(base+path,data=data,headers=headers),timeout=15)
+    except urllib.error.HTTPError as e:resp=e
+    with resp:
+        content=resp.read()
+        assert resp.status==expected,(path.split("?")[0],resp.status)
+        return content,resp.headers
+def js(path,expected,fields=None):return request(path,expected,fields,opener=plain)
+meta=js("/.well-known/oauth-protected-resource/mcp",200)
+issuer=js("/.well-known/oauth-authorization-server",200)
+resource=origin+"/mcp"
+assert meta["resource"]==resource and issuer["issuer"]==origin
+assert issuer["code_challenge_methods_supported"]==["S256"]
+callback="https://example.invalid/callback"
+cid=js("/oauth/register",201,{"client_name":"OAuth fixture","redirect_uris":[callback],"token_endpoint_auth_method":"none","grant_types":["authorization_code","refresh_token"],"response_types":["code"]})["client_id"]
+js("/oauth/register",400,{"client_name":"Bad","redirect_uris":["http://example.invalid/callback"],"token_endpoint_auth_method":"none"})
+verifier="v"*64
+challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+q={"client_id":cid,"redirect_uri":callback,"resource":resource,"response_type":"code","code_challenge":challenge,"code_challenge_method":"S256","scope":"runbooks:read runbooks:write","state":"fixture-state"}
+def consent(decision="allow"):
+    query=urllib.parse.urlencode(q)
+    content,_=exchange("/oauth/authorize?"+query,200,opener=browser)
+    page=content.decode()
+    csrf=html.unescape(re.search(r'name="csrf" value="([^"]+)"',page).group(1))
+    canonical=html.unescape(re.search(r'name="request" value="([^"]+)"',page).group(1))
+    fields={"request":canonical,"csrf":csrf,"org":a,"decision":decision}
+    _,h=exchange("/oauth/authorize",303,fields,browser)
+    result=urllib.parse.parse_qs(urllib.parse.urlparse(h["Location"]).query)
+    assert result["iss"]==[origin] and result["state"]==["fixture-state"]
+    return result
+assert consent("deny")["error"]==["access_denied"]
+code=consent()["code"][0]
+form={"grant_type":"authorization_code","code":code,"client_id":cid,"redirect_uri":callback,"resource":resource,"code_verifier":verifier}
+exchange("/oauth/token",400,{**form,"code_verifier":"x"*64})
+exchange("/oauth/token",400,{**form,"redirect_uri":callback+"/different"})
+exchange("/oauth/token",400,{**form,"resource":origin+"/other"})
+tokens=json.loads(exchange("/oauth/token",200,form)[0])
+exchange("/oauth/token",400,form)
+access=tokens["access_token"];refresh=tokens["refresh_token"]
+init(access)
+assert len(rpc(access,"tools/list")["result"]["tools"])==8
+assert call(access,"get_document",{"id":da})["body"]=="synthetic text A"
+call(access,"get_document",{"id":db},True)
+refresh_form={"grant_type":"refresh_token","client_id":cid,"resource":resource,"refresh_token":refresh,"scope":"runbooks:read"}
+rotated=json.loads(exchange("/oauth/token",200,refresh_form)[0])
+rpc(access,"tools/list",status=401)
+assert len(rpc(rotated["access_token"],"tools/list")["result"]["tools"])==5
+exchange("/oauth/token",400,refresh_form)
+rpc(rotated["access_token"],"tools/list",status=401)
+# Revoke a separate OAuth grant through settings and verify refresh is blocked.
+second=json.loads(exchange("/oauth/token",200,{**form,"code":consent()["code"][0]})[0])
+grants=[x for x in api("/integrations/tokens") if x["kind"]=="oauth" and not x["revoked_at"]]
+assert len(grants)==1
+api("/integrations/tokens/"+grants[0]["id"]+"/revoke",body={})
+rpc(second["access_token"],"tools/list",status=401)
+exchange("/oauth/token",400,{**refresh_form,"refresh_token":second["refresh_token"]})
+print("PASS: OAuth discovery, DCR, consent, issuer, PKCE, resource binding, MCP ACL, rotating refresh and revocation")
 api("/integrations/tokens/"+ro["credential"]["id"]+"/revoke",body={})
 rpc(r,"tools/list",status=401)
 api("/organizations/"+a+"/change",body={"action":"archive"})

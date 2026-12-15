@@ -43,7 +43,7 @@ test "$(owner_sql -c "SELECT count(*) FROM mirv.audit_events WHERE action LIKE '
 test "$(owner_sql -c 'SELECT count(*) FROM mirv.organizations o JOIN mirv_auth.organization_purges p ON o.id=p.org_id')" = 0
 test "$(owner_sql -c 'SELECT count(*) FROM mirv.memberships m JOIN mirv_auth.organization_purges p ON m.org_id=p.org_id')" = 0
 test "$(owner_sql -c "SELECT count(*) FROM mirv_auth.org_requests r JOIN mirv_auth.organization_purges p ON r.org_id=p.org_id WHERE r.name<>''")" = 0
-test "$(owner_sql -c 'SELECT count(*) FROM mirv.users')" = 4
+test "$(owner_sql -c 'SELECT count(*) FROM mirv.users')" = 5
 test "$(runtime_sql -c "SELECT has_table_privilege(current_user,'mirv_auth.organization_purges','SELECT')")" = f
 echo 'PASS: physical organization removal, users retained, audit and replay tombstones preserved'
 test "$(runtime_sql -c "SELECT has_table_privilege(current_user,'mirv_auth.credentials','SELECT')")" = f
@@ -63,6 +63,8 @@ test "$(runtime_sql -c "SELECT has_table_privilege(current_user,'mirv_kb.attachm
 test "$(owner_sql -c 'SELECT count(*) FROM mirv_kb.documents')" = 0
 test "$(owner_sql -c 'SELECT count(*) FROM mirv_kb.revisions')" = 0
 test "$(runtime_sql -c "SELECT has_table_privilege(current_user,'mirv_kb.documents','SELECT')")" = f
+owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
+python3 tests/accounts-acl-smoke.py
 source tests/restore-smoke.sh
 "${dc[@]}" stop db
 test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$base/readyz")" = 503

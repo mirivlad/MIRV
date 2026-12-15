@@ -26,6 +26,15 @@ func kbError(w http.ResponseWriter, err error) {
 		case "M0010":
 			failure(w, 404, "not_found")
 			return
+		case "M0020":
+			failure(w, 409, "owner_required")
+			return
+		case "M0022":
+			failure(w, 409, "invalid_member")
+			return
+		case "M0021":
+			failure(w, 409, "account_disabled")
+			return
 		case "M0014":
 			failure(w, 409, "lifecycle_conflict")
 			return
@@ -182,6 +191,56 @@ func (s *identity) kbManage(w http.ResponseWriter, r *http.Request) {
 	var out json.RawMessage
 	err := s.pool.QueryRow(r.Context(), "SELECT mirv_kb.manage($1,$2,$3::uuid,$4::uuid,$5,$6,$7)", digest, in.Action, in.ID, dest, strings.TrimSpace(in.Name), in.Version, in.RequestKey).Scan(&out)
 	if err != nil {
+		kbError(w, err)
+		return
+	}
+	jsonResponse(w, 200, out)
+}
+
+func (s *identity) kbACLRead(w http.ResponseWriter, r *http.Request) {
+	_, digest, ok := s.session(w, r)
+	if !ok {
+		return
+	}
+	id, kind := r.URL.Query().Get("id"), r.URL.Query().Get("kind")
+	if !orgIDPattern.MatchString(id) || (kind != "collection" && kind != "document") {
+		failure(w, 400, "invalid_input")
+		return
+	}
+	var out json.RawMessage
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_kb.acl_read($1,$2,$3::uuid)", digest, kind, id).Scan(&out); err != nil {
+		kbError(w, err)
+		return
+	}
+	jsonResponse(w, 200, out)
+}
+func (s *identity) kbACLWrite(w http.ResponseWriter, r *http.Request) {
+	if !s.mutation(w, r) {
+		return
+	}
+	_, digest, ok := s.session(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Kind       string   `json:"kind"`
+		ID         string   `json:"id"`
+		Restricted *bool    `json:"restricted"`
+		Users      []string `json:"users"`
+		Version    int      `json:"version"`
+	}
+	if decodeJSONLimit(w, r, &in, 65536) != nil || !orgIDPattern.MatchString(in.ID) || (in.Kind != "collection" && in.Kind != "document") || in.Restricted == nil || in.Users == nil || len(in.Users) > 1000 || in.Version < 1 || in.Version >= 2147483647 {
+		failure(w, 400, "invalid_input")
+		return
+	}
+	for _, u := range in.Users {
+		if !orgIDPattern.MatchString(u) {
+			failure(w, 400, "invalid_input")
+			return
+		}
+	}
+	var out json.RawMessage
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_kb.acl_write($1,$2,$3::uuid,$4,$5::uuid[],$6)", digest, in.Kind, in.ID, *in.Restricted, in.Users, in.Version).Scan(&out); err != nil {
 		kbError(w, err)
 		return
 	}

@@ -138,3 +138,49 @@ Four localized built-in templates can be inserted as editable Markdown:
 operational runbook, incident analysis, service record, and backup recovery.
 They contain sections, not fictitious client data. User-managed templates,
 per-document ACL and import/export bundles are still pending.
+
+## Local accounts and finer access control
+
+Instance administrators create local accounts, set display names and disable or
+enable accounts. No password hashes or sessions are returned by the directory.
+Account creation has an idempotency key (replaying the same username/display
+name returns the original account and does not change its initial password).
+Disabling revokes all current sessions; re-enabling requires a new sign-in.
+Instance administrators cannot disable their own or other instance-admin
+accounts. Disabling a sole active owner or an unassigned collection custodian
+is blocked. Account deletion, password change/reset, invitation flow, additional
+instance-admin provisioning and MFA are still pending.
+
+Organization owners manage owner/admin/editor/viewer membership; organization
+admins manage editor/viewer membership only. Use an existing username to add a
+member. No self-removal or self-role changes. Role updates check the expected
+prior role; repeated desired state is a no-op. Removing membership immediately
+removes its explicit Runbooks grants; re-adding does not restore them.
+
+Collections and individual documents can be restricted to selected organization
+members. Owner/admin retain access; editor/viewer are capped at their membership
+role. Document policy intersects the collection policy, never overrides it.
+All document reads, history, FTS, attachment download/upload and mutations
+enforce the effective role. ACL changes use an independent version for stale
+write protection and are audited. No direct runtime grants to ACL data.
+
+Moves that involve restricted records require administrators of both source and
+destination (or the same organization's admin). Moving a document out of a
+restricted collection preserves the inherited restriction on the document.
+Cross-organization moves retain restriction flags but clear personal grants;
+owners/admins of the destination must explicitly grant access again. Detach
+and later assignment similarly clear prior grants. Disabled users cannot
+access records even if a grant is retained; re-enabling restores their
+existing memberships and grants. Unknown dependent modules still block purge.
+
+API:
+- GET /api/v1/accounts?q=&offset=; POST /api/v1/accounts
+  (username, display_name, password, request_key).
+- POST /api/v1/accounts/{id}/change (action rename/disable/enable, display_name
+  for rename).
+- GET /api/v1/organizations/{id}/members?offset=; POST same route
+  (username, role, expected; none means no membership).
+- GET /api/v1/runbooks/acl?kind=collection|document&id=;
+  POST /api/v1/runbooks/acl (kind, id, restricted, users UUID array, version).
+  All mutations require session and CSRF. Empty restricted allowlist means
+  owners/admins only. Maximum 1,000 explicit grants per resource.

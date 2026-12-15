@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+project="mirv-org-upgrade-$$"
+old=ghcr.io/mirivlad/mirv:v0.1.0-alpha.1
+new="${MIRV_TEST_IMAGE:-mirv:foundation-smoke}"
+export MIRV_IMAGE="$old"
+export MIRV_DB_PASSWORD="$(openssl rand -hex 24)"
+export MIRV_DB_OWNER_PASSWORD="$(openssl rand -hex 24)"
+export MIRV_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
+export MIRV_PUBLIC_ORIGIN="http://127.0.0.1:$MIRV_PORT"
+export MIRV_BIND=127.0.0.1
+dc=(docker compose -p "$project" -f compose.yaml)
+trap '"${dc[@]}" down -v --remove-orphans >/dev/null' EXIT
+docker pull "$old"
+"${dc[@]}" up --no-build -d --wait --wait-timeout 120
+sql() {
+ "${dc[@]}" exec -T -e PGPASSWORD="$MIRV_DB_OWNER_PASSWORD" db psql -X -h 127.0.0.1 -U mirv_owner -d mirv -v ON_ERROR_STOP=1 -At "$@"
+}
+test "$(sql -c 'SELECT max(version) FROM public.mirv_schema_migrations')" = 2
+sql <<'SQL'
+INSERT INTO mirv.users(id,username,display_name) VALUES ('10000000-0000-4000-8000-000000000001','legacy','Legacy');
+INSERT INTO mirv.organizations(id,name) VALUES
+ ('20000000-0000-4000-8000-000000000001','Duplicate'),
+ ('20000000-0000-4000-8000-000000000002','Duplicate');
+INSERT INTO mirv.memberships(org_id,user_id,role) SELECT id,'10000000-0000-4000-8000-000000000001','owner' FROM mirv.organizations;
+INSERT INTO mirv.audit_events(org_id,actor_id,action,object_type) SELECT id,'10000000-0000-4000-8000-000000000001','organization.create','organization' FROM mirv.organizations;
+SQL
+export MIRV_IMAGE="$new"
+# Changing the image recreates app and migrate, while preserving the database.
+"${dc[@]}" up --no-build --pull never -d --wait --wait-timeout 120
+test "$(sql -c 'SELECT max(version) FROM public.mirv_schema_migrations')" = 3
+test "$(sql -c "SELECT count(*) FROM mirv.organizations WHERE name='Duplicate' AND archived_at IS NULL")" = 2
+test "$(sql -c 'SELECT count(*) FROM mirv.memberships')" = 2
+test "$(sql -c 'SELECT count(*) FROM mirv.audit_events')" = 2
+test "$(sql -c "SELECT count(*) FROM mirv.organizations WHERE id IN ('20000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000002')")" = 2
+curl -fsS "$MIRV_PUBLIC_ORIGIN/readyz" >/dev/null
+echo 'PASS: actual alpha.1 upgrade preserves legacy duplicates, identifiers, memberships and audit'

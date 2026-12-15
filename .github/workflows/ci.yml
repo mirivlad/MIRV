@@ -51,4 +51,6 @@ jobs:
             -e GOMODCACHE=/work/.work/gomodcache -e GOBIN=/work/.work/bin \
             -v "$PWD:/work" -w /work golang:1.26-alpine sh -ec 'go install golang.org/x/vuln/cmd/govulncheck@v1.11.0; /work/.work/bin/govulncheck ./...'
       - name: Compose smoke test
-        run: ./tests/compose-smoke.sh
+        run: |
+          ./tests/compose-smoke.sh
+          ./tests/org-upgrade-smoke.sh

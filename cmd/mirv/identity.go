@@ -37,9 +37,11 @@ type userInfo struct {
 	InstanceAdmin bool   `json:"instance_admin"`
 }
 type organization struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Role string `json:"role"`
+	ID         string     `json:"id"`
+	Name       string     `json:"name"`
+	Role       string     `json:"role"`
+	CreatedAt  time.Time  `json:"created_at"`
+	ArchivedAt *time.Time `json:"archived_at"`
 }
 type identity struct {
 	pool   *pgxpool.Pool
@@ -139,6 +141,7 @@ func (s *identity) register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/auth/me", s.me)
 	mux.HandleFunc("GET /api/v1/organizations", s.organizations)
 	mux.HandleFunc("POST /api/v1/organizations", s.createOrganization)
+	mux.HandleFunc("POST /api/v1/organizations/{id}/change", s.changeOrganization)
 }
 func (s *identity) login(w http.ResponseWriter, r *http.Request) {
 	if !s.mutation(w, r) {
@@ -249,7 +252,7 @@ func (s *identity) organizations(w http.ResponseWriter, r *http.Request) {
 		failure(w, 503, "unavailable")
 		return
 	}
-	rows, err := tx.Query(ctx, "SELECT o.id::text,o.name,m.role FROM mirv.organizations o JOIN mirv.memberships m ON m.org_id=o.id WHERE m.user_id=$1::uuid ORDER BY o.name,o.id", u.ID)
+	rows, err := tx.Query(ctx, "SELECT o.id::text,o.name,m.role,o.created_at,o.archived_at FROM mirv.organizations o JOIN mirv.memberships m ON m.org_id=o.id WHERE m.user_id=$1::uuid ORDER BY o.name,o.id", u.ID)
 	if err != nil {
 		failure(w, 503, "unavailable")
 		return
@@ -258,7 +261,7 @@ func (s *identity) organizations(w http.ResponseWriter, r *http.Request) {
 	items := []organization{}
 	for rows.Next() {
 		var o organization
-		if err = rows.Scan(&o.ID, &o.Name, &o.Role); err != nil {
+		if err = rows.Scan(&o.ID, &o.Name, &o.Role, &o.CreatedAt, &o.ArchivedAt); err != nil {
 			failure(w, 503, "unavailable")
 			return
 		}
@@ -301,6 +304,9 @@ func (s *identity) createOrganization(w http.ResponseWriter, r *http.Request) {
 		var pe *pgconn.PgError
 		if errors.As(err, &pe) {
 			switch pe.Code {
+			case "M0001":
+				failure(w, 409, "organization_name_unavailable")
+				return
 			case "23505":
 				failure(w, 409, "request_key_conflict")
 				return
@@ -315,7 +321,80 @@ func (s *identity) createOrganization(w http.ResponseWriter, r *http.Request) {
 		failure(w, 503, "unavailable")
 		return
 	}
-	jsonResponse(w, 200, organization{id, in.Name, "owner"})
+	tx, err := s.pool.Begin(r.Context())
+	if err != nil {
+		failure(w, 503, "unavailable")
+		return
+	}
+	defer tx.Rollback(context.Background())
+	if _, err = tx.Exec(r.Context(), "SELECT set_config('mirv.actor_id',$1,true)", u.ID); err != nil {
+		failure(w, 503, "unavailable")
+		return
+	}
+	var o organization
+	err = tx.QueryRow(r.Context(), "SELECT o.id::text,o.name,m.role,o.created_at,o.archived_at FROM mirv.organizations o JOIN mirv.memberships m ON m.org_id=o.id WHERE o.id=$1::uuid AND m.user_id=$2::uuid", id, u.ID).Scan(&o.ID, &o.Name, &o.Role, &o.CreatedAt, &o.ArchivedAt)
+	if err != nil || tx.Commit(r.Context()) != nil {
+		failure(w, 503, "unavailable")
+		return
+	}
+	jsonResponse(w, 200, o)
+}
+
+var orgIDPattern = regexp.MustCompile("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+func (s *identity) changeOrganization(w http.ResponseWriter, r *http.Request) {
+	if !s.mutation(w, r) {
+		return
+	}
+	_, digest, ok := s.session(w, r)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	var in struct {
+		Action string `json:"action"`
+		Name   string `json:"name"`
+	}
+	if !orgIDPattern.MatchString(id) || decodeJSON(w, r, &in) != nil {
+		failure(w, 400, "invalid_input")
+		return
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	switch in.Action {
+	case "rename":
+		if in.Name == "" || len([]rune(in.Name)) > 255 {
+			failure(w, 400, "invalid_input")
+			return
+		}
+	case "archive", "restore":
+		if in.Name != "" {
+			failure(w, 400, "invalid_input")
+			return
+		}
+	default:
+		failure(w, 400, "invalid_input")
+		return
+	}
+	_, err := s.pool.Exec(r.Context(), "SELECT mirv_auth.change_organization($1,$2::uuid,$3,$4)", digest, id, in.Action, in.Name)
+	if err != nil {
+		var pe *pgconn.PgError
+		if errors.As(err, &pe) {
+			switch pe.Code {
+			case "M0001":
+				failure(w, 409, "organization_name_unavailable")
+				return
+			case "42501":
+				failure(w, 403, "forbidden")
+				return
+			case "22023":
+				failure(w, 400, "invalid_input")
+				return
+			}
+		}
+		failure(w, 503, "unavailable")
+		return
+	}
+	jsonResponse(w, 200, map[string]string{"status": "ok"})
 }
 
 // bootstrap accepts credentials exclusively via stdin, never CLI flags or HTTP.

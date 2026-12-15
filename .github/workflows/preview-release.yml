@@ -6,7 +6,7 @@ on:
         description: 'Preview tag (v0.1.0-alpha.N or v0.1.0-rc.N)'
         type: string
         required: true
-        default: v0.1.0-alpha.1
+        default: v0.1.0-alpha.2
 permissions:
   contents: write
   packages: write
@@ -44,6 +44,7 @@ jobs:
       - name: Smoke test the exact release image
         run: |
           MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" MIRV_EXPECT_VERSION="$TAG" ./tests/compose-smoke.sh
+          MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/org-upgrade-smoke.sh
       - name: Publish image
         env:
           GH_TOKEN: ${{ github.token }}
@@ -69,3 +70,17 @@ jobs:
           Path('.work/release/env.example').write_text(Path('.env.example').read_text().replace('ghcr.io/mirivlad/mirv:REPLACE_WITH_RELEASE', image))
           PY
           gh release create "$TAG" --target "$GITHUB_SHA" --prerelease --title "M.I.R.V. $TAG — Foundation preview" --notes-file docs/preview-release.md .work/release/compose.yaml .work/release/env.example docs/deployment.md
+
+      - name: Promote tested release to latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag "$IMAGE_REPO:$TAG" "$IMAGE_REPO:latest"
+          docker push "$IMAGE_REPO:latest"
+          docker logout ghcr.io
+          version_digest="$(docker manifest inspect "$IMAGE_REPO:$TAG" | jq -r '.config.digest')"
+          latest_digest="$(docker manifest inspect "$IMAGE_REPO:latest" | jq -r '.config.digest')"
+          test "$version_digest" != null
+          test "$version_digest" = "$latest_digest"

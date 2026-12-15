@@ -11,3 +11,7 @@ test-results/
 
 cmd/mirv/webdist/*
 !cmd/mirv/webdist/.keep
+
+# Python test artifacts
+__pycache__/
+*.pyc

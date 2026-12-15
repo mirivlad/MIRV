@@ -4,6 +4,7 @@ cd "$(dirname "$0")/.."
 project="mirv-org-upgrade-$$"
 old="ghcr.io/mirivlad/mirv:${MIRV_UPGRADE_FROM:-v0.1.0-alpha.1}"
 old_schema=2
+if [[ "$old" == *:v0.2.1 ]]; then old_schema=14; fi
 if [[ "$old" == *:v0.1.0-alpha.2 ]]; then old_schema=3; fi
 new="${MIRV_TEST_IMAGE:-mirv:foundation-smoke}"
 export MIRV_IMAGE="$old"
@@ -28,13 +29,25 @@ INSERT INTO mirv.organizations(id,name) VALUES
 INSERT INTO mirv.memberships(org_id,user_id,role) SELECT id,'10000000-0000-4000-8000-000000000001','owner' FROM mirv.organizations;
 INSERT INTO mirv.audit_events(org_id,actor_id,action,object_type) SELECT id,'10000000-0000-4000-8000-000000000001','organization.create','organization' FROM mirv.organizations;
 SQL
+if [[ "$old_schema" = 14 ]]; then
+sql <<'SQL'
+INSERT INTO mirv_kb.collections(id,org_id,name) VALUES ('30000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000001','Legacy collection');
+INSERT INTO mirv_kb.documents(id,collection_id,title,body,revision) VALUES ('40000000-0000-4000-8000-000000000001','30000000-0000-4000-8000-000000000001','Legacy document','Preserve this content',1);
+INSERT INTO mirv_kb.revisions(document_id,revision,title,body,actor_id) VALUES ('40000000-0000-4000-8000-000000000001',1,'Legacy document','Preserve this content','10000000-0000-4000-8000-000000000001');
+SQL
+fi
 export MIRV_IMAGE="$new"
 # Changing the image recreates app and migrate, while preserving the database.
 "${dc[@]}" up --no-build --pull never -d --wait --wait-timeout 120
-test "$(sql -c 'SELECT max(version) FROM public.mirv_schema_migrations')" = 14
+test "$(sql -c 'SELECT max(version) FROM public.mirv_schema_migrations')" = 15
 test "$(sql -c "SELECT count(*) FROM mirv.organizations WHERE name='Duplicate' AND archived_at IS NULL")" = 2
 test "$(sql -c 'SELECT count(*) FROM mirv.memberships')" = 2
 test "$(sql -c 'SELECT count(*) FROM mirv.audit_events')" = 2
 test "$(sql -c "SELECT count(*) FROM mirv.organizations WHERE id IN ('20000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000002')")" = 2
+test "$(sql -c 'SELECT count(*) FROM mirv_dir.records')" = 0
+if [[ "$old_schema" = 14 ]]; then
+  test "$(sql -c "SELECT body FROM mirv_kb.documents WHERE id='40000000-0000-4000-8000-000000000001'")" = 'Preserve this content'
+  test "$(sql -c 'SELECT count(*) FROM mirv_kb.revisions')" = 1
+fi
 curl -fsS "$MIRV_PUBLIC_ORIGIN/readyz" >/dev/null
 echo "PASS: actual $old upgrade preserves legacy duplicates, identifiers, memberships and audit"

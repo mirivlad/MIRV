@@ -26,6 +26,12 @@ func kbError(w http.ResponseWriter, err error) {
 		case "M0010":
 			failure(w, 404, "not_found")
 			return
+		case "M0025":
+			failure(w, 409, "invalid_parent")
+			return
+		case "M0026":
+			failure(w, 409, "active_dependents")
+			return
 		case "M0020":
 			failure(w, 409, "owner_required")
 			return

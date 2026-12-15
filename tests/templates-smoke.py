@@ -90,3 +90,6 @@ req(root,"/organizations/"+org+"/change",200,{"action":"archive"})
 impact=req(root,"/runbooks/purge-impact?id="+org,200)
 req(root,"/organizations/"+org+"/purge",200,{"mode":"delete","confirmation":org,"snapshot":impact["snapshot"]})
 print("PASS: custom templates, same-collection instantiation, idempotency, version conflicts, access restrictions and no attachment copying")
+
+from directory_smoke import exercise_directory
+exercise_directory(req, root, editor, viewer)

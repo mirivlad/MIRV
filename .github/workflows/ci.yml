@@ -37,5 +37,18 @@ jobs:
             -e HOME=/work/.work -e GOCACHE=/work/.work/gocache \
             -e GOMODCACHE=/work/.work/gomodcache -v "$PWD:/work" \
             -w /work golang:1.26-alpine sh -ec 'go test ./...; go vet ./...'
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Go race detector
+        run: go test -race ./...
+      - name: Go vulnerability scan
+        run: |
+          mkdir -p .work/bin
+          docker run --rm -u "$(id -u):$(id -g)" \
+            -e HOME=/work/.work -e GOCACHE=/work/.work/gocache \
+            -e GOMODCACHE=/work/.work/gomodcache -e GOBIN=/work/.work/bin \
+            -v "$PWD:/work" -w /work golang:1.26-alpine sh -ec 'go install golang.org/x/vuln/cmd/govulncheck@v1.11.0; /work/.work/bin/govulncheck ./...'
       - name: Compose smoke test
         run: ./tests/compose-smoke.sh

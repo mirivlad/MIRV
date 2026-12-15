@@ -33,6 +33,8 @@ request(me, 401)
 request(org, 401)
 form = {"username": "rootadmin", "password": os.environ["MIRV_TEST_ADMIN_PASSWORD"]}
 request(login, 403, form, csrf=False)
+request(login, 401, {"username": "rootadmin", "password": "incorrect test password"})
+request(login, 401, {"username": "missing-test-user", "password": "incorrect test password"})
 request(login, 200, form)
 assert request(me, 200)["username"] == "rootadmin"
 assert request(org, 200) == []
@@ -40,6 +42,7 @@ form = {"name": "Test organization", "request_key": "test-create-1"}
 request(org, 403, form, csrf=False)
 created = request(org, 200, form)
 assert request(org, 200, form) == created
+request(org, 409, {"name": "Different name", "request_key": "test-create-1"})
 assert request(org, 200) == [created]
 request("/api/v1/auth/logout", 200, {})
 request(me, 401)

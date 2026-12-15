@@ -1,0 +1,71 @@
+name: Foundation preview release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Preview tag (v0.1.0-alpha.N or v0.1.0-rc.N)'
+        type: string
+        required: true
+        default: v0.1.0-alpha.1
+permissions:
+  contents: write
+  packages: write
+  actions: read
+concurrency:
+  group: preview-release
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TAG: ${{ inputs.version }}
+      IMAGE_REPO: ghcr.io/mirivlad/mirv
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+      - name: Check release eligibility
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$TAG" =~ ^v0\.1\.0-(alpha|rc)\.[1-9][0-9]*$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&status=success&event=push" --jq '.workflow_runs | length')" -gt 0
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" | jq --arg ref "refs/tags/$TAG" '[.[] | select(.ref==$ref)] | length')" = 0
+      - name: Build release image
+        run: |
+          set -euo pipefail
+          built="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "MIRV_BUILT_AT=$built" >> "$GITHUB_ENV"
+          docker build --build-arg VERSION="$TAG" --build-arg COMMIT="$GITHUB_SHA" --build-arg BUILT_AT="$built" --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" --label "org.opencontainers.image.revision=$GITHUB_SHA" --label "org.opencontainers.image.version=$TAG" -t "$IMAGE_REPO:$TAG" .
+      - name: Smoke test the exact release image
+        run: |
+          MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" MIRV_EXPECT_VERSION="$TAG" ./tests/compose-smoke.sh
+      - name: Publish image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE_REPO:$TAG"
+          docker logout ghcr.io
+          docker manifest inspect "$IMAGE_REPO:$TAG" >/dev/null
+      - name: Publish prerelease and Compose assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p .work/release
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          image = os.environ['IMAGE_REPO'] + ':' + os.environ['TAG']
+          s = Path('compose.yaml').read_text()
+          s = s.replace('${MIRV_IMAGE:?Set an explicit MIRV image}', image)
+          Path('.work/release/compose.yaml').write_text(s)
+          Path('.work/release/env.example').write_text(Path('.env.example').read_text().replace('ghcr.io/mirivlad/mirv:REPLACE_WITH_RELEASE', image))
+          PY
+          gh release create "$TAG" --target "$GITHUB_SHA" --prerelease --title "M.I.R.V. $TAG — Foundation preview" --notes-file docs/preview-release.md .work/release/compose.yaml .work/release/env.example docs/deployment.md

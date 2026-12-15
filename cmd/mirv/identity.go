@@ -76,11 +76,14 @@ func newIdentity(pool *pgxpool.Pool, origin string) (*identity, error) {
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
+	return decodeJSONLimit(w, r, dst, 8192)
+}
+func decodeJSONLimit(w http.ResponseWriter, r *http.Request, dst any, limit int64) error {
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || media != "application/json" {
 		return errors.New("JSON required")
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 8192)
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err = dec.Decode(dst); err != nil {
@@ -143,6 +146,9 @@ func (s *identity) register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/organizations", s.createOrganization)
 	mux.HandleFunc("POST /api/v1/organizations/{id}/change", s.changeOrganization)
 	mux.HandleFunc("POST /api/v1/organizations/{id}/purge", s.purgeOrganization)
+	mux.HandleFunc("GET /api/v1/runbooks/{kind}", s.kbRead)
+	mux.HandleFunc("POST /api/v1/runbooks/write", s.kbWrite)
+	mux.HandleFunc("GET /api/v1/runbooks/purge-impact", s.kbImpact)
 }
 func (s *identity) login(w http.ResponseWriter, r *http.Request) {
 	if !s.mutation(w, r) {
@@ -410,16 +416,20 @@ func (s *identity) purgeOrganization(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Mode         string `json:"mode"`
 		Confirmation string `json:"confirmation"`
+		Snapshot     string `json:"snapshot"`
 	}
 	if !orgIDPattern.MatchString(id) || decodeJSON(w, r, &in) != nil || (in.Mode != "detach" && in.Mode != "delete") || in.Confirmation != id {
 		failure(w, 400, "invalid_input")
 		return
 	}
-	_, err := s.pool.Exec(r.Context(), "SELECT mirv_auth.purge_organization($1,$2::uuid,$3,$4)", digest, id, in.Mode, in.Confirmation)
+	_, err := s.pool.Exec(r.Context(), "SELECT mirv_auth.purge_organization($1,$2::uuid,$3,$4,$5)", digest, id, in.Mode, in.Confirmation, in.Snapshot)
 	if err != nil {
 		var pe *pgconn.PgError
 		if errors.As(err, &pe) {
 			switch pe.Code {
+			case "M0012":
+				failure(w, 409, "impact_changed")
+				return
 			case "M0002":
 				failure(w, 409, "organization_archive_required")
 				return

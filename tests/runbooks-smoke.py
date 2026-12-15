@@ -1,0 +1,66 @@
+import json
+import os
+import http.cookiejar
+import urllib.request
+import urllib.error
+
+base=os.environ["MIRV_TEST_BASE"]
+origin=os.environ["MIRV_PUBLIC_ORIGIN"]
+client=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+def request(path,expected,payload=None):
+    headers={}
+    data=None
+    if payload is not None:
+        data=json.dumps(payload).encode()
+        headers={"Content-Type":"application/json","Origin":origin,"X-MIRV-CSRF":"1"}
+    req=urllib.request.Request(base+path,data=data,headers=headers)
+    try: resp=client.open(req,timeout=15)
+    except urllib.error.HTTPError as e: resp=e
+    with resp:
+        body=json.load(resp)
+        assert resp.status==expected,(path,resp.status,body)
+        return body
+kb="/api/v1/runbooks/"
+org="/api/v1/organizations"
+login="/api/v1/auth/login"
+logout="/api/v1/auth/logout"
+request(kb+"collections",401)
+request(login,200,{"username":"rootadmin","password":os.environ["MIRV_TEST_ADMIN_PASSWORD"]})
+target=next(o for o in request(org,200) if o["name"]=="Test organization")
+other=next(o for o in request(org,200) if o["name"]=="Browser test organization")
+def write(action,key,expected=200,**fields):
+    return request(kb+"write",expected,{"action":action,"request_key":key,**fields})
+col=write("collection.create","kb-col",org_id=target["id"],title="Operations")
+assert write("collection.create","kb-col",org_id=target["id"],title="Operations")==col
+cid=col["id"]
+write("collection.create","kb-forbidden",403,org_id="20000000-0000-4000-8000-000000000001",title="Forbidden")
+d=write("document.create","kb-doc",collection_id=cid,title="Database recovery",body="# Restore\n\nunique restored database")
+did=d["id"]
+assert write("document.create","kb-doc",collection_id=cid,title="Database recovery",body="# Restore\n\nunique restored database")==d
+assert request(kb+"document?id="+did,200)["revision"]==1
+assert len(request(kb+"documents?q=unique+restored",200))==1
+assert request(kb+"documents?org="+other["id"],200)==[]
+updated=write("document.update","kb-edit",id=did,title="Database recovery v2",body="## Verification",revision=1)
+assert updated["revision"]==2
+write("document.update","kb-stale",409,id=did,title="Stale",body="old",revision=1)
+assert [r["revision"] for r in request(kb+"history?id="+did,200)]==[2,1]
+assert "unique restored database" in request(kb+"revision?id="+did+"&offset=1",200)["body"]
+request(org+"/"+target["id"]+"/change",200,{"action":"archive"})
+assert request(kb+"collections",200)==[]
+request(kb+"document?id="+did,404)
+impact=request(kb+"purge-impact?id="+target["id"],200)
+assert impact["collections"]==1 and impact["documents"]==1
+endpoint=org+"/"+target["id"]+"/purge"
+request(endpoint,409,{"mode":"detach","confirmation":target["id"],"snapshot":"stale"})
+request(endpoint,200,{"mode":"detach","confirmation":target["id"],"snapshot":impact["snapshot"]})
+assert request(kb+"document?id="+did,200)["org_id"] is None
+assert len(request(kb+"history?id="+did,200))==2
+write("collection.assign","kb-assign",collection_id=cid,org_id=other["id"],title="Operations")
+assert request(kb+"document?id="+did,200)["org_id"]==other["id"]
+request(org+"/"+other["id"]+"/change",200,{"action":"archive"})
+impact=request(kb+"purge-impact?id="+other["id"],200)
+request(org+"/"+other["id"]+"/purge",200,{"mode":"delete","confirmation":other["id"],"snapshot":impact["snapshot"]})
+request(kb+"document?id="+did,404)
+request(kb+"history?id="+did,404)
+request(logout,200,{})
+print("PASS: Runbooks collection/doc creation, FTS, immutable history, revision conflict, ACL, detach/reassign and permanent deletion")

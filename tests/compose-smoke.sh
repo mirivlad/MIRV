@@ -53,6 +53,12 @@ test "$(runtime_sql -c 'SELECT mirv_auth.consume_login_budget()')" = f
 owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
 test "$(runtime_sql -c 'SELECT mirv_auth.consume_login_budget()')" = t
 echo 'PASS: identity table privileges, organization audit and persistent login budget'
+# The existing identity/browser tests leave two active organizations.
+owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
+python3 tests/runbooks-smoke.py
+test "$(owner_sql -c 'SELECT count(*) FROM mirv_kb.documents')" = 0
+test "$(owner_sql -c 'SELECT count(*) FROM mirv_kb.revisions')" = 0
+test "$(runtime_sql -c "SELECT has_table_privilege(current_user,'mirv_kb.documents','SELECT')")" = f
 source tests/restore-smoke.sh
 "${dc[@]}" stop db
 test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$base/readyz")" = 503

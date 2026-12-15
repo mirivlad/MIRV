@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"github.com/jackc/pgx/v5/pgconn"
+	"net/http"
+	"strconv"
+	"strings"
+)
+
+func kbError(w http.ResponseWriter, err error) {
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) {
+		switch pe.Code {
+		case "42501":
+			failure(w, 403, "forbidden")
+			return
+		case "22023", "22P02":
+			failure(w, 400, "invalid_input")
+			return
+		case "23505":
+			failure(w, 409, "request_key_conflict")
+			return
+		case "M0010":
+			failure(w, 404, "not_found")
+			return
+		case "M0011":
+			failure(w, 409, "revision_conflict")
+			return
+		}
+	}
+	failure(w, 503, "unavailable")
+}
+func optionalUUID(v string) (any, bool) {
+	if v == "" {
+		return nil, true
+	}
+	return v, orgIDPattern.MatchString(v)
+}
+func (s *identity) kbRead(w http.ResponseWriter, r *http.Request) {
+	_, digest, ok := s.session(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	kind := r.PathValue("kind")
+	id, ok := optionalUUID(q.Get("id"))
+	scope, ok2 := optionalUUID(q.Get("org"))
+	offset := 0
+	var err error
+	if q.Get("offset") != "" {
+		offset, err = strconv.Atoi(q.Get("offset"))
+	}
+	if !ok || !ok2 || err != nil || offset < 0 || offset > 100000 || len([]rune(q.Get("q"))) > 512 {
+		failure(w, 400, "invalid_input")
+		return
+	}
+	var out json.RawMessage
+	err = s.pool.QueryRow(r.Context(), "SELECT mirv_kb.read($1,$2,$3::uuid,$4,$5::uuid,$6)", digest, kind, id, q.Get("q"), scope, offset).Scan(&out)
+	if err != nil {
+		kbError(w, err)
+		return
+	}
+	jsonResponse(w, 200, out)
+}
+func (s *identity) kbWrite(w http.ResponseWriter, r *http.Request) {
+	if !s.mutation(w, r) {
+		return
+	}
+	_, digest, ok := s.session(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Action       string `json:"action"`
+		ID           string `json:"id"`
+		CollectionID string `json:"collection_id"`
+		OrgID        string `json:"org_id"`
+		Title        string `json:"title"`
+		Body         string `json:"body"`
+		Revision     int    `json:"revision"`
+		RequestKey   string `json:"request_key"`
+	}
+	if decodeJSONLimit(w, r, &in, 7<<20) != nil {
+		failure(w, 400, "invalid_input")
+		return
+	}
+	id, ok := optionalUUID(in.ID)
+	col, ok2 := optionalUUID(in.CollectionID)
+	org, ok3 := optionalUUID(in.OrgID)
+	in.Title = strings.TrimSpace(in.Title)
+	if !ok || !ok2 || !ok3 || in.Title == "" || len([]rune(in.Title)) > 255 || len(in.Body) > 1048576 || !keyPattern.MatchString(in.RequestKey) {
+		failure(w, 400, "invalid_input")
+		return
+	}
+	switch in.Action {
+	case "collection.create":
+		if org == nil || id != nil || col != nil || in.Body != "" || in.Revision != 0 {
+			failure(w, 400, "invalid_input")
+			return
+		}
+	case "collection.assign":
+		if org == nil || col == nil || id != nil || in.Body != "" || in.Revision != 0 {
+			failure(w, 400, "invalid_input")
+			return
+		}
+	case "document.create":
+		if col == nil || id != nil || org != nil || in.Revision != 0 {
+			failure(w, 400, "invalid_input")
+			return
+		}
+	case "document.update":
+		if id == nil || col != nil || org != nil || in.Revision < 1 || in.Revision >= 2147483647 {
+			failure(w, 400, "invalid_input")
+			return
+		}
+	default:
+		failure(w, 400, "invalid_input")
+		return
+	}
+	var out json.RawMessage
+	err := s.pool.QueryRow(r.Context(), "SELECT mirv_kb.write($1,$2,$3::uuid,$4::uuid,$5::uuid,$6,$7,$8,$9)", digest, in.Action, id, col, org, in.Title, in.Body, in.Revision, in.RequestKey).Scan(&out)
+	if err != nil {
+		kbError(w, err)
+		return
+	}
+	jsonResponse(w, 200, out)
+}
+
+func (s *identity) kbImpact(w http.ResponseWriter, r *http.Request) {
+	_, digest, ok := s.session(w, r)
+	if !ok {
+		return
+	}
+	id := r.URL.Query().Get("id")
+	if !orgIDPattern.MatchString(id) {
+		failure(w, 400, "invalid_input")
+		return
+	}
+	var out json.RawMessage
+	err := s.pool.QueryRow(r.Context(), "SELECT mirv_kb.purge_impact($1,$2::uuid)", digest, id).Scan(&out)
+	if err != nil {
+		kbError(w, err)
+		return
+	}
+	jsonResponse(w, 200, out)
+}

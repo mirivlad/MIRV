@@ -85,9 +85,68 @@ request(kb+"attachments?id="+did,404)
 upload("forbidden.txt",b"test","kb-forbidden-attachment",403)
 request(logout,200,{})
 request(login,200,{"username":"rootadmin","password":os.environ["MIRV_TEST_ADMIN_PASSWORD"]})
+def manage(action,id,version,key,expected=200,**fields):
+    return request(kb+"manage",expected,{"action":action,"id":id,"version":version,"request_key":key,**fields})
+def collection_info(id,archived=False):
+    return next(c for c in request(kb+("archived-collections" if archived else "collections"),200) if c["id"]==id)
+def current():
+    return request(kb+"document?id="+did,200)
+assert collection_info(cid)["lifecycle_version"]==1
+rename=manage("collection.rename",cid,1,"kb-col-rename",name="Renamed operations")
+assert manage("collection.rename",cid,1,"kb-col-rename",name="Renamed operations")==rename
+manage("collection.rename",cid,1,"kb-col-stale",409,name="Stale")
+assert collection_info(cid)["name"]=="Renamed operations"
+manage("collection.archive",cid,2,"kb-col-archive")
+assert not request(kb+"documents",200)
+assert collection_info(cid,True)["archived_at"]
+assert request(kb+"archived-documents",200)[0]["id"]==did
+assert current()["collection_archived_at"]
+write("document.update","kb-archived-edit",409,id=did,title="No",body="No",revision=2)
+write("document.create","kb-archived-create",409,collection_id=cid,title="No",body="No")
+upload("archived.txt",b"test","kb-archived-upload",409)
+assert fetch_attachment(pic["id"],inline=True)[0]==png
+manage("document.archive",did,2,"kb-parent-archived",409)
+manage("collection.restore",cid,3,"kb-col-restore")
+assert current()["collection_archived_at"] is None
+manage("document.archive",did,2,"kb-doc-archive")
+assert current()["archived_at"]
+assert request(kb+"documents",200)==[]
+assert request(kb+"archived-documents",200)[0]["id"]==did
+write("document.update","kb-doc-archived-edit",409,id=did,title="No",body="No",revision=3)
+upload("archived.txt",b"test","kb-doc-archived-upload",409)
+manage("document.restore",did,3,"kb-doc-restore")
+assert current()["revision"]==4 and current()["archived_at"] is None
+# The viewer of the destination must gain only the rights of that destination.
+dst=write("collection.create","kb-move-destination",org_id=other["id"],title="Destination")["id"]
+manage("document.move",did,4,"kb-doc-move",destination=dst)
+assert current()["org_id"]==other["id"] and current()["collection_id"]==dst
+assert fetch_attachment(pic["id"],inline=True)[0]==png
+request(logout,200,{})
+request(login,200,{"username":"bob","password":os.environ["MIRV_TEST_ADMIN_PASSWORD"]})
+assert current()["role"]=="viewer"
+assert fetch_attachment(pic["id"],inline=True)[0]==png
+manage("document.move",did,5,"kb-viewer-move",403,destination=cid)
+manage("document.archive",did,5,"kb-viewer-archive",403)
+request(logout,200,{})
+request(login,200,{"username":"rootadmin","password":os.environ["MIRV_TEST_ADMIN_PASSWORD"]})
+manage("document.move",did,5,"kb-doc-move-back",destination=cid)
+assert current()["revision"]==6 and current()["org_id"]==target["id"]
+manage("collection.move",cid,4,"kb-unauthorized-destination",403,destination="20000000-0000-4000-8000-000000000001")
+manage("collection.move",cid,4,"kb-col-move",destination=other["id"])
+assert current()["org_id"]==other["id"]
+manage("collection.move",cid,5,"kb-col-move-back",destination=target["id"])
+assert current()["org_id"]==target["id"] and current()["revision"]==6
+assert [r["revision"] for r in request(kb+"history?id="+did,200)]==[6,5,4,3,2,1]
+request(logout,200,{})
+request(login,200,{"username":"bob","password":os.environ["MIRV_TEST_ADMIN_PASSWORD"]})
+request(kb+"document?id="+did,404)
+fetch_attachment(pic["id"],404)
+request(logout,200,{})
+request(login,200,{"username":"rootadmin","password":os.environ["MIRV_TEST_ADMIN_PASSWORD"]})
+print("PASS: collection rename/archive/restore, document archive/restore/move, stale writes and cross-organization permissions")
 request(org+"/"+target["id"]+"/change",200,{"action":"archive"})
 fetch_attachment(pic["id"],404)
-assert request(kb+"collections",200)==[]
+assert all(c["id"]!=cid for c in request(kb+"collections",200))
 request(kb+"document?id="+did,404)
 impact=request(kb+"purge-impact?id="+target["id"],200)
 assert impact["collections"]==1 and impact["documents"]==1 and impact["attachments"]==2
@@ -95,9 +154,9 @@ endpoint=org+"/"+target["id"]+"/purge"
 request(endpoint,409,{"mode":"detach","confirmation":target["id"],"snapshot":"stale"})
 request(endpoint,200,{"mode":"detach","confirmation":target["id"],"snapshot":impact["snapshot"]})
 assert request(kb+"document?id="+did,200)["org_id"] is None
-assert len(request(kb+"history?id="+did,200))==2
+assert len(request(kb+"history?id="+did,200))==6
 assert fetch_attachment(pic["id"],inline=True)[0]==png
-write("collection.assign","kb-assign",collection_id=cid,org_id=other["id"],title="Operations")
+write("collection.assign","kb-assign",collection_id=cid,org_id=other["id"],title="Renamed operations")
 assert request(kb+"document?id="+did,200)["org_id"]==other["id"]
 assert fetch_attachment(pic["id"],inline=True)[0]==png
 request(org+"/"+other["id"]+"/change",200,{"action":"archive"})

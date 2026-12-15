@@ -56,7 +56,7 @@ No external objects or users are deleted. Document attachments follow their docu
 
 Responsive collection/document/editor panels, search, source/split/preview,
 Markdown toolbar, starter runbook template, revision viewer, restore-as-new
-revision, single-file Markdown export, RU/EN and themes. Visual editor, document attachments and on-demand Mermaid diagrams are now included. Collection/document archive and individual move remain pending. MCP, bulk export/import, per-document ACL, richer templates and cross-module
+revision, single-file Markdown export, RU/EN and themes. Visual editor, document attachments and on-demand Mermaid diagrams are now included. Collection/document archive, restoration, moves and four starter templates are included. MCP, bulk export/import, per-document ACL, user-managed templates and cross-module
 links remain unfinished. Do not publish this partial implementation as 0.2.
 
 ## Visual editing and diagrams
@@ -96,3 +96,45 @@ POST /api/v1/runbooks/attachments?id=DOCUMENT_UUID&name=FILENAME — binary body
 Content-Type application/octet-stream, X-MIRV-Request-Key, X-MIRV-CSRF.
 GET /api/v1/runbooks/attachment/UUID — download; inline=1 enables safe raster
 image display. No public links, no external image loading.
+
+## Collection and document lifecycle
+
+The active directory and archive are separate views. Archived collections
+remain readable, including their documents, revision history and attachments.
+Archiving a collection does not modify its children's independent archive
+flags. Restoring it does not restore documents that were archived separately.
+Document content edits, creation in an archived collection, and attachment
+uploads are rejected by the server, not just disabled in the UI.
+
+Collection rename/archive/restore/move requires owner or admin membership.
+Document archive/restore and within-organization moves allow editors too.
+Cross-organization moves require owner/admin on BOTH organizations; the
+dialog explicitly confirms the change of access. UUIDs, Markdown, revisions
+and attachments follow the document or collection; former organization
+membership no longer provides access. Links to other documents and external
+objects are not copied. Both sides of a cross-organization move are audited.
+Unassigned collections can be assigned by their custodian as before.
+
+POST /api/v1/runbooks/manage accepts action, id, version, request_key, plus
+name for collection.rename or destination UUID for collection.move
+(organization) / document.move (collection). The version is the collection's
+lifecycle_version or the document's current revision. Supported actions:
+collection.rename, collection.archive, collection.restore, collection.move,
+document.archive, document.restore, document.move. Replays use the same
+request key; stale versions and invalid lifecycle states return 409.
+Document lifecycle actions append an unchanged content snapshot to revision
+history so a stale editor cannot silently overwrite a moved/restored document.
+GET /api/v1/runbooks/archived-collections and archived-documents use the same
+filters and pagination as their active equivalents. Direct document reads
+return both archived_at and collection_archived_at.
+
+Permanent deletion of individual documents/collections is not implemented
+yet; archiving is reversible. Organization purge still includes archived
+collections, documents, revisions and attachments.
+
+## Starter templates
+
+Four localized built-in templates can be inserted as editable Markdown:
+operational runbook, incident analysis, service record, and backup recovery.
+They contain sections, not fictitious client data. User-managed templates,
+per-document ACL and import/export bundles are still pending.

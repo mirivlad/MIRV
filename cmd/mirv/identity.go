@@ -148,6 +148,7 @@ func (s *identity) register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/organizations/{id}/purge", s.purgeOrganization)
 	mux.HandleFunc("GET /api/v1/runbooks/{kind}", s.kbRead)
 	mux.HandleFunc("POST /api/v1/runbooks/write", s.kbWrite)
+	mux.HandleFunc("POST /api/v1/runbooks/manage", s.kbManage)
 	mux.HandleFunc("GET /api/v1/runbooks/purge-impact", s.kbImpact)
 	mux.HandleFunc("GET /api/v1/runbooks/attachments", s.kbAttachments)
 	mux.HandleFunc("POST /api/v1/runbooks/attachments", s.kbUpload)

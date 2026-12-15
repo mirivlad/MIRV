@@ -26,6 +26,9 @@ func kbError(w http.ResponseWriter, err error) {
 		case "M0010":
 			failure(w, 404, "not_found")
 			return
+		case "M0014":
+			failure(w, 409, "lifecycle_conflict")
+			return
 		case "M0013":
 			failure(w, 409, "attachment_quota")
 			return
@@ -144,6 +147,40 @@ func (s *identity) kbImpact(w http.ResponseWriter, r *http.Request) {
 	}
 	var out json.RawMessage
 	err := s.pool.QueryRow(r.Context(), "SELECT mirv_kb.purge_impact($1,$2::uuid)", digest, id).Scan(&out)
+	if err != nil {
+		kbError(w, err)
+		return
+	}
+	jsonResponse(w, 200, out)
+}
+
+func (s *identity) kbManage(w http.ResponseWriter, r *http.Request) {
+	if !s.mutation(w, r) {
+		return
+	}
+	_, digest, ok := s.session(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Action      string `json:"action"`
+		ID          string `json:"id"`
+		Destination string `json:"destination"`
+		Name        string `json:"name"`
+		Version     int    `json:"version"`
+		RequestKey  string `json:"request_key"`
+	}
+	if decodeJSON(w, r, &in) != nil {
+		failure(w, 400, "invalid_input")
+		return
+	}
+	dest, ok := optionalUUID(in.Destination)
+	if !ok || !orgIDPattern.MatchString(in.ID) || in.Version < 1 || in.Version >= 2147483647 || !keyPattern.MatchString(in.RequestKey) || len([]rune(in.Name)) > 255 {
+		failure(w, 400, "invalid_input")
+		return
+	}
+	var out json.RawMessage
+	err := s.pool.QueryRow(r.Context(), "SELECT mirv_kb.manage($1,$2,$3::uuid,$4::uuid,$5,$6,$7)", digest, in.Action, in.ID, dest, strings.TrimSpace(in.Name), in.Version, in.RequestKey).Scan(&out)
 	if err != nil {
 		kbError(w, err)
 		return

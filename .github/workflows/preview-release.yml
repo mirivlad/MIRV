@@ -3,10 +3,10 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release tag (v0.2.1 or v0.2.1-rc.N)'
+        description: 'Release tag (v0.2.2 or v0.2.2-rc.N)'
         type: string
         required: true
-        default: v0.2.1
+        default: v0.2.2
 permissions:
   contents: write
   packages: write
@@ -32,7 +32,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$GITHUB_REF" == refs/heads/main ]]
-          [[ "$TAG" =~ ^v0\.2\.1(-rc\.[1-9][0-9]*)?$ ]]
+          [[ "$TAG" =~ ^v0\.2\.2(-rc\.[1-9][0-9]*)?$ ]]
           test "$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&status=success&event=push" --jq '.workflow_runs | length')" -gt 0
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" | jq --arg ref "refs/tags/$TAG" '[.[] | select(.ref==$ref)] | length')" = 0
       - name: Build release image
@@ -46,6 +46,7 @@ jobs:
           MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" MIRV_EXPECT_VERSION="$TAG" ./tests/compose-smoke.sh
           MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/org-upgrade-smoke.sh
           MIRV_UPGRADE_FROM=v0.1.0-alpha.2 MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/org-upgrade-smoke.sh
+          MIRV_UPGRADE_FROM=v0.2.1 MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/org-upgrade-smoke.sh
       - name: Publish image
         env:
           GH_TOKEN: ${{ github.token }}
@@ -72,10 +73,10 @@ jobs:
           PY
           flags=(--latest)
           if [[ "$TAG" == *-rc.* ]]; then flags=(--prerelease --latest=false); fi
-          gh release create "$TAG" --target "$GITHUB_SHA" "${flags[@]}" --title "M.I.R.V. $TAG — Runbooks" --notes-file docs/release-0.2.1.md .work/release/compose.yaml .work/release/env.example docs/deployment.md docs/mcp.md docs/runbooks.md
+          gh release create "$TAG" --target "$GITHUB_SHA" "${flags[@]}" --title "M.I.R.V. $TAG — Organization directories" --notes-file docs/release-0.2.1.md .work/release/compose.yaml .work/release/env.example docs/deployment.md docs/mcp.md docs/runbooks.md docs/directory.md
 
       - name: Promote tested release to latest
-        if: inputs.version == 'v0.2.1'
+        if: inputs.version == 'v0.2.2'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

@@ -133,6 +133,14 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	root, err := loadVaultRoot(os.Getenv("MIRV_VAULT_ROOT_ID"), os.Getenv("MIRV_VAULT_ROOT_FILE"))
+	if err != nil {
+		return errors.New("invalid Vault root configuration")
+	}
+	if root != nil {
+		defer clear(root.key[:])
+		identity.vault = &vaultStore{pool: pool, root: root}
+	}
 	srv := &http.Server{Addr: ":" + port, Handler: handler(func(ctx context.Context) error { return ready(ctx, pool) }, identity), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20}
 	finished := make(chan error, 1)
 	go func() { finished <- srv.ListenAndServe() }()

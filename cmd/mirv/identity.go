@@ -44,6 +44,7 @@ type organization struct {
 	ArchivedAt *time.Time `json:"archived_at"`
 }
 type identity struct {
+	vault  *vaultStore
 	pool   *pgxpool.Pool
 	origin string
 	secure bool
@@ -72,7 +73,7 @@ func newIdentity(pool *pgxpool.Pool, origin string) (*identity, error) {
 	if !secure {
 		cookie = "mirv_dev_session"
 	}
-	return &identity{pool, origin, secure, cookie, dummy, make(chan struct{}, 2)}, nil
+	return &identity{pool: pool, origin: origin, secure: secure, cookie: cookie, dummy: dummy, slots: make(chan struct{}, 2)}, nil
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {

@@ -1,0 +1,13 @@
+# Optional overlay for Compose. The base stack remains usable without Vault.
+services:
+  app:
+    environment:
+      MIRV_VAULT_ROOT_ID: ${MIRV_VAULT_ROOT_ID:?Set the Vault root UUID}
+      MIRV_VAULT_ROOT_FILE: /run/mirv-vault/root
+    volumes:
+      - type: bind
+        source: ${MIRV_VAULT_ROOT_PATH:?Set the absolute root file path}
+        target: /run/mirv-vault/root
+        read_only: true
+        bind:
+          create_host_path: false

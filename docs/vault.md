@@ -71,3 +71,17 @@ grant UI, links from Runbooks and Inventory, browser negative tests,
 archive/transfer/restore and rotation acceptance, backup recovery with actual
 encrypted data, documented operations and independent security review.
 OIDC provider selection and implementation remain separate.
+
+## Development startup integration
+
+The application now accepts MIRV_VAULT_ROOT_ID and MIRV_VAULT_ROOT_FILE.
+Both absent leaves the internal Vault disabled. Invalid or partial
+configuration prevents startup with a generic error; no key is generated
+automatically. The optional compose.vault.yaml overlay mounts the file
+read-only in the app only (not in the migration or database container).
+For Portainer, merge its app environment and volume entries into the
+base stack when enabling Vault. MIRV_VAULT_ROOT_PATH is a host path;
+MIRV_VAULT_ROOT_FILE is the container path. The file must already exist
+and be readable by UID 65532. No HTTP routes are enabled by this change.
+A valid file format does not prove that the key matches existing envelopes;
+the internal service authenticates those on use.

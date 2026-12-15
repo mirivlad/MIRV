@@ -142,6 +142,8 @@ func (s *identity) register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/auth/login", s.login)
 	mux.HandleFunc("POST /api/v1/auth/logout", s.logout)
 	mux.HandleFunc("GET /api/v1/auth/me", s.me)
+	mux.HandleFunc("POST /api/v1/auth/password", s.changePassword)
+	mux.HandleFunc("POST /api/v1/accounts/{id}/password", s.changePassword)
 	mux.HandleFunc("GET /api/v1/accounts", s.accounts)
 	mux.HandleFunc("POST /api/v1/accounts", s.accountCreate)
 	mux.HandleFunc("POST /api/v1/accounts/{id}/change", s.accountChange)
@@ -154,6 +156,7 @@ func (s *identity) register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/runbooks/{kind}", s.kbRead)
 	mux.HandleFunc("POST /api/v1/runbooks/write", s.kbWrite)
 	mux.HandleFunc("POST /api/v1/runbooks/manage", s.kbManage)
+	mux.HandleFunc("POST /api/v1/runbooks/template", s.kbTemplate)
 	mux.HandleFunc("GET /api/v1/runbooks/acl", s.kbACLRead)
 	mux.HandleFunc("POST /api/v1/runbooks/acl", s.kbACLWrite)
 	mux.HandleFunc("GET /api/v1/runbooks/purge-impact", s.kbImpact)
@@ -214,7 +217,7 @@ func (s *identity) login(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(context.Background())
 	var created bool
-	if err = tx.QueryRow(r.Context(), "SELECT mirv_auth.create_session($1::uuid,$2)", id, digest[:]).Scan(&created); err != nil || !created {
+	if err = tx.QueryRow(r.Context(), "SELECT mirv_auth.create_verified_session($1::uuid,$2,$3)", id, digest[:], encoded).Scan(&created); err != nil || !created {
 		failure(w, 503, "unavailable")
 		return
 	}

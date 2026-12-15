@@ -184,3 +184,41 @@ API:
   POST /api/v1/runbooks/acl (kind, id, restricted, users UUID array, version).
   All mutations require session and CSRF. Empty restricted allowlist means
   owners/admins only. Maximum 1,000 explicit grants per resource.
+
+## Reusable documents as templates
+
+An active document can be marked or unmarked as a reusable template by its
+organization owner/admin. Editors can create a new document from an eligible
+template in the same collection. The original document, UUID, and history
+remain unchanged by instantiation. The new document starts at revision 1.
+The template mark/unmark operation is itself version-checked and audited.
+
+Template eligibility requires a non-archived collection and document, an
+assigned organization, no separate restrictive document ACL, no attachments,
+and no internal attachment URL in the Markdown. Collection-level restrictions
+still apply to both the source and new document. A marked document that later
+becomes ineligible is omitted from the template picker and cannot be cloned
+until eligible again. The flag can still be removed. References to external
+resources remain references; they do not grant access to those resources.
+No attachment payload or prior revisions are copied.
+
+GET /api/v1/runbooks/templates?id=COLLECTION_UUID&offset= lists eligible
+templates (100 per page). POST /api/v1/runbooks/template accepts action
+mark/unmark/instantiate, id, version, request_key, and title for instantiate.
+The API never accepts a destination collection: cloning is confined to the
+source collection. All operations require a session, CSRF on writes, and
+current authorization. The new document is editable like any other document.
+
+## Password rotation API
+
+The local identity API supports POST /api/v1/auth/password for self-service
+rotation and POST /api/v1/accounts/{id}/password for instance-admin reset
+of an ordinary account. Both require the caller's current password for
+reauthentication, a new password of at least 12 bytes, a valid session, and
+same-origin CSRF. Other instance administrators cannot be reset through this
+API. Sessions of the affected account are revoked. Login checks the verified
+credential again under the lifecycle lock before issuing a new session, so
+a concurrent password change invalidates a stale login attempt. A successful
+self-change clears the current browser cookie. Password values must never be
+written to logs, command histories or audit events. MFA, recovery and the
+password-change UI remain pending.

@@ -177,7 +177,19 @@ try{
  await ev("(()=>{const x=document.querySelector('#kb-template');x.value='incident';x.dispatchEvent(new Event('change',{bubbles:true}));return true})()");
  await wait("document.querySelector('#kb-body')?.value.includes('Хронология')");
  await check('incident template inserts editable Markdown',"document.querySelector('#kb-body').value.includes('Диагностика')");
- await ev("(()=>{const x=document.querySelector('#kb-body');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(x,'');x.dispatchEvent(new Event('input',{bubbles:true}));return true})()");
+ await ev("(()=>{const x=document.querySelector('#kb-title');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(x,'Browser reusable template');x.dispatchEvent(new Event('input',{bubbles:true}));return true})()");
+ await ev("document.querySelector('#kb-save').click()");
+ await wait("document.querySelector('.kb-docs .kb-list').textContent.includes('Browser reusable template') && document.querySelector('#kb-save').disabled");
+ await ev("document.querySelector('#kb-mark-template').click()");
+ await wait("document.querySelector('#kb-mark-template')?.textContent==='Убрать отметку шаблона'");
+ await ev("document.querySelector('#kb-from-template').click()");
+ await wait("document.querySelector('#kb-custom-template')?.options.length>1");
+ await ev("(()=>{const s=document.querySelector('#kb-custom-template');s.value=s.options[1].value;s.dispatchEvent(new Event('change',{bubbles:true}));return true})()");
+ await ev("(()=>{const x=document.querySelector('#kb-template-title');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(x,'Browser cloned document');x.dispatchEvent(new Event('input',{bubbles:true}));return true})()");
+ await ev("document.querySelector('dialog[open] button.primary').click()");
+ await wait("!document.querySelector('dialog[open]') && document.querySelector('#kb-title')?.value==='Browser cloned document'");
+ await check('custom template creates independent document',"document.querySelector('#kb-body').value.includes('Хронология') && document.querySelector('#kb-mark-template').textContent==='Сделать шаблоном'");
+
 
 
  await cdp('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});

@@ -19,7 +19,7 @@ import (
 //go:embed migrations/*.sql
 var migrationFiles embed.FS
 
-var migrationNames = []string{"migrations/001_foundation.sql", "migrations/002_identity.sql", "migrations/003_org_management.sql", "migrations/004_org_purge.sql", "migrations/005_runbooks.sql", "migrations/006_attachments.sql", "migrations/007_runbooks_lifecycle.sql", "migrations/008_accounts.sql", "migrations/009_runbooks_acl.sql"}
+var migrationNames = []string{"migrations/001_foundation.sql", "migrations/002_identity.sql", "migrations/003_org_management.sql", "migrations/004_org_purge.sql", "migrations/005_runbooks.sql", "migrations/006_attachments.sql", "migrations/007_runbooks_lifecycle.sql", "migrations/008_accounts.sql", "migrations/009_runbooks_acl.sql", "migrations/010_password_rotation.sql", "migrations/011_runbooks_templates.sql"}
 
 var schemaVersion = len(migrationNames)
 

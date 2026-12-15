@@ -29,6 +29,12 @@ func kbError(w http.ResponseWriter, err error) {
 		case "M0020":
 			failure(w, 409, "owner_required")
 			return
+		case "M0024":
+			failure(w, 409, "template_unavailable")
+			return
+		case "M0023":
+			failure(w, 409, "credential_changed")
+			return
 		case "M0022":
 			failure(w, 409, "invalid_member")
 			return

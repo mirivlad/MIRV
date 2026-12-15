@@ -68,6 +68,13 @@ END $$;
 ROLLBACK;
 SQL
 echo 'PASS: RLS, tenant membership, transaction context, audit restrictions and disabled identity'
+# Audit every private table and SECURITY DEFINER function, including new OAuth
+# and integration tables. The runtime may call only explicit entry points.
+test "$(owner_sql -c "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname IN ('mirv_auth','mirv_kb') AND c.relkind IN ('r','p','v','m','f') AND has_table_privilege('mirv_runtime',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE n.nspname IN ('mirv','mirv_auth','mirv_kb') AND p.prosecdef AND a.grantee=0 AND a.privilege_type='EXECUTE'")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname IN ('mirv','mirv_auth','mirv_kb') AND p.prosecdef AND NOT coalesce('search_path=pg_catalog'=ANY(p.proconfig),false)")" = 0
+echo 'PASS: private schema access, SECURITY DEFINER execution and fixed search paths'
+
 "${dc[@]}" run --rm --no-deps migrate
 test "$(owner_sql -c 'SELECT count(*) FROM public.mirv_schema_migrations')" = 14
 test "$(owner_sql -c 'SELECT count(*) FROM mirv.users')" = 4

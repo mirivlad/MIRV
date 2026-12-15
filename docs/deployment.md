@@ -1,10 +1,10 @@
 # Deployment contract
 
-Required: app + PostgreSQL, plus a short-lived migration service using the same image. Optional independent Vaultwarden/authentik stacks. Production target ghcr.io/mirivlad/mirv (not published yet). Docker Compose v2+ and Portainer Docker Standalone Stack. Release compose references pinned prebuilt images, no local build context or source clone; persistent database and attachment volumes, private DB network, configurable app port behind TLS proxy, non-root app, health/readiness checks, no Docker socket, no default admin password. Explicit secure first-run setup.
+Required: app + PostgreSQL, plus a short-lived migration service using the same image. Optional independent Vaultwarden/authentik stacks. Published images: ghcr.io/mirivlad/mirv. Docker Compose v2+ and Portainer Docker Standalone Stack. Release compose references pinned prebuilt images, no local build context or source clone; persistent database and attachment volumes, private DB network, configurable app port behind TLS proxy, non-root app, health/readiness checks, no Docker socket, no default admin password. Explicit secure first-run setup.
 
 CI embeds version, full commit and UTC build time; footer links to official repo and commit. Document migration compatibility, backup before upgrades and rollback constraints.
 
-Backup consistent checkpoint of database, attachments, instance config and manifest. Restore into isolated stack and verify. Open export Markdown/JSON/CSV plus original files and UUID manifest; no vault secret values. Vault and IdP backed up independently. No deployable release yet.
+Backup consistent checkpoint of database, attachments, instance config and manifest. Restore into isolated stack and verify. Open export Markdown/JSON/CSV plus original files and UUID manifest; no vault secret values. Vault and IdP backed up independently. The 0.1 Foundation preview is available; 0.2 is the next Runbooks milestone.
 
 ## Foundation database bootstrap
 
@@ -16,7 +16,7 @@ For a fresh dedicated PostgreSQL instance, set two distinct strong random passwo
 
 The migrate job exits on success; the application starts only after it succeeds. The job must run again for each schema upgrade. Readiness fails for unknown or modified migrations and unsafe runtime privileges. Database traffic stays on the private Compose network; external PostgreSQL requires a separately designed TLS configuration and dedicated credentials. Do not share this role across instances.
 
-This is an unreleased scaffold; existing pre-migration experimental volumes have no supported upgrade path. Do not delete existing data to change roles or passwords. Backup and plan any actual migration separately. Portainer Standalone deployment itself is still to be verified. No public release image exists.
+The published 0.1 alpha.1 and alpha.2 are supported migration sources for 0.2; pre-migration experimental volumes have no supported upgrade path. Do not delete existing data to change roles or passwords. Backup and plan any actual migration separately. Portainer has been used for the Foundation preview; validate the upgrade in an isolated stack before using production data.
 
 ## Local administrator and public origin
 
@@ -33,6 +33,22 @@ Provide one JSON object containing username and password on stdin using a truste
 For Portainer, the same command may be executed through an authorized Compose client on the host using the stack configuration. Do not expose the migration service to the web. A Portainer-only first-run workflow still needs testing.
 
 ## Portainer updates
-For the rolling preview channel use `ghcr.io/mirivlad/mirv:latest` in BOTH app and migrate services. The versioned tag is published too. Latest advances only after the release image passes its tests and the GitHub prerelease is created. Before re-pull/redeploy, back up PostgreSQL and keep the existing volumes and passwords. The migration service must be recreated/run and exit successfully before the updated app is ready. If Portainer does not recreate it, use an authorized Compose client to run the migration job explicitly. No automatic schema downgrade. Existing duplicate organization names are not modified by migration 003; resolve them using the directory actions.
+For the rolling preview channel use `ghcr.io/mirivlad/mirv:latest` in BOTH app and migrate services. The versioned tag is published too. Latest advances only after the release image passes its tests and the GitHub release is created. A 0.2 release candidate will not advance latest. Before re-pull/redeploy, back up PostgreSQL and keep the existing volumes and passwords. The migration service must be recreated/run and exit successfully before the updated app is ready. If Portainer does not recreate it, use an authorized Compose client to run the migration job explicitly. No automatic schema downgrade. Existing duplicate organization names are not modified by migration 003; resolve them using the directory actions.
 
 Migration 004 enables explicit permanent deletion from the archive. It does not delete organizations during upgrade. Keep backups before upgrading; purged organizations cannot be restored through the UI.
+
+## Reverse proxy for Runbooks and MCP
+
+Keep the original public HTTPS origin and forward the /mcp, /oauth/ and
+/.well-known/ routes as well as the application. For Nginx, set
+client_max_body_size 64m if portable ZIP import is needed; M.I.R.V. still
+enforces its smaller per-operation limits. Disable proxy buffering for MCP
+and preserve the Authorization header. Never expose PostgreSQL or the
+migration service publicly. Do not log Authorization, cookies, request bodies,
+or OAuth query strings (authorization codes, state and challenges). A custom
+access log using only the HTTP method, path without query, status and duration
+is preferable for OAuth routes. No proxy cache for API, MCP or OAuth endpoints.
+
+Test /healthz and /readyz after the update. Both the Bearer and OAuth
+integration flows have automated local coverage; testing real external AI
+clients is a post-release acceptance item. See mcp.md for client requirements.

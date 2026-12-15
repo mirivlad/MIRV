@@ -10,6 +10,7 @@ import (
 	"errors"
 	"github.com/jackc/pgx/v5"
 	"html/template"
+	"io"
 	"mime"
 	"net"
 	"net/http"
@@ -61,7 +62,7 @@ func oauthScope(v string, defaultRead bool) (string, bool) {
 	return "", false
 }
 func redirectValid(s string) bool {
-	if len(s) > 2048 || strings.ContainsAny(s, "#\\") || strings.IndexFunc(s, unicode.IsControl) >= 0 {
+	if len(s) > 2048 || strings.ContainsAny(s, "#\\*") || strings.IndexFunc(s, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) >= 0 {
 		return false
 	}
 	u, e := url.Parse(s)
@@ -118,7 +119,7 @@ func (s *identity) oauthRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384))
-	if dec.Decode(&in) != nil || len(in.Redirects) < 1 || len(in.Redirects) > 5 || in.Auth != "none" {
+	if dec.Decode(&in) != nil || !errors.Is(dec.Decode(new(any)), io.EOF) || len(in.Redirects) < 1 || len(in.Redirects) > 5 || in.Auth != "none" {
 		oauthError(w, 400, "invalid_client_metadata")
 		return
 	}

@@ -9,7 +9,7 @@ func TestOAuthRedirectValidation(t *testing.T) {
 			t.Errorf("rejected valid redirect %q", v)
 		}
 	}
-	for _, v := range []string{"", "http://example.invalid/callback", "https://user@example.invalid/callback", "https://example.invalid/#fragment", "https://example.invalid/callback?code=x", "javascript:alert(1)", "//example.invalid", "https://example.invalid/callback?iss=x"} {
+	for _, v := range []string{"", "http://example.invalid/callback", "https://user@example.invalid/callback", "https://example.invalid/#fragment", "https://example.invalid/callback?code=x", "javascript:alert(1)", "//example.invalid", "https://example.invalid/callback?iss=x", "https://*.example.invalid/callback", "https://example.invalid/a b"} {
 		if redirectValid(v) {
 			t.Errorf("accepted invalid redirect %q", v)
 		}

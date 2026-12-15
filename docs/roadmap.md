@@ -11,3 +11,5 @@ TMS project 10 tasks 131–139.
 8. Stable 1.0: pilot, verified restore, security, documentation, UX.
 
 Release gates: actual clean install/update, tenant isolation tests, security and browser checks, correct metadata, documented recovery, images published. Goals: new asset under 30s, known server search under 5s, one-step doc/secret navigation, one operation component swap, first snapshot without prefilled directories.
+
+For 0.2, real ChatGPT/LM Studio interoperability is explicitly post-release acceptance; the synthetic MCP tests for both authorization methods remain release gates.

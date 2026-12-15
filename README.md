@@ -4,7 +4,7 @@
 Free, self-hosted infrastructure memory for administrators of multiple organizations.
 Not an ITSM, RMM or monitoring replacement.
 
-**Status:** Foundation preview: architecture, database/identity layer and embedded React workspace; not a production application.
+**Status:** 0.1 Foundation preview is published. The main branch contains the upcoming 0.2 Runbooks milestone. This is early-stage software, not a mature production release.
 
 - Inventory: assets, components, lifecycle, software and licenses.
 - Runbooks: Markdown documentation, attachments, revisions and search.
@@ -18,4 +18,4 @@ Open `prototype/index.html` locally to explore synthetic demonstration data. No 
 
 Server/UI: AGPL-3.0-or-later. Shared MirvMon agent remains in its existing repository and license.
 
-See [Foundation status and local checks](docs/foundation.md). No published container image yet.
+See [releases](https://github.com/mirivlad/MIRV/releases), [Runbooks](docs/runbooks.md), [MCP](docs/mcp.md) and [Foundation status and local checks](docs/foundation.md). Published containers: `ghcr.io/mirivlad/mirv`. Use the matching release Compose assets; do not deploy main as a release.

@@ -50,6 +50,7 @@ type identity struct {
 	cookie string
 	dummy  string
 	slots  chan struct{}
+	vault  []vaultProvider
 }
 
 func newIdentity(pool *pgxpool.Pool, origin string) (*identity, error) {
@@ -72,7 +73,7 @@ func newIdentity(pool *pgxpool.Pool, origin string) (*identity, error) {
 	if !secure {
 		cookie = "mirv_dev_session"
 	}
-	return &identity{pool, origin, secure, cookie, dummy, make(chan struct{}, 2)}, nil
+	return &identity{pool: pool, origin: origin, secure: secure, cookie: cookie, dummy: dummy, slots: make(chan struct{}, 2)}, nil
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
@@ -141,6 +142,7 @@ func (s *identity) session(w http.ResponseWriter, r *http.Request) (userInfo, []
 func (s *identity) register(mux *http.ServeMux) {
 	s.registerMCP(mux)
 	s.registerOAuth(mux)
+	mux.HandleFunc("GET /api/v1/vault/providers", s.vaultProviders)
 	mux.HandleFunc("GET /api/v1/directory", s.directoryRead)
 	mux.HandleFunc("GET /api/v1/directory/unassigned", s.directoryUnassigned)
 	mux.HandleFunc("POST /api/v1/directory/write", s.directoryWrite)

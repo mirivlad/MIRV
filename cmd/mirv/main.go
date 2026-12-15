@@ -133,6 +133,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	identity.vault, err = configuredVaultProviders()
+	if err != nil {
+		return err
+	}
 	srv := &http.Server{Addr: ":" + port, Handler: handler(func(ctx context.Context) error { return ready(ctx, pool) }, identity), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20}
 	finished := make(chan error, 1)
 	go func() { finished <- srv.ListenAndServe() }()

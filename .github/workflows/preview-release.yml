@@ -80,7 +80,11 @@ jobs:
           docker tag "$IMAGE_REPO:$TAG" "$IMAGE_REPO:latest"
           docker push "$IMAGE_REPO:latest"
           docker logout ghcr.io
-          version_digest="$(docker manifest inspect "$IMAGE_REPO:$TAG" | jq -r '.config.digest')"
-          latest_digest="$(docker manifest inspect "$IMAGE_REPO:latest" | jq -r '.config.digest')"
-          test "$version_digest" != null
+          # A registry may return an image index rather than a manifest with
+          # a top-level config. Verify the actual pulled images and registry digests.
+          version_digest="$(docker pull "$IMAGE_REPO:$TAG" | awk '/^Digest: sha256:/ {print $2}')"
+          latest_digest="$(docker pull "$IMAGE_REPO:latest" | awk '/^Digest: sha256:/ {print $2}')"
+          [[ "$version_digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           test "$version_digest" = "$latest_digest"
+          test "$(docker image inspect "$IMAGE_REPO:$TAG" --format '{{.Id}}')" = "$(docker image inspect "$IMAGE_REPO:latest" --format '{{.Id}}')"
+          printf 'Verified both tags: %s\n' "$latest_digest"

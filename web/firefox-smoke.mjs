@@ -94,8 +94,13 @@ try{
  assert.match(new URL(page.url()).hash,/screen=read/);
  const readURL=page.url();
  await page.goBack();
- await page.locator('.kb-docs').waitFor();
- assert.match(new URL(page.url()).hash,/screen=list/);
+ // The restored collection header and documents arrive asynchronously.
+ // Wait for the specific authorized collection, not the initial list shell.
+ await page.locator('.kb-docs h2').filter({hasText:'Firefox regression collection'}).waitFor();
+ await page.locator('.kb-docs .kb-document-list button').filter({hasText:'Firefox regression document'}).waitFor();
+ const listRoute=new URLSearchParams(new URL(page.url()).hash.split('?')[1]);
+ assert.equal(listRoute.get('screen'),'list');
+ assert.equal(listRoute.get('collection'),col.id);
  assert.match(await page.locator('.kb-docs h2').textContent(),/Firefox regression collection/);
  await page.goForward();
  await page.locator('.kb-reader').waitFor();
@@ -111,7 +116,9 @@ try{
  await page.goBack();
  await page.locator('#directory-staff[aria-pressed=true]').waitFor();
  await page.goBack();
+ await page.locator('#directory-records[aria-pressed=false]').waitFor();
  await page.locator('#create-org').waitFor();
+ assert.match(new URL(page.url()).hash,/^#\/organizations/);
  await page.goBack();
  await page.locator('.kb-reader').waitFor();
  assert.equal(page.url(),readURL);

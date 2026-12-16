@@ -64,8 +64,14 @@ links remain unfinished. Do not publish this partial implementation as 0.2.
 Milkdown Crepe 7.25.0 (MIT), with its source preservation option, provides a
 visual editor while Markdown remains canonical. The source/split modes remain
 available for unsupported Markdown extensions. AI and LaTeX features are
-disabled. File insertion is through the document attachment picker, not
-arbitrary external URLs or temporary object URLs in the persisted Markdown.
+disabled. One permanent localized M.I.R.V. toolbar replaces the native and
+selection popup toolbars. Formatting actions are keyboard accessible; active
+marks use the application theme. Insert normal HTTP(S) links from the link
+dialog, and Vault references at the cursor through the ACL-filtered picker
+(only when an organization and a configured Vault are available). A reference
+contains identifiers, never revealed values. File and image insertion uses
+the saved document attachment picker and the authorized attachment URL; it
+keeps visual mode and inserts at the cursor, never a remote or temporary URL.
 The visual editor and Mermaid 12.4.1 (MIT) load on demand. Mermaid fenced
 blocks render only on request, strict security, no HTML labels, bounded input,
 no configuration directives or click actions. The resulting SVG is displayed

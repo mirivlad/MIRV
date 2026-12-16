@@ -96,11 +96,24 @@ try{
  await ev("document.querySelector('#kb-new-doc').click()");
  await wait("!!document.querySelector('#kb-body')");
  await set('#kb-title','Vault link document');
- await ev("document.querySelector('#kb-vault-link').click()");
+ await set('#kb-body','Before  after');
+ await click('.kb-edit-tools button','Визуальный');
+ await wait("!!document.querySelector('#kb-vault-link-visual') && !document.querySelector('#kb-vault-link-visual').disabled");
+ await ev("(()=>{const e=document.querySelector('.kb-visual .ProseMirror');e.focus();const p=e.querySelector('p');const r=document.createRange();r.setStart(p.firstChild,7);r.collapse(true);const s=getSelection();s.removeAllRanges();s.addRange(r);return true})()");
+ await delay(100);
+ await ev("document.querySelector('#kb-vault-link-visual').click()");
  await wait("!!document.querySelector('dialog[open] .vault-field')");
  await click('dialog[open] .vault-field button','Вставить');
+ await wait("Array.from(document.querySelectorAll('.kb-visual .ProseMirror a')).some(a=>a.getAttribute('href')?.startsWith('/vault/ref/'))");
+ await check('Vault reference inserted at visual cursor without replacing text',"document.querySelector('.kb-visual .ProseMirror p').textContent==='Before Открыть секрет after'");
+ await click('.kb-edit-tools button','Markdown');
  await wait("document.querySelector('#kb-body')?.value.includes('/vault/ref/')");
  await check('reference contains no secret or field name',"!document.querySelector('#kb-body').value.includes('synthetic-replacement')&&!document.querySelector('#kb-body').value.includes('Browser record')");
+ await wait("!!document.querySelector('#kb-vault-link') && !document.querySelector('#kb-vault-link').disabled");
+ await ev("document.querySelector('#kb-vault-link').click()");
+ await wait("!!document.querySelector('dialog[open] .vault-field')");
+ await click('dialog[open] .dialog-actions button','Закрыть');
+
  await ev("document.querySelector('#kb-save').click()");
  await wait("!!document.querySelector('.kb-screen-read .kb-vault-ref')");
  await ev("document.querySelector('.kb-vault-ref').click()");

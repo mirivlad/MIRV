@@ -48,3 +48,16 @@ body{margin:0;color:var(--ink);background:var(--bg);font:14px/1.5 system-ui,-app
 .kb-markdown>:last-child{margin-bottom:0}
 .kb-reading-body{width:100%;max-width:none;min-height:0;box-sizing:border-box}
 @media(max-width:650px){.kb-catalog-search>.local-org-filter{width:100%}.kb-collection-tools .kb-collection-filter{order:3;flex-basis:100%}}
+
+/* M.I.R.V. visual formatting uses the same interactive colors as the rest of the app. */
+.kb-visual-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:9px 12px;border-block:1px solid var(--line);background:var(--panel)}
+.kb-visual-toolbar select{max-width:170px;height:36px;color:var(--ink)}
+.kb-format-group{display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding-right:8px;border-right:1px solid var(--line)}
+.kb-format-group:last-child{padding-right:0;border-right:0}
+.kb-visual-toolbar button{min-width:36px;min-height:36px;padding:5px 9px;color:var(--ink);border-color:var(--line);background:var(--panel);font-size:13px;font-weight:550}
+.kb-visual-toolbar button[aria-pressed=true]:not(:disabled){background:var(--soft);border-color:var(--accent);color:var(--accent)}
+.kb-visual-toolbar button:hover:not(:disabled){background:var(--hover)}
+.kb-visual-toolbar button:disabled{background:var(--bg);color:var(--muted);opacity:.65}
+.kb-visual-toolbar button b,.kb-visual-toolbar button i,.kb-visual-toolbar button s{font-size:16px}
+.kb-visual .milkdown{--crepe-color-outline:var(--muted)}
+@media(max-width:650px){.kb-visual-toolbar{gap:6px;padding:8px}.kb-format-group{padding-right:4px}.kb-visual-toolbar button{min-height:38px}}

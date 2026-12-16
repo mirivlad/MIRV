@@ -139,6 +139,7 @@ try{
  await ev("Array.from(document.querySelectorAll('nav button')).find(b=>b.textContent==='Runbooks').click()");
  await wait("!!document.querySelector('.kb-screen-catalog')");
  await check('runbooks starts with independent organization scope',"document.querySelector('#runbooks-org').value==='all' && !document.querySelector('header select')");
+ await check('small catalog has no pagination', "!document.querySelector('.kb-collections .kb-pager')");
  await check('catalog is a separate screen',"!document.querySelector('.kb-docs,.kb-editor')");
  await ev("document.querySelector('#kb-new-collection').click()");
  await wait("!!document.querySelector('.kb-layout dialog[open]')");
@@ -149,12 +150,17 @@ try{
  await check('collection list is a separate screen',"!!document.querySelector('.kb-screen-list') && !document.querySelector('.kb-collections,.kb-editor')");
  await ev("document.querySelector('#kb-new-doc').click()");
  await wait("!!document.querySelector('#kb-body')");
- await ev("(()=>{for(const [id,value] of [['kb-title','Browser runbook'],['kb-body','# Restore test\\n\\n**Bold**\\n\\n<img src=x onerror=alert(1)>']]){const x=document.getElementById(id);Object.getOwnPropertyDescriptor(id==='kb-body'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype,'value').set.call(x,value);x.dispatchEvent(new Event('input',{bubbles:true}))}return true})()");
+ await ev("(()=>{for(const [id,value] of [['kb-title','Browser runbook'],['kb-body','# Restore test\\n\\n**Bold** - ~~strike~~\\n\\n<img src=x onerror=alert(1)>']]){const x=document.getElementById(id);Object.getOwnPropertyDescriptor(id==='kb-body'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype,'value').set.call(x,value);x.dispatchEvent(new Event('input',{bubbles:true}))}return true})()");
  await check('editor is a separate screen',"!!document.querySelector('.kb-screen-edit') && !document.querySelector('.kb-collections,.kb-docs')");
  await ev("Array.from(document.querySelectorAll('.kb-editor button')).find(b=>b.textContent==='Рядом').click()");
  await check('safe Markdown preview',"document.querySelector('.kb-markdown h1')?.textContent==='Restore test' && document.querySelector('.kb-markdown strong')?.textContent==='Bold' && !document.querySelector('.kb-markdown img')");
+ await check('preview preserves strikethrough',"document.querySelector('.kb-markdown del')?.textContent==='strike'");
+ const previewStyle=await ev("(()=>{const a=document.querySelector('.kb-markdown');const c=getComputedStyle(a);return [c.fontSize,c.lineHeight,c.paddingLeft,c.paddingTop]})()");
  await ev("document.querySelector('#kb-save').click()");
  await wait("!!document.querySelector('.kb-screen-read') && document.querySelector('.kb-editor h2')?.textContent==='Browser runbook'");
+ const readerStyle=await ev("(()=>{const a=document.querySelector('.kb-markdown');const c=getComputedStyle(a);return [c.fontSize,c.lineHeight,c.paddingLeft,c.paddingTop]})()");
+ assert.deepEqual(readerStyle,previewStyle);
+ await check('reader full width, compact and same formatting',"!document.querySelector('#kb-focus') && document.querySelector('.kb-markdown strong')?.textContent==='Bold' && document.querySelector('.kb-markdown del')?.textContent==='strike' && Math.abs(document.querySelector('.kb-markdown').clientWidth-document.querySelector('.kb-editor').clientWidth)<3 && document.querySelector('.kb-markdown').clientHeight<240");
  await check('runbook saved and revision visible',"document.querySelector('.kb-editor-head').textContent.includes('Версия 1') && !document.querySelector('#kb-body,#kb-save')");
  await ev("document.querySelector('#kb-document-menu').click()");
  await ev("document.querySelector('[data-kb-acl=document]').click()");
@@ -168,10 +174,7 @@ try{
 
  await ev("document.querySelector('#kb-edit').click()");
  await wait("!!document.querySelector('#kb-body')");
- await ev("document.querySelector('#kb-focus').click()");
- await check('focus hides shell navigation',"document.body.classList.contains('runbooks-focus') && getComputedStyle(document.querySelector('.shell>aside')).display==='none'");
- await ev("document.querySelector('#kb-focus').click()");
- await check('focus exit restores shell',"!document.body.classList.contains('runbooks-focus')");
+ await check('editor retains navigation with no focus switch',"!document.querySelector('#kb-focus') && getComputedStyle(document.querySelector('.shell>aside')).display!=='none'");
  await ev("(()=>{const x=document.querySelector('#kb-body');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(x,'# Restore test\\n\\n**Bold**\\n\\nVisual paragraph');x.dispatchEvent(new Event('input',{bubbles:true}));return true})()");
  await ev("document.querySelector('#kb-save').click()");
  await wait("!!document.querySelector('.kb-screen-read') && document.querySelector('.kb-editor-head').textContent.includes('Версия 2')");

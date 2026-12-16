@@ -106,8 +106,8 @@ The initial UI provides a catalog, creation, full replacement, and an
 explicit reveal dialog with masked values and per-field clipboard copy.
 No values are persisted in browser storage. Closing the view drops the
 component state; memory erasure and clipboard history are not guaranteed.
-The real-browser acceptance test, grant administration, link integration,
-archival, key rotation and nonempty Vault recovery are still pending.
+Grant administration and the initial real-browser scenario are implemented.
+Link integration, archival, key rotation and nonempty Vault recovery remain pending.
 
 ## Grant management (development)
 
@@ -122,5 +122,19 @@ be recalled. Management permits granting oneself reveal access by design.
 Organization/instance administration alone grants no Vault access.
 The UI edits one member at a time, refreshes after a successful save,
 and warns before changing one's own permissions. Catalog visibility
-still requires the independent metadata bit. Browser acceptance remains
-pending.
+still requires the independent metadata bit. The initial browser grant/revoke acceptance scenario passes.
+
+
+## Isolated browser regression
+
+Run tests/vault-web-smoke.sh with Docker, Node 22 and Chrome available.
+It provisions a disposable Compose project and a synthetic 32-byte root
+file readable by the non-root application UID. The fixture uses loopback
+HTTP, two synthetic accounts and an isolated Chrome profile. It checks
+creation, masked disclosure, actual clipboard copy (explicit test browser
+clipboard permission), closing the dialog, complete replacement and
+revision increment, grant/revoke and denied direct reveal after revocation,
+mobile catalog/dialog dimensions, logout, encrypted revision persistence
+and copy audit. The script is included in CI. The test does not prove
+secure erasure of browser memory, removal of clipboard history, HTTPS
+deployment acceptance, or recovery of a nonempty Vault from backup.

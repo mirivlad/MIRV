@@ -55,6 +55,7 @@ jobs:
       - name: Compose smoke test
         run: |
           ./tests/compose-smoke.sh
+          MIRV_TEST_IMAGE=mirv:foundation-smoke ./tests/vault-web-smoke.sh
           ./tests/org-upgrade-smoke.sh
           MIRV_UPGRADE_FROM=v0.1.0-alpha.2 ./tests/org-upgrade-smoke.sh
           MIRV_UPGRADE_FROM=v0.2.1 ./tests/org-upgrade-smoke.sh

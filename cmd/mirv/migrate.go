@@ -19,7 +19,7 @@ import (
 //go:embed migrations/*.sql
 var migrationFiles embed.FS
 
-var migrationNames = []string{"migrations/001_foundation.sql", "migrations/002_identity.sql", "migrations/003_org_management.sql", "migrations/004_org_purge.sql", "migrations/005_runbooks.sql", "migrations/006_attachments.sql", "migrations/007_runbooks_lifecycle.sql", "migrations/008_accounts.sql", "migrations/009_runbooks_acl.sql", "migrations/010_password_rotation.sql", "migrations/011_runbooks_templates.sql", "migrations/012_runbooks_bundle.sql", "migrations/013_mcp_credentials.sql", "migrations/014_oauth.sql", "migrations/015_directory.sql", "migrations/016_vault.sql", "migrations/017_vault_catalog.sql", "migrations/018_vault_acl.sql", "migrations/019_vault_runbook_refs.sql", "migrations/020_directory_all.sql", "migrations/021_runbooks_standalone.sql"}
+var migrationNames = []string{"migrations/001_foundation.sql", "migrations/002_identity.sql", "migrations/003_org_management.sql", "migrations/004_org_purge.sql", "migrations/005_runbooks.sql", "migrations/006_attachments.sql", "migrations/007_runbooks_lifecycle.sql", "migrations/008_accounts.sql", "migrations/009_runbooks_acl.sql", "migrations/010_password_rotation.sql", "migrations/011_runbooks_templates.sql", "migrations/012_runbooks_bundle.sql", "migrations/013_mcp_credentials.sql", "migrations/014_oauth.sql", "migrations/015_directory.sql", "migrations/016_vault.sql", "migrations/017_vault_catalog.sql", "migrations/018_vault_acl.sql", "migrations/019_vault_runbook_refs.sql", "migrations/020_directory_all.sql", "migrations/021_runbooks_standalone.sql", "migrations/022_runbooks_scope_change.sql", "migrations/023_integration_scopes.sql", "migrations/024_vault_setup.sql"}
 
 var schemaVersion = len(migrationNames)
 

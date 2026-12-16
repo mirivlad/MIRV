@@ -41,7 +41,7 @@ try{
  await api('/organizations/'+org.id+'/members',{username:member,role:'viewer',expected:'none'});
  await cdp('Page.reload');
  await wait("!!document.querySelector('#logout')");
- const openVault=async()=>{await click('nav button','Vault');await wait("!!document.querySelector('#vault-org')");await ev(`(()=>{const x=document.querySelector('#vault-org');x.value=${JSON.stringify(org.id)};x.dispatchEvent(new Event('change',{bubbles:true}));return true})()`);await wait("!!document.querySelector('.vault-catalog')")};
+ const openVault=async()=>{await wait("Array.from(document.querySelectorAll('nav button')).some(b=>b.textContent.trim()==='Vault')");await click('nav button','Vault');await wait("!!document.querySelector('#vault-org')");await ev(`(()=>{const x=document.querySelector('#vault-org');x.value=${JSON.stringify(org.id)};x.dispatchEvent(new Event('change',{bubbles:true}));return true})()`);await wait("!!document.querySelector('.vault-catalog')")};
  await openVault();
  await wait("Array.from(document.querySelectorAll('.vault-catalog button')).some(x=>x.textContent==='Новая карточка'&&!x.disabled)");
  await click('.vault-catalog button','Новая карточка');
@@ -75,7 +75,7 @@ try{
  await check('replacement does not reveal previous fields',"Array.from(document.querySelectorAll('.vault-record-dialog textarea')).every(x=>x.value==='')");
  await set('.vault-record-dialog textarea','synthetic-replacement');
  await click('.vault-record-dialog button','Сохранить');
- await wait("!document.querySelector('.vault-record-dialog')&&document.querySelector('.vault-catalog tbody tr td:nth-child(2)')?.textContent==='2'");
+ await wait("!document.querySelector('.vault-record-dialog')&&document.querySelector('.vault-catalog tbody tr td:nth-child(3)')?.textContent==='2'");
  const records=await api('/vault/catalog?org='+org.id);
  assert.equal(records.length,1);
  assert.equal(records[0].revision,2);

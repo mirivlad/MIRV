@@ -26,6 +26,9 @@ func kbError(w http.ResponseWriter, err error) {
 		case "M0010":
 			failure(w, 404, "not_found")
 			return
+		case "M0027":
+			failure(w, 409, "foreign_vault_reference")
+			return
 		case "M0025":
 			failure(w, 409, "invalid_parent")
 			return
@@ -205,10 +208,16 @@ func (s *identity) kbManage(w http.ResponseWriter, r *http.Request) {
 		Name        string `json:"name"`
 		Version     int    `json:"version"`
 		RequestKey  string `json:"request_key"`
+		Confirmed   bool   `json:"confirmed"`
 	}
 	if decodeJSON(w, r, &in) != nil {
 		failure(w, 400, "invalid_input")
 		return
+	}
+	mode := ""
+	if in.Action == "collection.move" && (in.Destination == "shared" || in.Destination == "restricted") {
+		mode = in.Destination
+		in.Destination = ""
 	}
 	dest, ok := optionalUUID(in.Destination)
 	if !ok || !orgIDPattern.MatchString(in.ID) || in.Version < 1 || in.Version >= 2147483647 || !keyPattern.MatchString(in.RequestKey) || len([]rune(in.Name)) > 255 {
@@ -216,7 +225,12 @@ func (s *identity) kbManage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var out json.RawMessage
-	err := s.pool.QueryRow(r.Context(), "SELECT mirv_kb.manage($1,$2,$3::uuid,$4::uuid,$5,$6,$7)", digest, in.Action, in.ID, dest, strings.TrimSpace(in.Name), in.Version, in.RequestKey).Scan(&out)
+	var err error
+	if mode != "" {
+		err = s.pool.QueryRow(r.Context(), "SELECT mirv_kb.change_scope($1,$2::uuid,$3,NULL,$4,$5,$6)", digest, in.ID, mode, in.Version, in.Confirmed, in.RequestKey).Scan(&out)
+	} else {
+		err = s.pool.QueryRow(r.Context(), "SELECT mirv_kb.manage($1,$2,$3::uuid,$4::uuid,$5,$6,$7,$8)", digest, in.Action, in.ID, dest, strings.TrimSpace(in.Name), in.Version, in.RequestKey, in.Confirmed).Scan(&out)
+	}
 	if err != nil {
 		kbError(w, err)
 		return

@@ -257,3 +257,8 @@ collection/bulk export and historical-revision transfer are future work.
 ## Workspace navigation (0.2.1)
 
 Open Runbooks to browse collections or search across the knowledge base. The local organization filter initially includes all accessible organizations. Catalog controls and search use the available workspace width. Choose a collection to browse its documents; use active/archive tabs and sorting for the current page. Existing documents open in a dedicated reader. Select Edit to enter the full-width editor, Save to return to the reader, or Cancel to discard changes after confirmation. The application navigation stays visible; the reader and preview share Markdown typography and padding. Collection and document administrative actions are in contextual menus. Templates, attachments, revision history and import/export retain their existing ACL and API semantics.
+
+
+## Collection scopes (0.3.0-rc.2)
+
+The local organization filter supports all collections, a particular organization or outside organizations. A new collection may belong to an organization, be shared with active M.I.R.V. accounts, or be restricted to explicitly granted accounts. Detached legacy data is distinct and never implicitly shared. Changing scope requires current management permission, the current lifecycle version and explicit confirmation; incompatible ACL grants are removed rather than silently transferred. References to Vault in current or historical Markdown block cross-scope moves. The reader and editor preview use the same content width and Markdown rendering; the visual editor has an explicit toolbar and Vault reference insertion where available.

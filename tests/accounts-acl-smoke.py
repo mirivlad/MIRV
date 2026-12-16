@@ -78,7 +78,7 @@ change("collection",cid,[e,v])
 assert document(editor)["role"]=="editor";denied(viewer)
 write(editor,"document.update","acl-edit",id=did,title="ACL secret marker",body="Editor update",revision=1)
 # A restricted document cannot be moved by an editor to bypass its policy.
-req(editor,"/runbooks/manage",403,{"action":"document.move","id":did,"version":2,"destination":other,"request_key":"acl-forbidden-move"})
+req(editor,"/runbooks/manage",403,{"action":"document.move","confirmed":True,"id":did,"version":2,"destination":other,"request_key":"acl-forbidden-move"})
 member(root,a,"acl-editor","none","editor")
 denied(editor)
 member(root,a,"acl-editor","editor","none")
@@ -95,7 +95,7 @@ assert document(editor)["role"]=="editor"
 rootid=req(root,"/auth/me",200)["id"]
 req(root,"/accounts/"+rootid+"/change",403,{"action":"disable"})
 # Destination viewer remains denied after restricted cross-tenant move.
-req(root,"/runbooks/manage",200,{"action":"document.move","id":did,"version":2,"destination":other,"request_key":"acl-move"})
+req(root,"/runbooks/manage",200,{"action":"document.move","confirmed":True,"id":did,"version":2,"destination":other,"request_key":"acl-move"})
 denied(editor);denied(viewer)
 assert acl(root,"document",did)["restricted"] and acl(root,"document",did)["users"]==[]
 change("document",did,[v])

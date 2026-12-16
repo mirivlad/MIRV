@@ -52,8 +52,8 @@ def call(t,name,args,error=False):
     assert not x["result"].get("isError"),(name,x)
     return json.loads(x["result"]["content"][0]["text"])
 r=ro["token"];w=rw["token"]
-assert len(rpc(r,"tools/list")["result"]["tools"])==5
-assert len(rpc(w,"tools/list")["result"]["tools"])==8
+assert len(rpc(r,"tools/list")["result"]["tools"])==7
+assert len(rpc(w,"tools/list")["result"]["tools"])==14
 assert [x["id"] for x in call(r,"list_collections",{})]==[ca]
 assert call(r,"get_document",{"id":da})["body"]=="synthetic text A"
 call(r,"get_document",{"id":db},True)
@@ -77,7 +77,7 @@ def exchange(path,expected,fields=None,opener=plain):
     data=None
     if fields is not None:
         headers={"Content-Type":"application/x-www-form-urlencoded","Origin":origin}
-        data=urllib.parse.urlencode(fields).encode()
+        data=urllib.parse.urlencode(fields,doseq=True).encode()
     try:resp=opener.open(urllib.request.Request(base+path,data=data,headers=headers),timeout=15)
     except urllib.error.HTTPError as e:resp=e
     with resp:
@@ -96,13 +96,14 @@ js("/oauth/register",400,{"client_name":"Bad","redirect_uris":["http://example.i
 verifier="v"*64
 challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
 q={"client_id":cid,"redirect_uri":callback,"resource":resource,"response_type":"code","code_challenge":challenge,"code_challenge_method":"S256","scope":"runbooks:read runbooks:write","state":"fixture-state"}
-def consent(decision="allow"):
+def consent(decision="allow",extra=None):
     query=urllib.parse.urlencode(q)
     content,_=exchange("/oauth/authorize?"+query,200,opener=browser)
     page=content.decode()
     csrf=html.unescape(re.search(r'name="csrf" value="([^"]+)"',page).group(1))
     canonical=html.unescape(re.search(r'name="request" value="([^"]+)"',page).group(1))
     fields={"request":canonical,"csrf":csrf,"org":a,"decision":decision}
+    if extra:fields.update(extra)
     _,h=exchange("/oauth/authorize",303,fields,browser)
     result=urllib.parse.parse_qs(urllib.parse.urlparse(h["Location"]).query)
     assert result["iss"]==[origin] and result["state"]==["fixture-state"]
@@ -117,13 +118,13 @@ tokens=json.loads(exchange("/oauth/token",200,form)[0])
 exchange("/oauth/token",400,form)
 access=tokens["access_token"];refresh=tokens["refresh_token"]
 init(access)
-assert len(rpc(access,"tools/list")["result"]["tools"])==8
+assert len(rpc(access,"tools/list")["result"]["tools"])==14
 assert call(access,"get_document",{"id":da})["body"]=="synthetic text A"
 call(access,"get_document",{"id":db},True)
 refresh_form={"grant_type":"refresh_token","client_id":cid,"resource":resource,"refresh_token":refresh,"scope":"runbooks:read"}
 rotated=json.loads(exchange("/oauth/token",200,refresh_form)[0])
 rpc(access,"tools/list",status=401)
-assert len(rpc(rotated["access_token"],"tools/list")["result"]["tools"])==5
+assert len(rpc(rotated["access_token"],"tools/list")["result"]["tools"])==7
 exchange("/oauth/token",400,refresh_form)
 rpc(rotated["access_token"],"tools/list",status=401)
 # Revoke a separate OAuth grant through settings and verify refresh is blocked.
@@ -134,6 +135,96 @@ api("/integrations/tokens/"+grants[0]["id"]+"/revoke",body={})
 rpc(second["access_token"],"tools/list",status=401)
 exchange("/oauth/token",400,{**refresh_form,"refresh_token":second["refresh_token"]})
 print("PASS: OAuth discovery, DCR, consent, issuer, PKCE, resource binding, MCP ACL, rotating refresh and revocation")
+# Flexible scope and nullable expiration. Organization scopes and standalone
+# permission are independent, and restrictions apply before pagination.
+def flexible(mode,ids,outside=False,days=0,write=True):
+    return api("/integrations/tokens",body={"scope_mode":mode,"org_ids":ids,"outside":outside,"label":"scope fixture","can_write":write,"days":days})
+for days in (-1,1.5,999999999):
+    api("/integrations/tokens",400,{"scope_mode":"all","org_ids":[],"outside":False,"label":"invalid days","can_write":False,"days":days})
+all_scope=flexible("all",[],True,0)
+assert all_scope["credential"]["expires_at"] is None
+subset=flexible("include",[a,b],False,360)
+assert subset["credential"]["expires_at"]
+excluded=flexible("exclude",[b],False,30)
+outside=flexible("none",[],True)
+none=flexible("none",[],False)
+for item in (all_scope,subset,excluded,outside,none):init(item["token"])
+at,st,xt,ot,nt=[item["token"] for item in (all_scope,subset,excluded,outside,none)]
+assert {x["id"] for x in call(st,"list_collections",{})}=={ca,cb}
+assert ca in {x["id"] for x in call(xt,"list_collections",{})} and cb not in {x["id"] for x in call(xt,"list_collections",{})}
+# An all-access token follows current membership and role; it grants no new rights.
+member_client=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+api("/accounts",body={"username":"mcp-member-fixture","display_name":"MCP member fixture","password":"synthetic-mcp-test-password","request_key":"mcp-member"})
+request("/api/v1/auth/login",200,{"username":"mcp-member-fixture","password":"synthetic-mcp-test-password"},opener=member_client)
+mt=request("/api/v1/integrations/tokens",200,{"scope_mode":"all","org_ids":[],"outside":False,"label":"live scope","can_write":True,"days":0},opener=member_client)["token"]
+assert call(mt,"list_organizations",{})==[]
+def member(role,expected):
+    api("/organizations/"+a+"/members",body={"username":"mcp-member-fixture","role":role,"expected":expected})
+member("viewer","none")
+assert call(mt,"get_document",{"id":da})["body"]=="synthetic text A"
+call(mt,"create_document",{"collection_id":ca,"title":"Denied","body":"x","request_key":"mcp-viewer-write"},True)
+member("editor","viewer")
+assert call(mt,"create_document",{"collection_id":ca,"title":"Member fixture","body":"x","request_key":"mcp-editor-write"})["revision"]==1
+member("none","editor")
+call(mt,"get_document",{"id":da},True)
+assert call(mt,"list_organizations",{})==[]
+member("viewer","none")
+assert call(mt,"get_document",{"id":da})["body"]=="synthetic text A"
+member("none","viewer")
+
+call(xt,"get_document",{"id":db},True)
+assert call(nt,"list_collections",{})==[] and call(nt,"list_organizations",{})==[]
+shared=call(ot,"create_collection",{"scope_type":"shared","title":"MCP common fixture","request_key":"mcp-common-scope"})["id"]
+shared_doc=call(ot,"create_document",{"collection_id":shared,"title":"MCP common document","body":"Shared MCP data","request_key":"mcp-common-doc"})["id"]
+assert call(ot,"get_document",{"id":shared_doc})["body"]=="Shared MCP data"
+# Same scope survives OAuth code exchange and refresh, including outside data.
+flex_oauth=json.loads(exchange("/oauth/token",200,{**form,"code":consent(extra={"scope_mode":"exclude","org":[b],"outside":"1"})["code"][0]})[0])
+fa=flex_oauth["access_token"]
+init(fa)
+assert call(fa,"get_document",{"id":da})["body"]=="synthetic text A"
+assert call(fa,"get_document",{"id":shared_doc})["body"]=="Shared MCP data"
+call(fa,"get_document",{"id":db},True)
+fo=json.loads(exchange("/oauth/token",200,{**refresh_form,"refresh_token":flex_oauth["refresh_token"]})[0])
+rpc(fa,"tools/list",status=401)
+assert call(fo["access_token"],"get_document",{"id":shared_doc})["body"]=="Shared MCP data"
+call(fo["access_token"],"get_document",{"id":db},True)
+grants=[x for x in api("/integrations/tokens") if x["kind"]=="oauth" and not x["revoked_at"]]
+assert len(grants)==1
+api("/integrations/tokens/"+grants[0]["id"]+"/revoke",body={})
+rpc(fo["access_token"],"tools/list",status=401)
+print("PASS: flexible OAuth scopes persist across exchange and refresh")
+
+call(st,"get_document",{"id":shared_doc},True)
+call(ot,"get_document",{"id":da},True)
+assert [x["id"] for x in call(ot,"list_collections",{})]==[shared]
+assert shared in {x["id"] for x in call(at,"list_collections",{})}
+assert {a,b} <= {x["id"] for x in call(at,"list_organizations",{"q":"MCP fixture"})}
+neworg=call(at,"create_organization",{"name":"MCP created organization","request_key":"mcp-org-create"})["id"]
+assert call(at,"create_organization",{"name":"MCP created organization","request_key":"mcp-org-create"})["id"]==neworg
+call(st,"create_organization",{"name":"Denied org","request_key":"mcp-denied-org"},True)
+rename={"id":neworg,"name":"MCP renamed organization","expected_name":"MCP created organization","request_key":"mcp-org-rename"}
+assert call(at,"rename_organization",rename)==call(at,"rename_organization",rename)
+call(at,"rename_organization",{**rename,"request_key":"mcp-org-stale"},True)
+department=call(at,"create_directory_record",{"org_id":neworg,"kind":"department","name":"IT","request_key":"mcp-dir-dept"})["id"]
+staff={"org_id":neworg,"kind":"staff","name":"Test employee","parent_id":department,"request_key":"mcp-dir-staff"}
+record=call(at,"create_directory_record",staff)
+assert call(at,"create_directory_record",staff)==record
+assert call(at,"list_directory",{"org_id":neworg,"kind":"staff"})[0]["id"]==record["id"]
+location=call(at,"create_directory_record",{"org_id":neworg,"kind":"location","name":"Server room","request_key":"mcp-room"})
+assert call(at,"list_directory",{"org_id":neworg,"kind":"location","q":"Server"})[0]["id"]==location["id"]
+
+call(st,"list_directory",{"org_id":neworg,"kind":"staff"},True)
+call(at,"create_directory_record",{**staff,"org_id":a,"request_key":"mcp-cross-parent"},True)
+changed=call(at,"update_directory_record",{**staff,"id":record["id"],"version":1,"name":"Updated employee","request_key":"mcp-dir-update"})
+assert changed["version"]==2
+call(at,"update_directory_record",{**staff,"id":record["id"],"version":1,"request_key":"mcp-dir-stale"},True)
+for item in (all_scope,subset,excluded,outside,none):api("/integrations/tokens/"+item["credential"]["id"]+"/revoke",body={})
+rpc(at,"tools/list",status=401)
+api("/organizations/"+neworg+"/change",body={"action":"archive"})
+impact=api("/runbooks/purge-impact?id="+neworg)
+api("/organizations/"+neworg+"/purge",body={"mode":"delete","confirmation":neworg,"snapshot":impact["snapshot"]})
+print("PASS: flexible token scopes, nullable expiry, organization/directory tools, standalone direct-ID isolation and version conflicts")
+
 api("/integrations/tokens/"+ro["credential"]["id"]+"/revoke",body={})
 rpc(r,"tools/list",status=401)
 api("/organizations/"+a+"/change",body={"action":"archive"})

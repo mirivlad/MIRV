@@ -52,11 +52,16 @@ jobs:
             -v "$PWD:/work" -w /work golang:1.26-alpine sh -ec 'go install golang.org/x/vuln/cmd/govulncheck@v1.11.0; /work/.work/bin/govulncheck ./...'
       - name: Isolated Vault database integration
         run: ./tests/vault-db-smoke.sh
+      - name: Install clean Firefox for CSP regression
+        working-directory: web
+        run: npx playwright install --with-deps firefox
       - name: Compose smoke test
         run: |
-          ./tests/compose-smoke.sh
+          MIRV_FIREFOX_SMOKE=1 ./tests/compose-smoke.sh
           MIRV_TEST_IMAGE=mirv:foundation-smoke ./tests/vault-web-smoke.sh
+          MIRV_TEST_IMAGE=mirv:foundation-smoke ./tests/vault-managed-smoke.sh
           ./tests/org-upgrade-smoke.sh
           MIRV_UPGRADE_FROM=v0.1.0-alpha.2 ./tests/org-upgrade-smoke.sh
           MIRV_UPGRADE_FROM=v0.2.1 ./tests/org-upgrade-smoke.sh
           MIRV_UPGRADE_FROM=v0.2.2 ./tests/org-upgrade-smoke.sh
+          MIRV_UPGRADE_FROM=v0.3.0-rc.1 ./tests/org-upgrade-smoke.sh

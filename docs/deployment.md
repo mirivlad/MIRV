@@ -1,10 +1,10 @@
 # Deployment contract
 
-Required: app + PostgreSQL, plus a short-lived migration service using the same image. Optional independent Vaultwarden/authentik stacks. Published images: ghcr.io/mirivlad/mirv. Docker Compose v2+ and Portainer Docker Standalone Stack. Release compose references pinned prebuilt images, no local build context or source clone; persistent database and attachment volumes, private DB network, configurable app port behind TLS proxy, non-root app, health/readiness checks, no Docker socket, no default admin password. Explicit secure first-run setup.
+Required: app + PostgreSQL, plus a short-lived migration service using the same image. No required external Vault or identity service. Published images: ghcr.io/mirivlad/mirv. Docker Compose v2+ and Portainer Docker Standalone Stack. Release compose references pinned prebuilt images, no local build context or source clone; persistent database, attachment and Vault key volumes, private DB network, configurable app port behind TLS proxy, non-root app, health/readiness checks, no Docker socket, no default admin password. Explicit secure first-run setup.
 
 CI embeds version, full commit and UTC build time; footer links to official repo and commit. Document migration compatibility, backup before upgrades and rollback constraints.
 
-Backup consistent checkpoint of database, attachments, instance config and manifest. Restore into isolated stack and verify. Open export Markdown/JSON/CSV plus original files and UUID manifest; no vault secret values. Vault and IdP backed up independently. The 0.1 Foundation preview is available; 0.2 is the next Runbooks milestone.
+Backup consistent checkpoint of database, attachments, instance config and manifest. Restore into isolated stack and verify. Open export Markdown/JSON/CSV plus original files and UUID manifest; no vault secret values. Keep the Vault root key backup separate from database backups; see vault.md.
 
 ## Foundation database bootstrap
 
@@ -52,3 +52,7 @@ is preferable for OAuth routes. No proxy cache for API, MCP or OAuth endpoints.
 Test /healthz and /readyz after the update. Both the Bearer and OAuth
 integration flows have automated local coverage; testing real external AI
 clients is a post-release acceptance item. See mcp.md for client requirements.
+
+## RC2 Vault upgrade
+
+Update the Compose definition (not just the image) to include vault-key:/var/lib/mirv/vault-key and MIRV_VAULT_MANAGED_DIR. Preserve existing external key mounts and configuration. Initialize only a previously empty Vault explicitly in Settings. Keep the key volume separate from database backups. Never use down -v for an existing installation. See vault.md for root rotation and restore requirements.

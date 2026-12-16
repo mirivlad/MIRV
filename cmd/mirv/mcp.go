@@ -21,6 +21,17 @@ type integrationAccess struct {
 	writable bool
 }
 
+func validIntegrationScope(mode string, ids []string) bool {
+	if (mode != "all" && mode != "include" && mode != "exclude" && mode != "none") || len(ids) > 1000 || ((mode == "all" || mode == "none") && len(ids) != 0) || (mode == "include" && len(ids) == 0) {
+		return false
+	}
+	for _, id := range ids {
+		if !orgIDPattern.MatchString(id) {
+			return false
+		}
+	}
+	return true
+}
 func (s *identity) integrationCreate(w http.ResponseWriter, r *http.Request) {
 	if !s.mutation(w, r) {
 		return
@@ -30,12 +41,34 @@ func (s *identity) integrationCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		OrgID string `json:"org_id"`
-		Label string `json:"label"`
-		Write *bool  `json:"can_write"`
-		Days  int    `json:"days"`
+		OrgID   string   `json:"org_id"`
+		Mode    string   `json:"scope_mode"`
+		OrgIDs  []string `json:"org_ids"`
+		Outside bool     `json:"outside"`
+		Label   string   `json:"label"`
+		Write   *bool    `json:"can_write"`
+		Days    *int64   `json:"days"`
 	}
-	if decodeJSON(w, r, &in) != nil || !orgIDPattern.MatchString(in.OrgID) || in.Write == nil || in.Days < 1 || in.Days > 90 || len([]rune(strings.TrimSpace(in.Label))) < 1 || len([]rune(in.Label)) > 100 {
+	if decodeJSONLimit(w, r, &in, 65536) != nil || in.Write == nil || in.Days == nil || *in.Days < 0 || len([]rune(strings.TrimSpace(in.Label))) < 1 || len([]rune(in.Label)) > 100 {
+		failure(w, 400, "invalid_input")
+		return
+	}
+	legacy, ok := optionalUUID(in.OrgID)
+	if !ok {
+		failure(w, 400, "invalid_input")
+		return
+	}
+	if in.Mode == "" && legacy != nil && !in.Outside && len(in.OrgIDs) == 0 {
+		in.Mode = "include"
+		in.OrgIDs = []string{in.OrgID}
+	} else if legacy != nil {
+		failure(w, 400, "invalid_input")
+		return
+	}
+	if in.OrgIDs == nil {
+		in.OrgIDs = []string{}
+	}
+	if !validIntegrationScope(in.Mode, in.OrgIDs) {
 		failure(w, 400, "invalid_input")
 		return
 	}
@@ -47,7 +80,7 @@ func (s *identity) integrationCreate(w http.ResponseWriter, r *http.Request) {
 	encoded := base64.RawURLEncoding.EncodeToString(raw[:])
 	digest, _ := tokenDigest(encoded)
 	var out json.RawMessage
-	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_auth.integration_create($1,$2,$3::uuid,$4,$5,$6)", session, digest, in.OrgID, strings.TrimSpace(in.Label), *in.Write, in.Days).Scan(&out); err != nil {
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_auth.integration_create($1,$2,$3::uuid,$4,$5::uuid[],$6,$7,$8,$9)", session, digest, legacy, in.Mode, in.OrgIDs, in.Outside, strings.TrimSpace(in.Label), *in.Write, *in.Days).Scan(&out); err != nil {
 		kbError(w, err)
 		return
 	}
@@ -86,9 +119,11 @@ func (s *identity) integrationRevoke(w http.ResponseWriter, r *http.Request) {
 }
 
 type mcpPage struct {
-	Offset int `json:"offset,omitempty" jsonschema:"Pagination offset, page size 100"`
+	OrgID  string `json:"org_id,omitempty" jsonschema:"Optional organization UUID; omitted lists all authorized domains"`
+	Offset int    `json:"offset,omitempty" jsonschema:"Pagination offset, page size 100"`
 }
 type mcpSearch struct {
+	OrgID        string `json:"org_id,omitempty"`
 	Q            string `json:"q,omitempty" jsonschema:"Search title and Markdown content"`
 	CollectionID string `json:"collection_id,omitempty" jsonschema:"Optional collection UUID"`
 	Offset       int    `json:"offset,omitempty"`
@@ -105,8 +140,10 @@ type mcpRevision struct {
 	Offset int    `json:"offset" jsonschema:"Exact revision number, not a page offset"`
 }
 type mcpCollectionCreate struct {
-	Title string `json:"title"`
-	Key   string `json:"request_key" jsonschema:"Unique idempotency key; reuse only for identical operation"`
+	OrgID     string `json:"org_id,omitempty" jsonschema:"Target organization; required for multi-organization grants unless scope_type is shared or restricted"`
+	ScopeType string `json:"scope_type,omitempty" jsonschema:"organization, shared, or restricted"`
+	Title     string `json:"title"`
+	Key       string `json:"request_key" jsonschema:"Unique idempotency key; reuse only for identical operation"`
 }
 type mcpDocumentCreate struct {
 	CollectionID string `json:"collection_id"`
@@ -120,6 +157,43 @@ type mcpDocumentUpdate struct {
 	Body     string `json:"body"`
 	Revision int    `json:"revision" jsonschema:"Current revision obtained from get_document"`
 	Key      string `json:"request_key"`
+}
+
+type mcpOrgList struct {
+	Q      string `json:"q,omitempty"`
+	Offset int    `json:"offset,omitempty"`
+}
+type mcpOrgCreate struct {
+	Name string `json:"name"`
+	Key  string `json:"request_key"`
+}
+type mcpOrgRename struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	ExpectedName string `json:"expected_name" jsonschema:"Current organization name obtained from list_organizations"`
+	Key          string `json:"request_key"`
+}
+type mcpDirectoryList struct {
+	OrgID  string `json:"org_id,omitempty"`
+	Kind   string `json:"kind" jsonschema:"staff, department, or location"`
+	Q      string `json:"q,omitempty"`
+	Offset int    `json:"offset,omitempty"`
+}
+type mcpDirectoryCreate struct {
+	OrgID    string `json:"org_id"`
+	Kind     string `json:"kind" jsonschema:"staff, department, or location"`
+	Name     string `json:"name"`
+	Code     string `json:"code,omitempty"`
+	ParentID string `json:"parent_id,omitempty"`
+	Position string `json:"position,omitempty"`
+	Contact  string `json:"contact,omitempty"`
+	Notes    string `json:"notes,omitempty"`
+	Key      string `json:"request_key"`
+}
+type mcpDirectoryUpdate struct {
+	mcpDirectoryCreate
+	ID      string `json:"id"`
+	Version int    `json:"version" jsonschema:"Current record version"`
 }
 
 func mcpAdd[T any](s *identity, server *mcp.Server, name, action, description string, write bool) {
@@ -143,9 +217,9 @@ func mcpAdd[T any](s *identity, server *mcp.Server, name, action, description st
 					switch pe.Code {
 					case "42501", "M0010":
 						return nil, nil, errors.New("record unavailable or access denied")
-					case "M0011", "M0014", "23505":
+					case "M0011", "M0014", "M0001", "M0025", "M0026", "23505":
 						return nil, nil, errors.New("revision, state or request-key conflict")
-					case "22023", "22P02":
+					case "22023", "22P02", "22008", "22003":
 						return nil, nil, errors.New("invalid arguments")
 					}
 				}
@@ -156,12 +230,18 @@ func mcpAdd[T any](s *identity, server *mcp.Server, name, action, description st
 }
 func (s *identity) mcpServer(write bool) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "M.I.R.V. Runbooks", Version: version}, nil)
-	mcpAdd[mcpPage](s, server, "list_collections", "collections", "List active accessible collections in the authorized organization.", false)
+	mcpAdd[mcpPage](s, server, "list_collections", "collections", "List active accessible collections in authorized organizations and standalone domains.", false)
 	mcpAdd[mcpSearch](s, server, "search_documents", "documents", "Search active accessible documents. Results contain IDs and revisions; page size 100.", false)
 	mcpAdd[mcpDocument](s, server, "get_document", "document", "Read one accessible document including Markdown and current revision.", false)
 	mcpAdd[mcpHistory](s, server, "list_revisions", "history", "List historical revisions of an accessible document.", false)
 	mcpAdd[mcpRevision](s, server, "get_revision", "revision", "Read one exact historical revision of an accessible document.", false)
+	mcpAdd[mcpOrgList](s, server, "list_organizations", "org.list", "List/search active organizations in the credential scope.", false)
+	mcpAdd[mcpDirectoryList](s, server, "list_directory", "directory.list", "List/search staff, departments or locations in allowed organizations.", false)
 	if write {
+		mcpAdd[mcpOrgCreate](s, server, "create_organization", "org.create", "Create organization as instance administrator using an all/exclude scope.", true)
+		mcpAdd[mcpOrgRename](s, server, "rename_organization", "org.rename", "Rename an authorized organization with expected current name and request key.", true)
+		mcpAdd[mcpDirectoryCreate](s, server, "create_directory_record", "directory.create", "Create a staff, department or location record in an allowed organization.", true)
+		mcpAdd[mcpDirectoryUpdate](s, server, "update_directory_record", "directory.update", "Replace directory attributes using current version; omit optional fields to clear them.", true)
 		mcpAdd[mcpCollectionCreate](s, server, "create_collection", "collection.create", "Create a collection in the authorized organization.", true)
 		mcpAdd[mcpDocumentCreate](s, server, "create_document", "document.create", "Create a Markdown document in an accessible collection.", true)
 		mcpAdd[mcpDocumentUpdate](s, server, "update_document", "document.update", "Save a new revision without overwriting history; requires current revision and request key.", true)

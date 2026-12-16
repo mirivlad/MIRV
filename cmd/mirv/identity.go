@@ -16,6 +16,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -44,13 +45,15 @@ type organization struct {
 	ArchivedAt *time.Time `json:"archived_at"`
 }
 type identity struct {
-	vault  *vaultStore
-	pool   *pgxpool.Pool
-	origin string
-	secure bool
-	cookie string
-	dummy  string
-	slots  chan struct{}
+	vault       *vaultStore
+	vaultMu     sync.Mutex
+	vaultConfig vaultConfig
+	pool        *pgxpool.Pool
+	origin      string
+	secure      bool
+	cookie      string
+	dummy       string
+	slots       chan struct{}
 }
 
 func newIdentity(pool *pgxpool.Pool, origin string) (*identity, error) {

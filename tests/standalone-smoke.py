@@ -35,7 +35,7 @@ def grant(kind,id,users,editors=(),restricted=True,version=None,status=200):
     if version is None:version=acl(root,kind,id)["version"]
     return req(root,"/runbooks/acl",status,{"kind":kind,"id":id,"users":users,"editors":list(editors),"restricted":restricted,"version":version})
 def manage(c,action,id,version,key,status=200,**extra):
-    return req(c,"/runbooks/manage",status,{"action":action,"id":id,"version":version,"request_key":"standalone-"+key,**extra})
+    return req(c,"/runbooks/manage",status,{"action":action,"confirmed":True,"id":id,"version":version,"request_key":"standalone-"+key,**extra})
 def col_ids(c,archived=False):
     return {x["id"]:x for x in req(c,"/runbooks/"+("archived-collections" if archived else "collections")+"?outside=1",200)}
 shared=write(root,"collection.create_shared","shared",title="Outside shared fixture")["id"]
@@ -117,4 +117,28 @@ for name,args in [("get_document",{"id":d}),("create_document",{"collection_id":
     denied=rpc("tools/call",{"name":name,"arguments":args})
     assert "error" in denied or denied.get("result",{}).get("isError"),(name,denied)
 req(root,"/integrations/tokens/"+credential["credential"]["id"]+"/revoke",200,{})
+# Scope changes require an explicit confirmation, current version, and
+# permissions on both sides. A historical reference cannot escape its domain.
+req(root,"/runbooks/manage",400,{"action":"collection.move","id":shared,"destination":"restricted","version":4,"request_key":"missing-confirm"})
+manage(viewer,"collection.move",shared,4,"scope-viewer",403,destination="restricted")
+res=manage(root,"collection.move",shared,4,"scope-restrict",destination="restricted")
+assert res["scope_type"]=="restricted" and res["lifecycle_version"]==5
+assert manage(root,"collection.move",shared,4,"scope-restrict",destination="restricted")==res
+read(viewer,d,404)
+manage(root,"collection.move",shared,4,"scope-stale",409,destination="shared")
+manage(root,"collection.move",shared,5,"scope-share",destination="shared")
+assert read(viewer,d)["role"]=="viewer"
+read(viewer,imported,404)
+assert acl(root,"collection",shared)["editors"]==[]
+manage(root,"collection.move",shared,6,"scope-org",destination=org)
+assert read(root,d)["org_id"]==org
+read(viewer,d,404)
+guard=write(root,"collection.create","scope-guard",title="History guard",org_id=org)["id"]
+ref="[Reference](/vault/ref/"+org+"/00000000-0000-4000-8000-000000000001)"
+protected=write(root,"document.create","scope-guard-doc",collection_id=guard,title="Historical reference",body=ref)["id"]
+write(root,"document.update","scope-guard-update",id=protected,revision=1,title="Historical reference",body="Plain text")
+manage(root,"collection.move",guard,1,"scope-guard-deny",409,destination="shared")
+assert read(root,protected)["org_id"]==org
+assert req(root,"/runbooks/revision?id="+protected+"&offset=1",200)["body"]==ref
+
 print("PASS: standalone collection scope, ACL inheritance, viewers/editors, lists/search, history, attachments, ZIP, templates and lifecycle")

@@ -195,11 +195,15 @@ type oauthChoice struct {
 }
 type oauthPage struct {
 	Client, Redirect, Resource, Scope, Query, CSRF, User, Continue string
-	SignedIn                                                       bool
+	SignedIn, Russian, Write                                       bool
 	Choices                                                        []oauthChoice
 }
 
-var consentPage = template.Must(template.New("consent").Parse(`<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>M.I.R.V. — OAuth</title><style>body{font:16px system-ui,sans-serif;background:#171b24;color:#eee;max-width:580px;margin:48px auto;padding:20px}main{border:1px solid #555;border-radius:12px;padding:24px}a{color:#9bc8ff}label,select{display:block;margin:12px 0}select,button{font:inherit;padding:10px;max-width:100%}button{margin:8px 8px 0 0}code,p{overflow-wrap:anywhere}small{color:#bbc2cf}</style><main><h1>M.I.R.V. — OAuth</h1><p>Клиент / Client: <strong>{{.Client}}</strong></p><p>Redirect URI: <code>{{.Redirect}}</code></p><p>Resource: <code>{{.Resource}}</code></p><p>Scope: <code>{{.Scope}}</code></p>{{if .SignedIn}}<p>Пользователь / User: <strong>{{.User}}</strong></p><form method="post" action="/oauth/authorize"><input type="hidden" name="request" value="{{.Query}}"><input type="hidden" name="csrf" value="{{.CSRF}}">{{if .Choices}}<label>Организация / Organization<select name="org" required><option value="">Выберите / Select</option>{{range .Choices}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select></label><p><small>Разрешение действует только в выбранной организации. / Access is limited to the selected organization.</small></p><button name="decision" value="allow">Разрешить / Allow</button>{{else}}<p>Нет доступных организаций / No eligible organizations.</p>{{end}}<button name="decision" value="deny" formnovalidate>Отказать / Deny</button></form>{{else}}<p>Войдите в M.I.R.V. в отдельной вкладке, затем продолжите. / Sign in to M.I.R.V. in a separate tab, then continue.</p><p><a href="/" target="_blank" rel="noopener noreferrer">Вход / Sign in</a></p><p><a href="{{.Continue}}">Продолжить / Continue</a></p>{{end}}</main></html>`))
+var consentPage = template.Must(template.New("consent").Parse(`<!doctype html><html lang="{{if .Russian}}ru{{else}}en{{end}}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>M.I.R.V. — OAuth</title>
+<style>:root{color-scheme:light dark;--bg:#f4f6f9;--panel:#fff;--text:#202938;--line:#dce1e8;--accent:#3557b6;--muted:#667085}@media(prefers-color-scheme:dark){:root{--bg:#171b24;--panel:#232936;--text:#edf1f8;--line:#4b5565;--accent:#5d83e5;--muted:#bdc6d6}}body{font:16px system-ui,sans-serif;background:var(--bg);color:var(--text);max-width:620px;margin:32px auto;padding:16px}main{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:24px}h1{font-size:24px;margin:0 0 16px}a{color:var(--accent)}label{display:block;margin:10px 0}select,button{font:inherit;padding:10px;max-width:100%;border:1px solid var(--line);border-radius:6px}select{display:block;width:100%;margin-top:5px}button{margin:8px 8px 0 0;cursor:pointer}button[value=allow]{background:var(--accent);color:white}code,dd,p{overflow-wrap:anywhere}dt,small{color:var(--muted)}dd{margin:4px 0 12px}fieldset{border:1px solid var(--line);border-radius:6px;margin:14px 0;padding:12px}</style>
+<main><h1>{{if .Russian}}Подключение к M.I.R.V.{{else}}Connect to M.I.R.V.{{end}}</h1><dl><dt>{{if .Russian}}Приложение{{else}}Application{{end}}</dt><dd><strong>{{.Client}}</strong></dd><dt>{{if .Russian}}Адрес возврата{{else}}Redirect URI{{end}}</dt><dd><code>{{.Redirect}}</code></dd><dt>{{if .Russian}}Ресурс{{else}}Resource{{end}}</dt><dd><code>{{.Resource}}</code></dd><dt>{{if .Russian}}Разрешения{{else}}Permissions{{end}}</dt><dd>{{if .Russian}}{{if .Write}}Чтение и запись{{else}}Только чтение{{end}}{{else}}{{if .Write}}Read and write{{else}}Read only{{end}}{{end}} <small>({{.Scope}})</small></dd></dl>
+{{if .SignedIn}}<p>{{if .Russian}}Учётная запись{{else}}Account{{end}}: <strong>{{.User}}</strong></p><form method="post" action="/oauth/authorize"><input type="hidden" name="request" value="{{.Query}}"><input type="hidden" name="csrf" value="{{.CSRF}}"><label>{{if .Russian}}Доступ к организациям{{else}}Organization access{{end}}<select name="scope_mode"><option value="include">{{if .Russian}}Только выбранные{{else}}Selected only{{end}}</option><option value="all">{{if .Russian}}Все доступные{{else}}All accessible{{end}}</option><option value="exclude">{{if .Russian}}Все кроме выбранных{{else}}All except selected{{end}}</option><option value="none">{{if .Russian}}Ни одной{{else}}None{{end}}</option></select></label><fieldset><legend>{{if .Russian}}Организации для выбора или исключения{{else}}Organizations to include or exclude{{end}}</legend>{{range .Choices}}<label><input type="checkbox" name="org" value="{{.ID}}"> {{.Name}}</label>{{end}}</fieldset><label><input type="checkbox" name="outside" value="1"> {{if .Russian}}Коллекции вне организаций{{else}}Standalone collections{{end}}</label><p><small>{{if .Russian}}Права проверяются при каждом запросе. Доступ к секретам не предоставляется.{{else}}Current permissions are checked on each request. Vault values are not accessible.{{end}}</small></p><button name="decision" value="allow">{{if .Russian}}Разрешить{{else}}Allow{{end}}</button><button name="decision" value="deny" formnovalidate>{{if .Russian}}Отказать{{else}}Deny{{end}}</button></form>
+{{else}}<p>{{if .Russian}}Войдите в M.I.R.V. для продолжения.{{else}}Sign in to M.I.R.V. to continue.{{end}}</p><p><a href="/?oauth_return={{.Continue}}">{{if .Russian}}Войти{{else}}Sign in{{end}}</a></p><p><a href="{{.Continue}}">{{if .Russian}}Продолжить{{else}}Continue{{end}}</a></p>{{end}}</main></html>`))
 
 func (s *identity) oauthRedirect(w http.ResponseWriter, r *http.Request, q url.Values, key, value string) {
 	u, _ := url.Parse(q.Get("redirect_uri"))
@@ -263,7 +267,7 @@ func (s *identity) oauthAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := q.Encode()
-	page := oauthPage{Client: name, Redirect: q.Get("redirect_uri"), Resource: s.resource(), Scope: scope, Query: query, Continue: "/oauth/authorize?" + query}
+	page := oauthPage{Russian: strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Accept-Language"))), "ru"), Write: scope == oauthWrite, Client: name, Redirect: q.Get("redirect_uri"), Resource: s.resource(), Scope: scope, Query: query, Continue: "/oauth/authorize?" + query}
 	var digest []byte
 	if c, e := r.Cookie(s.cookie); e == nil {
 		if h, ok := tokenDigest(c.Value); ok {
@@ -283,8 +287,21 @@ func (s *identity) oauthAuthorize(w http.ResponseWriter, r *http.Request) {
 			s.oauthRedirect(w, r, q, "error", "access_denied")
 			return
 		}
-		org := r.PostForm.Get("org")
-		if r.PostForm.Get("decision") != "allow" || !orgIDPattern.MatchString(org) {
+		mode := r.PostForm.Get("scope_mode")
+		ids := r.PostForm["org"]
+		if ids == nil {
+			ids = []string{}
+		}
+		outside := r.PostForm.Get("outside") == "1"
+		if mode == "all" || mode == "none" {
+			ids = []string{}
+		}
+		var legacy any
+		if mode == "" && len(ids) == 1 && !outside {
+			mode = "include"
+			legacy = ids[0]
+		}
+		if r.PostForm.Get("decision") != "allow" || !validIntegrationScope(mode, ids) {
 			s.oauthRedirect(w, r, q, "error", "invalid_request")
 			return
 		}
@@ -293,7 +310,7 @@ func (s *identity) oauthAuthorize(w http.ResponseWriter, r *http.Request) {
 			s.oauthRedirect(w, r, q, "error", "server_error")
 			return
 		}
-		_, e = s.pool.Exec(r.Context(), "SELECT mirv_auth.oauth_authorize($1,$2,$3::uuid,$4::uuid,$5,$6,$7,$8)", digest, hash, q.Get("client_id"), org, q.Get("redirect_uri"), s.resource(), challenge, scope == oauthWrite)
+		_, e = s.pool.Exec(r.Context(), "SELECT mirv_auth.oauth_authorize($1,$2,$3::uuid,$4::uuid,$5,$6::uuid[],$7,$8,$9,$10,$11)", digest, hash, q.Get("client_id"), legacy, mode, ids, outside, q.Get("redirect_uri"), s.resource(), challenge, scope == oauthWrite)
 		if e != nil {
 			s.oauthRedirect(w, r, q, "error", "access_denied")
 			return

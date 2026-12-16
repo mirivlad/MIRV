@@ -17,7 +17,7 @@ ARG BUILT_AT=unknown
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.builtAt=${BUILT_AT}" -o /out/mirv ./cmd/mirv
 
 FROM alpine:3.23
-RUN apk add --no-cache ca-certificates && mkdir -p /var/lib/mirv/attachments && chown -R 65532:65532 /var/lib/mirv
+RUN apk add --no-cache ca-certificates && mkdir -p /var/lib/mirv/attachments /var/lib/mirv/vault-key && chmod 700 /var/lib/mirv/vault-key && chown -R 65532:65532 /var/lib/mirv
 COPY --from=build /out/mirv /usr/local/bin/mirv
 USER 65532:65532
 EXPOSE 8080

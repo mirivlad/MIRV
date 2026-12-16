@@ -133,14 +133,8 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	root, err := loadVaultRoot(os.Getenv("MIRV_VAULT_ROOT_ID"), os.Getenv("MIRV_VAULT_ROOT_FILE"))
-	if err != nil {
-		return errors.New("invalid Vault root configuration")
-	}
-	if root != nil {
-		defer clear(root.key[:])
-		identity.vault = &vaultStore{pool: pool, root: root}
-	}
+	identity.vaultConfig = vaultConfig{dir: os.Getenv("MIRV_VAULT_MANAGED_DIR"), id: os.Getenv("MIRV_VAULT_ROOT_ID"), path: os.Getenv("MIRV_VAULT_ROOT_FILE")}
+	defer func() { identity.vaultMu.Lock(); defer identity.vaultMu.Unlock(); identity.setVaultRoot(nil) }()
 	srv := &http.Server{Addr: ":" + port, Handler: handler(func(ctx context.Context) error { return ready(ctx, pool) }, identity), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20}
 	finished := make(chan error, 1)
 	go func() { finished <- srv.ListenAndServe() }()
@@ -172,6 +166,23 @@ func healthcheck() error {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "vault-keygen" {
+		r, e := createManagedRoot(os.Getenv("MIRV_VAULT_ROTATE_NEW_DIR"))
+		if e != nil {
+			log.Fatal("could not create new private root file; never overwrite existing keys")
+		}
+		clear(r.key[:])
+		log.Print("new root saved in separate protected directory")
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "vault-rotate" {
+		if e := rotateVault(); e != nil {
+			log.Fatal(e)
+		}
+		log.Print("root rewrap committed; install the new key before restarting the app; retain the old backup")
+		return
+	}
+
 	if len(os.Args) == 2 && os.Args[1] == "healthcheck" {
 		if err := healthcheck(); err != nil {
 			os.Exit(1)

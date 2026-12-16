@@ -10,6 +10,7 @@ import (
 
 func (s *identity) registerVault(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/vault/status", s.vaultStatus)
+	mux.HandleFunc("POST /api/v1/vault/initialize", s.vaultInitialize)
 	mux.HandleFunc("GET /api/v1/vault/catalog", s.vaultCatalog)
 	mux.HandleFunc("GET /api/v1/vault/acl", s.vaultACL)
 	mux.HandleFunc("POST /api/v1/vault/acl", s.vaultSetACL)
@@ -17,28 +18,35 @@ func (s *identity) registerVault(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/vault/reveal", s.vaultReveal)
 }
 func (s *identity) vaultStatus(w http.ResponseWriter, r *http.Request) {
-	if _, _, ok := s.session(w, r); !ok {
+	u, _, ok := s.session(w, r)
+	if !ok {
 		return
 	}
-	jsonResponse(w, 200, map[string]bool{"configured": s.vault != nil && s.vault.root != nil})
+	s.vaultMu.Lock()
+	defer s.vaultMu.Unlock()
+	status := s.vaultAvailability(r.Context())
+	status.CanInitialize = status.CanInitialize && u.InstanceAdmin
+	jsonResponse(w, 200, status)
 }
 func (s *identity) vaultCatalog(w http.ResponseWriter, r *http.Request) {
 	_, digest, ok := s.session(w, r)
 	if !ok {
 		return
 	}
-	if s.vault == nil || s.vault.root == nil {
+	s.vaultMu.Lock()
+	defer s.vaultMu.Unlock()
+	if !s.vaultAvailability(r.Context()).Configured {
 		failure(w, 503, "vault_disabled")
 		return
 	}
 	q := r.URL.Query()
-	org := q.Get("org")
+	org, orgOK := optionalUUID(q.Get("org"))
 	offset := 0
 	var err error
 	if q.Get("offset") != "" {
 		offset, err = strconv.Atoi(q.Get("offset"))
 	}
-	if _, e := vaultUUID(org); e != nil || err != nil || offset < 0 || offset > 100000 {
+	if !orgOK || err != nil || offset < 0 || offset > 100000 {
 		failure(w, 400, "invalid_input")
 		return
 	}
@@ -61,7 +69,9 @@ func (s *identity) vaultWrite(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if s.vault == nil || s.vault.root == nil {
+	s.vaultMu.Lock()
+	defer s.vaultMu.Unlock()
+	if !s.vaultAvailability(r.Context()).Configured {
 		failure(w, 503, "vault_disabled")
 		return
 	}
@@ -100,7 +110,9 @@ func (s *identity) vaultReveal(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if s.vault == nil || s.vault.root == nil {
+	s.vaultMu.Lock()
+	defer s.vaultMu.Unlock()
+	if !s.vaultAvailability(r.Context()).Configured {
 		failure(w, 503, "vault_disabled")
 		return
 	}
@@ -146,7 +158,9 @@ func (s *identity) vaultACL(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if s.vault == nil || s.vault.root == nil {
+	s.vaultMu.Lock()
+	defer s.vaultMu.Unlock()
+	if !s.vaultAvailability(r.Context()).Configured {
 		failure(w, 503, "vault_disabled")
 		return
 	}
@@ -177,7 +191,9 @@ func (s *identity) vaultSetACL(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if s.vault == nil || s.vault.root == nil {
+	s.vaultMu.Lock()
+	defer s.vaultMu.Unlock()
+	if !s.vaultAvailability(r.Context()).Configured {
 		failure(w, 503, "vault_disabled")
 		return
 	}

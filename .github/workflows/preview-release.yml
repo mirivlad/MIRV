@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release tag (vX.Y.Z)'
+        description: 'Release tag (vX.Y.Z or vX.Y.Z-rc.N)'
         type: string
         required: true
       operation:
@@ -44,7 +44,7 @@ jobs:
           [[ "$OPERATION" == publish || "$OPERATION" == repair-latest ]]
           [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]
           if [[ "$OPERATION" == publish ]]; then
-            [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+            [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$ ]]
             sha="$GITHUB_SHA"
             test "$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" | jq --arg ref "refs/tags/$TAG" '[.[] | select(.ref==$ref)] | length')" = 0
           else
@@ -63,15 +63,23 @@ jobs:
           built="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           echo "MIRV_BUILT_AT=$built" >> "$GITHUB_ENV"
           docker build --build-arg VERSION="$TAG" --build-arg COMMIT="$GITHUB_SHA" --build-arg BUILT_AT="$built" --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" --label "org.opencontainers.image.revision=$GITHUB_SHA" --label "org.opencontainers.image.version=$TAG" -t "$IMAGE_REPO:$TAG" .
+      - name: Install browser test dependencies
+        if: inputs.operation == 'publish'
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps firefox
       - name: Smoke test the exact release image
         if: inputs.operation == 'publish'
         run: |
-          MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" MIRV_EXPECT_VERSION="$TAG" ./tests/compose-smoke.sh
+          MIRV_FIREFOX_SMOKE=1 MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" MIRV_EXPECT_VERSION="$TAG" ./tests/compose-smoke.sh
           MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/vault-web-smoke.sh
+          MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/vault-managed-smoke.sh
           MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/org-upgrade-smoke.sh
           MIRV_UPGRADE_FROM=v0.1.0-alpha.2 MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/org-upgrade-smoke.sh
           MIRV_UPGRADE_FROM=v0.2.1 MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/org-upgrade-smoke.sh
           MIRV_UPGRADE_FROM=v0.2.2 MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/org-upgrade-smoke.sh
+          MIRV_UPGRADE_FROM=v0.3.0-rc.1 MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/org-upgrade-smoke.sh
       - name: Publish image
         if: inputs.operation == 'publish'
         env:

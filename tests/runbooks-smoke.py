@@ -86,7 +86,7 @@ upload("forbidden.txt",b"test","kb-forbidden-attachment",403)
 request(logout,200,{})
 request(login,200,{"username":"rootadmin","password":os.environ["MIRV_TEST_ADMIN_PASSWORD"]})
 def manage(action,id,version,key,expected=200,**fields):
-    return request(kb+"manage",expected,{"action":action,"id":id,"version":version,"request_key":key,**fields})
+    return request(kb+"manage",expected,{"action":action,"confirmed":True,"id":id,"version":version,"request_key":key,**fields})
 def collection_info(id,archived=False):
     return next(c for c in request(kb+("archived-collections" if archived else "collections"),200) if c["id"]==id)
 def current():
@@ -156,7 +156,7 @@ request(endpoint,200,{"mode":"detach","confirmation":target["id"],"snapshot":imp
 assert request(kb+"document?id="+did,200)["org_id"] is None
 assert len(request(kb+"history?id="+did,200))==6
 assert fetch_attachment(pic["id"],inline=True)[0]==png
-write("collection.assign","kb-assign",collection_id=cid,org_id=other["id"],title="Renamed operations")
+manage("collection.move",cid,6,"kb-assign",destination=other["id"])
 assert request(kb+"document?id="+did,200)["org_id"]==other["id"]
 assert fetch_attachment(pic["id"],inline=True)[0]==png
 request(org+"/"+other["id"]+"/change",200,{"action":"archive"})

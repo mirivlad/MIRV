@@ -37,54 +37,65 @@ HTTP-level denial/failure logging must be bounded and avoid values. The
 in-process root key necessarily enables decryption; memory clearing is
 best-effort, not a guarantee of erasure or zero knowledge.
 
-## Root key provisioning contract
+## Provisioning, backup and recovery
 
-Proposed configuration is an explicit canonical nonzero UUID and an absolute
-path to a private regular file containing exactly 32 random raw bytes; use a
-read-only bind mount readable by the app's non-root UID 65532. The root
-loader rejects incomplete configuration, invalid IDs, symlinks, special
-files, group/other access, executable modes, wrong file size and all-zero
-keys. Keep the directory operator-controlled. Both settings absent disables
-Vault. Never replace a missing or incorrect key automatically. The database
-and its snapshots must be backed up separately from the root key and its ID.
-Restore and root rewrap tools, persistent DEK rotation, provisioning
-automation and startup/status integration are future acceptance work. Do not
-commit, print, or send root key bytes through the UI.
+RC2 installs a separate persistent vault-key volume at /var/lib/mirv/vault-key
+with directory mode 0700 owned by UID 65532. Open Settings → Vault and explicitly
+confirm initialization; only an empty, unenrolled Vault may generate a new root.
+The file root.bin contains a 16-byte key ID and 32 random key bytes, mode 0600.
+It is created exclusively and is never automatically replaced. The database
+stores only a root ID and authenticated encrypted check envelope, not root bytes.
+Every Vault request checks the actual key and binding. Missing, mismatched,
+or invalid keys disable Vault; other modules remain usable.
 
-## Verification
+An older explicit MIRV_VAULT_ROOT_ID / MIRV_VAULT_ROOT_FILE configuration
+continues to override the managed directory. Mount that regular 32-byte raw
+binary file read-only for UID 65532; keep the UUID with its backup. The
+existing encrypted DEKs must all authenticate before root enrollment.
 
-`go test ./...` checks crypto and root file logic. The isolated
-`tests/vault-db-smoke.sh` creates a temporary private Docker network, a fresh
-PostgreSQL 17 database and a test process using synthetic fixtures. It tests the
-015-to-017 migration (including repeat migration), two immutable versions,
-independent grants, no admin bypass, cross-tenant denial, stale revision and ACL
-conflicts, grant manager safeguards, membership removal, wrong key, tampering,
-audit commit/rollback, session revocation and organization archive/purge.
-No production database is used. This test is wired into CI; it needs the Go
-module cache populated by the preceding normal Go test step.
+Before using Vault, make separate protected offline copies of the key volume
+(or external key file and ID) and database. Do not copy key contents into
+environment variables, command history, stdout, tickets, or exports. Preserve
+volume identity and file permissions. Stop the app to take a consistent
+backup or to change the installed key. Restore the database and matching
+key to a separate disposable instance and verify a known record can be
+revealed by its authorized owner. Losing the matching key means data loss.
 
-## Remaining before release
+### Offline root rotation
 
-Full startup/restore acceptance, idempotent request handling, grant UI, links
-from Runbooks and Inventory, browser negative tests,
-archive/transfer/restore and rotation acceptance, backup recovery with actual
-encrypted data, documented operations and independent security review.
-OIDC provider selection and implementation remain separate.
+Stop the app, ensure there are no other writers, and back up the matching
+database and current root separately. Generate a distinct root in a new
+protected directory using the same image, with MIRV_VAULT_ROTATE_NEW_DIR
+set and the directory mounted writable by UID 65532; run the image command
+vault-keygen. It refuses to overwrite an existing root file.
 
-## Development startup integration
+Run the image command vault-rotate with the migration service owner database
+credentials and BOTH old and new directories or explicit files mounted
+read-only. Old configuration uses MIRV_VAULT_MANAGED_DIR or
+MIRV_VAULT_ROOT_ID / MIRV_VAULT_ROOT_FILE; new configuration uses
+MIRV_VAULT_ROTATE_NEW_DIR or MIRV_VAULT_ROTATE_NEW_ID /
+MIRV_VAULT_ROTATE_NEW_FILE. The command authenticates old DEKs and rewraps
+them, updates the binding and writes the rotation audit in one transaction.
+Encrypted record revisions remain unchanged. No file is overwritten. Only
+after successful commit install the new root as the app root and restart;
+verify ready status and authorized reveal. Retain the old key with its
+matching pre-rotation database backup. In an uncertain commit state retain
+both keys and check the recorded binding; never regenerate or guess.
 
-The application now accepts MIRV_VAULT_ROOT_ID and MIRV_VAULT_ROOT_FILE.
-Both absent leaves the internal Vault disabled. Invalid or partial
-configuration prevents startup with a generic error; no key is generated
-automatically. The optional compose.vault.yaml overlay mounts the file
-read-only in the app only (not in the migration or database container).
-For Portainer, merge its app environment and volume entries into the
-base stack when enabling Vault. MIRV_VAULT_ROOT_PATH is a host path;
-MIRV_VAULT_ROOT_FILE is the container path. The file must already exist
-and be readable by UID 65532. The development HTTP routes are available when the root is configured.
-A valid file format does not prove that the key matches existing envelopes;
-the internal service authenticates those on use.
+Root rewrapping is not per-organization DEK rotation and does not undo
+previous exposure. The server process necessarily has decryption capability;
+this is not zero-knowledge storage. The separate key protects database-only
+backups, not a fully compromised running host.
 
+### Verification
+
+go test ./... and the isolated tests/vault-db-smoke.sh cover crypto,
+authorization and encrypted database persistence. tests/vault-managed-smoke.sh
+uses a new disposable stack, validates missing/wrong keys, restores a nonempty
+database and separate key backup, and rewraps the root offline before reading
+the original encrypted record. tests/vault-web-smoke.sh checks the actual UI.
+No real user secrets or production volumes are involved. Independent security
+review and production deployment acceptance remain outstanding.
 
 ## Development browser API and catalog
 
@@ -92,8 +103,8 @@ Migration 017 adds a metadata-only, paginated catalog. An active organization
 membership and explicit metadata bit are required; no admin bypass. No
 encrypted field names or values are loaded in the list.
 
-- GET /api/v1/vault/status: configuration flag (not a proof of key validity).
-- GET /api/v1/vault/catalog?org=UUID&offset=0: up to 100 permitted records.
+- GET /api/v1/vault/status: authenticated binding state and initialization availability.
+- GET /api/v1/vault/catalog?org=UUID&offset=0: up to 100 permitted records; omit org for all accessible organizations.
 - POST /api/v1/vault/write: org_id, id, label, revision (0 for creation),
   fields (ordered array of name/value strings). Complete replacement;
   an ambiguous retry requires refresh, not automatic overwrite.
@@ -107,7 +118,7 @@ explicit reveal dialog with masked values and per-field clipboard copy.
 No values are persisted in browser storage. Closing the view drops the
 component state; memory erasure and clipboard history are not guaranteed.
 Grant administration and the initial real-browser scenario are implemented.
-Link integration, archival, key rotation and nonempty Vault recovery remain pending.
+Root rotation and nonempty recovery have isolated test scenarios; archival and independent security review remain pending.
 
 ## Grant management (development)
 
@@ -137,11 +148,11 @@ revision increment, grant/revoke and denied direct reveal after revocation,
 mobile catalog/dialog dimensions, logout, encrypted revision persistence
 and copy audit. The script is included in CI. The test does not prove
 secure erasure of browser memory, removal of clipboard history, HTTPS
-deployment acceptance, or recovery of a nonempty Vault from backup.
+deployment acceptance, or real deployed HTTPS acceptance. Nonempty recovery is exercised separately.
 
 ## Runbook references
 
-Use the source/split editor's Vault reference button, select a visible
+Use the source, split or visual editor's Vault reference button, select a visible
 record in the document's organization, and save. Markdown stores a generic
 label and /vault/ref/<organization UUID>/<record UUID> only. The saved
 reader renders a modal button; draft, history, archived and cross-org
@@ -151,36 +162,12 @@ reference or moving the document across organizations invalidates linked
 disclosure. The link is not a capability and does not grant access.
 Copying/exporting Markdown carries the opaque IDs, not values.
 
-## Evaluation deployment (0.3.0-rc.1)
+## Evaluation deployment (0.3.0-rc.2)
 
-Use only synthetic/noncritical data until recovery, key rotation and
-security acceptance are complete. Provision a fresh key file on the Docker
-host in an operator-controlled directory. The app runs as UID 65532;
-the file must be a regular 32-byte random binary file, mode 0400 or 0600,
-owned/readable by this UID. Do not overwrite an existing file. For example
-on a new installation, as root, using a NEW dedicated directory:
-
-    install -d -m 0700 /srv/mirv-vault
-    (umask 077; set -C; openssl rand 32 > /srv/mirv-vault/root)
-    chown 65532:65532 /srv/mirv-vault/root
-    chmod 0400 /srv/mirv-vault/root
-    cat /proc/sys/kernel/random/uuid
-
-Use the generated UUID as MIRV_VAULT_ROOT_ID and keep it with the offline
-backup of the key. In Portainer add the following to the existing app
-environment and volumes (do not replace other entries):
-
-    environment:
-      MIRV_VAULT_ROOT_ID: ${MIRV_VAULT_ROOT_ID:?Set Vault UUID}
-      MIRV_VAULT_ROOT_FILE: /run/mirv-vault/root
-    volumes:
-      - type: bind
-        source: /srv/mirv-vault/root
-        target: /run/mirv-vault/root
-        read_only: true
-        bind:
-          create_host_path: false
-
-Do not pass raw key bytes as environment variables. Do not mount the key
-into PostgreSQL or migrate. Existing deployments without the overlay
-continue to work with Vault disabled.
+Use synthetic or noncritical data until user acceptance and independent
+security review are complete. Upgrade the Compose definition to include the
+new persistent vault-key volume even if using an external key. For existing
+external mounts retain the RC1 configuration and original file and ID:
+compose.vault.yaml remains an optional overlay. Do not initialize a new
+root for an existing encrypted database. Take and verify separate key and
+database backups before upgrades. See deployment.md.

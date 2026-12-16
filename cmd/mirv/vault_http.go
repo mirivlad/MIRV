@@ -11,6 +11,8 @@ import (
 func (s *identity) registerVault(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/vault/status", s.vaultStatus)
 	mux.HandleFunc("GET /api/v1/vault/catalog", s.vaultCatalog)
+	mux.HandleFunc("GET /api/v1/vault/acl", s.vaultACL)
+	mux.HandleFunc("POST /api/v1/vault/acl", s.vaultSetACL)
 	mux.HandleFunc("POST /api/v1/vault/write", s.vaultWrite)
 	mux.HandleFunc("POST /api/v1/vault/reveal", s.vaultReveal)
 }
@@ -136,4 +138,67 @@ func vaultHTTPError(w http.ResponseWriter, err error) {
 		return
 	}
 	kbError(w, err)
+}
+
+func (s *identity) vaultACL(w http.ResponseWriter, r *http.Request) {
+	_, digest, ok := s.session(w, r)
+	if !ok {
+		return
+	}
+	if s.vault == nil || s.vault.root == nil {
+		failure(w, 503, "vault_disabled")
+		return
+	}
+	q := r.URL.Query()
+	org, id := q.Get("org"), q.Get("id")
+	offset := 0
+	var err error
+	if q.Get("offset") != "" {
+		offset, err = strconv.Atoi(q.Get("offset"))
+	}
+	if !validVaultRequest(digest, org, id) || err != nil || offset < 0 || offset > 100000 {
+		failure(w, 400, "invalid_input")
+		return
+	}
+	var out json.RawMessage
+	if err = s.pool.QueryRow(r.Context(), "SELECT mirv_vault.acl($1,$2::uuid,$3::uuid,$4)", digest, org, id, offset).Scan(&out); err != nil {
+		vaultHTTPError(w, err)
+		return
+	}
+	jsonResponse(w, 200, out)
+}
+
+func (s *identity) vaultSetACL(w http.ResponseWriter, r *http.Request) {
+	if !s.mutation(w, r) {
+		return
+	}
+	_, digest, ok := s.session(w, r)
+	if !ok {
+		return
+	}
+	if s.vault == nil || s.vault.root == nil {
+		failure(w, 503, "vault_disabled")
+		return
+	}
+	var in struct {
+		Org         string `json:"org_id"`
+		ID          string `json:"id"`
+		User        string `json:"user_id"`
+		Permissions *int   `json:"permissions"`
+		Version     int64  `json:"version"`
+	}
+	if decodeJSON(w, r, &in) != nil || !validVaultRequest(digest, in.Org, in.ID) || in.Permissions == nil || *in.Permissions < 0 || *in.Permissions > 15 || in.Version < 1 || in.Version >= 9007199254740991 {
+		failure(w, 400, "invalid_input")
+		return
+	}
+	if _, err := vaultUUID(in.User); err != nil {
+		failure(w, 400, "invalid_input")
+		return
+	}
+	var version int64
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_vault.set_grant($1,$2::uuid,$3::uuid,$4::uuid,$5,$6)", digest, in.Org, in.ID, in.User, *in.Permissions, in.Version).Scan(&version); err != nil {
+		vaultHTTPError(w, err)
+		return
+	}
+	jsonResponse(w, 200, map[string]int64{"version": version})
 }

@@ -24,3 +24,5 @@ body{margin:0;color:var(--ink);background:var(--bg);font:14px/1.5 system-ui,-app
 .directory .directory-tools{align-items:flex-end}.directory .directory-tools label{min-width:180px}.directory .kb-search{margin:0;flex:1;min-width:160px}.directory .table-tools{flex-wrap:wrap}.directory td{overflow-wrap:anywhere}.directory .org-id{white-space:normal}.directory dialog{width:min(640px,calc(100% - 24px))}.directory dialog textarea{width:100%;resize:vertical}.directory .kb-toolbar input{min-width:0;flex:1}.directory .kb-toolbar{flex-wrap:wrap}@media(max-width:650px){.directory .directory-tools label{width:100%}.directory .table-tools form{width:100%}}
 
 .vault-record-dialog{width:min(640px,calc(100% - 24px));max-height:90vh;overflow:auto}.vault-record-dialog textarea{width:100%;resize:vertical}.vault-field{display:grid;gap:8px;padding:12px 0;border-bottom:1px solid var(--border)}.vault-value{white-space:pre-wrap;overflow-wrap:anywhere;font-family:monospace}.vault-catalog td{overflow-wrap:anywhere}
+
+.vault-grant-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:6px}.vault-grants .vault-field>button{justify-self:start}

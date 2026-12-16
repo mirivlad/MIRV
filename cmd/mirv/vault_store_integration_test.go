@@ -336,6 +336,49 @@ func TestVaultStoreIntegration(t *testing.T) {
 		t.Fatal("HTTP reveal round trip")
 	}
 	request("GET", "/api/v1/vault/catalog?org="+org, cx, nil, false, 403)
+	aclPath := "/api/v1/vault/acl?org=" + org + "&id=" + httpID
+	request("GET", aclPath, cb, nil, false, 403)
+	request("GET", aclPath, cx, nil, false, 403)
+	request("GET", aclPath, "", nil, false, 401)
+	aclBody := request("GET", aclPath, ca, nil, false, 200)
+	var aclDoc struct {
+		Version int64  `json:"version"`
+		Actor   string `json:"actor"`
+		Members []struct {
+			ID          string `json:"id"`
+			Permissions int    `json:"permissions"`
+		} `json:"members"`
+	}
+	if json.Unmarshal(aclBody, &aclDoc) != nil || aclDoc.Actor != alice || aclDoc.Version < 1 || len(aclDoc.Members) != 3 {
+		t.Fatal("invalid ACL listing")
+	}
+	change := map[string]any{"org_id": org, "id": httpID, "user_id": bob, "permissions": 3, "version": aclDoc.Version}
+	request("POST", "/api/v1/vault/acl", cb, change, true, 403)
+	request("POST", "/api/v1/vault/acl", ca, change, false, 403)
+	request("POST", "/api/v1/vault/acl", ca, change, true, 200)
+	request("POST", "/api/v1/vault/acl", ca, change, true, 409)
+	request("POST", "/api/v1/vault/reveal", cb, reveal, true, 200)
+	request("GET", aclPath, cb, nil, false, 403)
+	aclBody = request("GET", aclPath, ca, nil, false, 200)
+	if json.Unmarshal(aclBody, &aclDoc) != nil {
+		t.Fatal("ACL reload")
+	}
+	change["version"] = aclDoc.Version
+	change["permissions"] = 0
+	request("POST", "/api/v1/vault/acl", ca, change, true, 200)
+	request("POST", "/api/v1/vault/reveal", cb, reveal, true, 403)
+	aclBody = request("GET", aclPath, ca, nil, false, 200)
+	if json.Unmarshal(aclBody, &aclDoc) != nil {
+		t.Fatal("ACL reload")
+	}
+	change["version"] = aclDoc.Version
+	change["user_id"] = alice
+	request("POST", "/api/v1/vault/acl", ca, change, true, 409)
+	change["user_id"] = outsider
+	change["permissions"] = 3
+	request("POST", "/api/v1/vault/acl", ca, change, true, 409)
+	t.Log("PASS: Vault ACL HTTP isolation, grant/revoke, stale versions and final manager safeguard")
+
 	h.vault = nil
 	request("GET", "/api/v1/vault/catalog?org="+org, ca, nil, false, 503)
 	request("POST", "/api/v1/vault/reveal", ca, reveal, true, 503)

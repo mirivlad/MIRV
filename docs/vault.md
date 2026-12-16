@@ -108,3 +108,19 @@ No values are persisted in browser storage. Closing the view drops the
 component state; memory erasure and clipboard history are not guaranteed.
 The real-browser acceptance test, grant administration, link integration,
 archival, key rotation and nonempty Vault recovery are still pending.
+
+## Grant management (development)
+
+Migration 018 adds a paginated, metadata-only member/grant listing for
+operators with explicit Manage permission on the specified record.
+GET /api/v1/vault/acl?org=UUID&id=UUID&offset=0 returns the ACL version,
+actor ID and at most 100 members. POST /api/v1/vault/acl accepts org_id,
+id, user_id, permissions (0–15 bitmask), version. Zero removes the grant.
+Writes require the existing browser session and CSRF check. Changes
+take effect on subsequent requests; already disclosed values cannot
+be recalled. Management permits granting oneself reveal access by design.
+Organization/instance administration alone grants no Vault access.
+The UI edits one member at a time, refreshes after a successful save,
+and warns before changing one's own permissions. Catalog visibility
+still requires the independent metadata bit. Browser acceptance remains
+pending.

@@ -35,8 +35,10 @@ try{
  await ev(`(()=>{const v=${form};for(const id of ['username','password']){const input=document.getElementById(id);Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,v[id]);input.dispatchEvent(new Event('input',{bubbles:true}))}document.querySelector('form button').click();return true})()`);
  await wait("!!document.querySelector('#logout')");
  await check('compact authenticated overview',"!!document.querySelector('#logout') && !document.querySelector('.welcome') && !document.querySelector('header select') && !!document.querySelector('.summary')");
- await ev("Array.from(document.querySelectorAll('nav button')).find(b=>b.textContent==='Справочники').click()");
- await wait("!!document.querySelector('#create-org')");
+ await cdp('Input.dispatchKeyEvent',{type:'keyDown',key:'k',code:'KeyK',modifiers:2,windowsVirtualKeyCode:75});
+ await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:'k',code:'KeyK',modifiers:2,windowsVirtualKeyCode:75});
+ await wait("!!document.querySelector('#create-org') && document.activeElement===document.querySelector('.search input')");
+ await check('keyboard opens unified directory search',"document.querySelector('#directory-org').value==='all'");
  await check('real build footer',"document.querySelector('footer a[href*=\"/commit/\"]')?.textContent.length===7");
  await ev("document.querySelector('#create-org').click()");
  await wait("document.querySelector('dialog').open");
@@ -117,6 +119,13 @@ try{
  await ev("document.querySelector('dialog[open] button.primary').click()");
  await wait("!document.querySelector('dialog[open]') && document.querySelector('tbody')?.textContent.includes('Browser department')");
  await check('record shows its organization in all view',"document.querySelector('tbody').textContent.includes('Renamed third')");
+ await ev("document.querySelector('tbody [data-dir-action=update]').click()");
+ await wait("!!document.querySelector('dialog[open] #directory-code')");
+ await check('all scope edit retains the record organization',"document.querySelector('#directory-modal-org').disabled && document.querySelector('#directory-modal-org').selectedOptions[0].textContent==='Renamed third'");
+ await ev("(()=>{const x=document.querySelector('#directory-code');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(x,'D-101');x.dispatchEvent(new Event('input',{bubbles:true}));return true})()");
+ await ev("document.querySelector('dialog[open] button.primary').click()");
+ await wait("!document.querySelector('dialog[open]') && document.querySelector('tbody')?.textContent.includes('D-101')");
+ await check('directory record edited in all view',"document.querySelector('tbody').textContent.includes('Renamed third') && document.querySelector('tbody').textContent.includes('D-101')");
  await ev("(()=>{const s=document.querySelector('#directory-org');s.value=Array.from(s.options).find(o=>o.textContent==='Renamed third').value;s.dispatchEvent(new Event('change',{bubbles:true}));return true})()");
  await ev("document.querySelector('#directory-staff').click()");
  await wait("!document.querySelector('#directory-new').disabled");
@@ -256,6 +265,8 @@ try{
  await wait("!document.querySelector('dialog[open]') && document.querySelector('#kb-title')?.value==='Browser cloned document'");
  await check('custom template creates independent document',"document.querySelector('#kb-body').value.includes('Хронология') && !!document.querySelector('.kb-screen-edit')");
  await ev("(()=>{const x=document.querySelector('#kb-body');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(x,x.value+' draft');x.dispatchEvent(new Event('input',{bubbles:true}));return true})()");
+ await ev("window.confirm=()=>false;Array.from(document.querySelectorAll('aside nav button')).find(b=>b.textContent==='Справочники').click()");
+ await check('sidebar navigation protects dirty draft',"document.querySelector('#kb-body')?.value.endsWith(' draft')");
  await ev("window.confirm=()=>false;document.querySelector('#kb-cancel-edit').click()");
  await check('cancelled navigation preserves dirty draft',"document.querySelector('#kb-body').value.endsWith(' draft')");
  await ev("window.confirm=()=>true;document.querySelector('#kb-cancel-edit').click()");

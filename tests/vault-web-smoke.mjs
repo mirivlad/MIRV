@@ -31,7 +31,7 @@ try{
  await wait("!!document.querySelector('#username')");
  const click=async (selector,text)=>{await ev(`(()=>{const b=Array.from(document.querySelectorAll(${JSON.stringify(selector)})).find(x=>x.textContent.trim()===${JSON.stringify(text)});if(!b||b.disabled)throw Error('button unavailable');b.click();return true})()`)};
  const set=async (selector,value)=>{await ev(`(()=>{const x=document.querySelector(${JSON.stringify(selector)});const proto=x instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(proto,'value').set.call(x,${JSON.stringify(value)});x.dispatchEvent(new Event('input',{bubbles:true}));return true})()`)};
- const login=async (username,password)=>{await wait("!!document.querySelector('#username')");await set('#username',username);await set('#password',password);await ev("document.querySelector('form button').click()");await wait("!!document.querySelector('#org')")};
+ const login=async (username,password)=>{await wait("!!document.querySelector('#username')");await set('#username',username);await set('#password',password);await ev("document.querySelector('form button').click()");await wait("!!document.querySelector('#logout')")};
  const logout=async()=>{await ev("document.querySelector('#logout').click()");await wait("!!document.querySelector('#username')")};
  const api=async (path,body,status=200)=>ev(`(async()=>{const r=await fetch('/api/v1'+${JSON.stringify(path)}, {credentials:'same-origin',cache:'no-store',...(${body===undefined?'false':'true'}?{method:'POST',headers:{'Content-Type':'application/json','X-MIRV-CSRF':'1'},body:JSON.stringify(${JSON.stringify(body??null)})}:{})});if(r.status!==${status})throw Error('unexpected HTTP '+r.status);return await r.json()})()`);
  await login('rootadmin',process.env.MIRV_TEST_ADMIN_PASSWORD);
@@ -40,8 +40,8 @@ try{
  await api('/accounts',{username:member,display_name:'Vault Browser Member',password:memberPass,request_key:'vault-browser-account'});
  await api('/organizations/'+org.id+'/members',{username:member,role:'viewer',expected:'none'});
  await cdp('Page.reload');
- await wait("!!document.querySelector('#org')");
- const openVault=async()=>{await ev(`(()=>{const x=document.querySelector('#org');x.value=${JSON.stringify(org.id)};x.dispatchEvent(new Event('change',{bubbles:true}));return true})()`);await click('nav button','Vault');await wait("!!document.querySelector('.vault-catalog')")};
+ await wait("!!document.querySelector('#logout')");
+ const openVault=async()=>{await click('nav button','Vault');await wait("!!document.querySelector('#vault-org')");await ev(`(()=>{const x=document.querySelector('#vault-org');x.value=${JSON.stringify(org.id)};x.dispatchEvent(new Event('change',{bubbles:true}));return true})()`);await wait("!!document.querySelector('.vault-catalog')")};
  await openVault();
  await wait("Array.from(document.querySelectorAll('.vault-catalog button')).some(x=>x.textContent==='Новая карточка'&&!x.disabled)");
  await click('.vault-catalog button','Новая карточка');

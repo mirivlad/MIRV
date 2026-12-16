@@ -28,3 +28,14 @@ body{margin:0;color:var(--ink);background:var(--bg);font:14px/1.5 system-ui,-app
 .vault-grant-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:6px}.vault-grants .vault-field>button{justify-self:start}
 
 .kb-vault-ref{display:inline-flex;vertical-align:baseline;padding:2px 8px;font:inherit;color:var(--accent)}
+
+/* Directory-local context. No global organization selector. */
+.directory-navigation{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 12px}
+.directory-navigation button[aria-pressed=true]{color:var(--accent);border-color:var(--accent);background:var(--hover)}
+.directory-scope{gap:12px;flex-wrap:wrap;align-items:center}
+.directory .directory-scope{align-items:center}
+.local-org-filter,.padded .local-org-filter{display:flex;align-items:center;gap:12px;margin:0;min-width:0;flex-wrap:wrap}
+.local-org-filter>select,.padded .local-org-filter>select{min-width:180px;max-width:min(360px,100%);margin:0}
+.kb-collections>.local-org-filter,.vault-catalog>.local-org-filter{margin-bottom:16px}
+.directory-scope>.row-actions{margin-left:auto}
+@media(max-width:650px){.directory-scope>.row-actions{margin-left:0}.local-org-filter>select{flex:1;min-width:0}.directory-scope .local-org-filter{width:100%}}

@@ -33,8 +33,10 @@ try{
  const form=JSON.stringify({username:'rootadmin',password:process.env.MIRV_TEST_ADMIN_PASSWORD});
  // Use native input setters and dispatch input so React sees the change.
  await ev(`(()=>{const v=${form};for(const id of ['username','password']){const input=document.getElementById(id);Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,v[id]);input.dispatchEvent(new Event('input',{bubbles:true}))}document.querySelector('form button').click();return true})()`);
- await wait("!!document.querySelector('#org')");
- await check('live authenticated workspace',"!!document.querySelector('#logout') && !!document.querySelector('#create-org')");
+ await wait("!!document.querySelector('#logout')");
+ await check('compact authenticated overview',"!!document.querySelector('#logout') && !document.querySelector('.welcome') && !document.querySelector('header select') && !!document.querySelector('.summary')");
+ await ev("Array.from(document.querySelectorAll('nav button')).find(b=>b.textContent==='Справочники').click()");
+ await wait("!!document.querySelector('#create-org')");
  await check('real build footer',"document.querySelector('footer a[href*=\"/commit/\"]')?.textContent.length===7");
  await ev("document.querySelector('#create-org').click()");
  await wait("document.querySelector('dialog').open");
@@ -42,9 +44,10 @@ try{
  await wait("!document.querySelector('dialog button.primary').disabled");
  await ev("document.querySelector('dialog button.primary').click()");
  await wait("!document.querySelector('dialog').open && document.querySelector('tbody')?.textContent.includes('Browser test organization')");
- await check('creation retains all organizations',"document.querySelector('#org').value==='all' && document.querySelectorAll('tbody tr').length===2");
- await ev("(()=>{const s=document.querySelector('#org');s.value=s.options[1].value;s.dispatchEvent(new Event('change',{bubbles:true}));return true})()");
- await check('directory independent of global selection',"document.querySelector('#org').value!=='all' && document.querySelectorAll('tbody tr').length===2");
+ await check('creation retains all organizations',"document.querySelector('#directory-org').value==='all' && document.querySelectorAll('tbody tr').length===2");
+ await ev("(()=>{const s=document.querySelector('#directory-org');s.value=s.options[1].value;s.dispatchEvent(new Event('change',{bubbles:true}));return true})()");
+ await check('organization filter is local and edit button enabled',"document.querySelector('#directory-org').value!=='all' && document.querySelectorAll('tbody tr').length===1 && !document.querySelector('#edit-org').disabled && !document.querySelector('header select')");
+ await ev("(()=>{const s=document.querySelector('#directory-org');s.value='all';s.dispatchEvent(new Event('change',{bubbles:true}));return true})()");
  await ev("(()=>{const x=document.querySelector('.search input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(x,'Browser test');x.dispatchEvent(new Event('input',{bubbles:true}));return true})()");
  await wait("document.querySelectorAll('tbody tr').length===1");
  await ev("document.querySelector('#create-org').click()");
@@ -53,7 +56,7 @@ try{
  await wait("!document.querySelector('dialog button.primary').disabled");
  await ev("document.querySelector('dialog button.primary').click()");
  await wait("!document.querySelector('dialog').open && document.querySelectorAll('tbody tr').length===3");
- await check('creation clears search and resets scope',"document.querySelector('#org').value==='all' && document.querySelector('.search input').value==='' ");
+ await check('creation clears search and resets scope',"document.querySelector('#directory-org').value==='all' && document.querySelector('.search input').value==='' ");
  await ev("Array.from(document.querySelectorAll('tbody tr')).find(r=>r.textContent.includes('Third organization')).querySelector('[data-action=rename]').click()");
  await wait("!!document.querySelector('#edit-org-name')");
  await ev("(()=>{const x=document.querySelector('#edit-org-name');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(x,'Renamed third');x.dispatchEvent(new Event('input',{bubbles:true}));return true})()");
@@ -99,19 +102,27 @@ try{
  await wait("!document.querySelector('dialog[open]') && document.querySelector('tbody')?.textContent.includes('browser-user')");
  await check('organization membership configured in browser',"document.querySelector('tbody').textContent.includes('Наблюдатель')");
  await ev("Array.from(document.querySelectorAll('nav button')).find(b=>b.textContent==='Справочники').click()");
- await wait("!!document.querySelector('#directory-org')");
- await ev("(()=>{const s=document.querySelector('#directory-org');s.value=Array.from(s.options).find(o=>o.textContent==='Renamed third').value;s.dispatchEvent(new Event('change',{bubbles:true}));return true})()");
+ await wait("!!document.querySelector('#directory-records')");
+ await ev("document.querySelector('#directory-records').click()");
+ await wait("!!document.querySelector('#directory-org') && !!document.querySelector('#directory-new') && !document.querySelector('#directory-new').disabled");
+ await check('all organizations permits directory creation',"document.querySelector('#directory-org').value==='all' && !document.querySelector('#create-org').disabled && document.querySelector('#edit-org').disabled");
+
  await ev("document.querySelector('#directory-department').click()");
  await wait("!!document.querySelector('#directory-new') && !document.querySelector('#directory-new').disabled");
  await ev("document.querySelector('#directory-new').click()");
  await wait("!!document.querySelector('dialog[open] #directory-name')");
+ await check('all organizations requires explicit organization in create dialog',"document.querySelector('#directory-modal-org').value==='' && document.querySelector('dialog[open] button.primary').disabled");
+ await ev("(()=>{const s=document.querySelector('#directory-modal-org');s.value=Array.from(s.options).find(o=>o.textContent==='Renamed third').value;s.dispatchEvent(new Event('change',{bubbles:true}));return true})()");
  await ev("(()=>{const x=document.querySelector('#directory-name');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(x,'Browser department');x.dispatchEvent(new Event('input',{bubbles:true}));return true})()");
  await ev("document.querySelector('dialog[open] button.primary').click()");
  await wait("!document.querySelector('dialog[open]') && document.querySelector('tbody')?.textContent.includes('Browser department')");
+ await check('record shows its organization in all view',"document.querySelector('tbody').textContent.includes('Renamed third')");
+ await ev("(()=>{const s=document.querySelector('#directory-org');s.value=Array.from(s.options).find(o=>o.textContent==='Renamed third').value;s.dispatchEvent(new Event('change',{bubbles:true}));return true})()");
  await ev("document.querySelector('#directory-staff').click()");
  await wait("!document.querySelector('#directory-new').disabled");
  await ev("document.querySelector('#directory-new').click()");
  await wait("document.querySelector('#directory-parent')?.options.length>1");
+ await check('employee form preselects local organization',"document.querySelector('#directory-modal-org').value===document.querySelector('#directory-org').value");
  await check('employee form is an independent inventory record',"!!document.querySelector('#directory-position') && !!document.querySelector('#directory-parent')");
  await ev("(()=>{const x=document.querySelector('#directory-name');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(x,'Browser employee');x.dispatchEvent(new Event('input',{bubbles:true}));const s=document.querySelector('#directory-parent');s.value=Array.from(s.options).find(o=>o.textContent==='Browser department').value;s.dispatchEvent(new Event('change',{bubbles:true}));return true})()");
  await ev("document.querySelector('dialog[open] button.primary').click()");
@@ -127,6 +138,7 @@ try{
  await check('standalone room created without hierarchy',"document.querySelector('tbody').textContent.includes('Browser room 101')");
  await ev("Array.from(document.querySelectorAll('nav button')).find(b=>b.textContent==='Runbooks').click()");
  await wait("!!document.querySelector('.kb-screen-catalog')");
+ await check('runbooks starts with independent organization scope',"document.querySelector('#runbooks-org').value==='all' && !document.querySelector('header select')");
  await check('catalog is a separate screen',"!document.querySelector('.kb-docs,.kb-editor')");
  await ev("document.querySelector('#kb-new-collection').click()");
  await wait("!!document.querySelector('.kb-layout dialog[open]')");
@@ -254,7 +266,7 @@ try{
  await cdp('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
  await check('runbooks mobile layout',"document.documentElement.scrollWidth<=innerWidth");
  await cdp('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
- await ev("Array.from(document.querySelectorAll('nav button')).find(b=>b.textContent==='Организации').click()");
+ await ev("Array.from(document.querySelectorAll('nav button')).find(b=>b.textContent==='Справочники').click()");
  await wait("document.querySelectorAll('tbody tr').length===3");
  await ev("Array.from(document.querySelectorAll('tbody tr')).find(r=>r.textContent.includes('Renamed third')).querySelector('[data-action=archive]').click()");
  await wait("!!document.querySelector('dialog[open]')");
@@ -285,13 +297,13 @@ try{
  await check('MCP token created and displayed once',"document.querySelector('#integration-issued').value.length===48");
  await ev("document.querySelector('dialog[open] button.primary').click()");
  await wait("!document.querySelector('dialog[open]') && document.querySelector('.integration-list').textContent.includes('Browser MCP fixture')");
- await ev("Array.from(document.querySelectorAll('nav button')).find(b=>b.textContent==='Организации').click()");
+ await ev("Array.from(document.querySelectorAll('nav button')).find(b=>b.textContent==='Справочники').click()");
  await wait("document.querySelectorAll('tbody tr').length===2");
  await ev("document.querySelector('#theme').click()");
  await check('theme switch',"!!document.documentElement.dataset.theme");
  await ev("document.querySelector('#locale').click()");
  await wait("document.documentElement.lang==='en'");
- await check('English localization',"document.querySelector('h1').textContent==='Organizations'");
+ await check('English localization',"document.querySelector('h1').textContent==='Directories'");
  await cdp('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
  await check('mobile layout',"document.documentElement.scrollWidth<=innerWidth");
  await ev("document.querySelector('#menu').click()");

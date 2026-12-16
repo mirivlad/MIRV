@@ -29,8 +29,19 @@ def exercise_directory(req, root, editor, viewer):
     assert not read(source,"staff") and read(source,"staff",archived=True)[0]["id"]==record["id"]
     write(source,"staff","restore","dir-staff-restore",id=record["id"],version=2)
     write(dest,"location","create","dir-existing",name="Existing room")
+    # All mode filters memberships before global ordering/pagination.
+    all_path="/directory?all=1&kind=location"
+    rows=req(root,all_path,200)
+    assert {source,dest} <= {r["org_id"] for r in rows}
+    assert {r["org_id"] for r in req(viewer,all_path,200)}=={source}
+    assert all(r["org_id"]!=source and r["org_id"]!=dest for r in req(editor,all_path,200))
+    assert req(root,all_path+"&q=Existing room",200)[0]["org_id"]==dest
+    assert not req(viewer,all_path+"&q=Existing room",200)
+    req(root,"/directory?kind=location",400)
+    req(root,all_path+"&org="+source,400)
     req(root,"/organizations/"+source+"/change",200,{"action":"archive"})
     read(source,"staff",status=403)
+    assert all(r["org_id"]!=source for r in req(root,all_path,200))
     impact=req(root,"/runbooks/purge-impact?id="+source,200)
     assert [impact[k] for k in ("staff","departments","locations")]==[1,1,2]
     req(root,"/organizations/"+source+"/purge",409,{"mode":"detach","confirmation":source,"snapshot":"stale"})
@@ -39,6 +50,7 @@ def exercise_directory(req, root, editor, viewer):
     assert not req(viewer,"/directory/unassigned",200)
     req(viewer,"/directory?book="+group["id"]+"&kind=staff",403)
     assert req(root,"/directory?book="+group["id"]+"&kind=staff",200)[0]["id"]==record["id"]
+    assert all(r["id"]!=record["id"] for r in req(root,"/directory?all=1&kind=staff",200))
     req(root,"/directory/assign",200,{"book_id":group["id"],"org_id":dest})
     assert read(dest,"staff")[0]["id"]==record["id"]
     assert read(dest,"staff")[0]["parent_id"]==dept

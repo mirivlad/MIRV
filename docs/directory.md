@@ -34,3 +34,20 @@ staff/departments/locations counts and their versions. Organization archive
 blocks access; permanent detach preserves a private read-only group and
 permanent delete removes the local directory records. System accounts are
 unaffected. See ADR 0016.
+
+## All organizations
+
+The directory is also the organization management workspace. The organization filter
+is local to this module; the global header no longer changes organization scope.
+In the **All organizations** view, the server lists records of active organizations
+where the current user has membership, paginating after authorization. Detached
+books are still explicitly selected and restricted to their custodian. To create
+a record in all mode, choose a writable organization in the dialog; parent lookup
+and the mutation use that same organization. Switching organization clears the
+selected parent.
+
+The authenticated browser API supports `GET /api/v1/directory?all=1&kind=staff`
+(and `department`, `location`), with the existing `q`, `archived` and `offset`
+parameters. All mode is mutually exclusive with `org` and `book`. Each item now
+includes its `org_id` (null for a detached book). Write API and audit semantics
+are unchanged.

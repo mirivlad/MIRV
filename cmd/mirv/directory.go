@@ -19,7 +19,8 @@ func (s *identity) directoryRead(w http.ResponseWriter, r *http.Request) {
 	n, nok := pageOffset(r)
 	archive := q.Get("archived")
 	kind := q.Get("kind")
-	if !ok || !bok || !nok || (org == nil) == (book == nil) || !directoryKind(kind) || (archive != "" && archive != "0" && archive != "1") || len([]rune(q.Get("q"))) > 255 {
+	all := q.Get("all") == "1"
+	if !ok || !bok || !nok || (all && (org != nil || book != nil)) || (!all && (org == nil) == (book == nil)) || !directoryKind(kind) || (archive != "" && archive != "0" && archive != "1") || len([]rune(q.Get("q"))) > 255 {
 		failure(w, 400, "invalid_input")
 		return
 	}

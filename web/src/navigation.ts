@@ -1,0 +1,79 @@
+import {useEffect,useRef,useState} from 'react';
+
+export type Page='overview'|'organizations'|'settings'|'runbooks'|'accounts'|'directory'|'vault';
+export type DirectoryKind='staff'|'department'|'location';
+export type RunbookRoute={screen:'catalog'|'list'|'read'|'edit';collection:string;document:string;archive:boolean;query:string;collectionOffset:number;offset:number};
+export type Route={page:Page;scope:string;archive:boolean;kind:DirectoryKind;runbook:RunbookRoute};
+const pages:Page[]=['overview','organizations','settings','runbooks','accounts','directory','vault'];
+const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+export const emptyRunbook=():RunbookRoute=>({screen:'catalog',collection:'',document:'',archive:false,query:'',collectionOffset:0,offset:0});
+export const pageRoute=(page:Page,scope='all'):Route=>({page,scope,archive:false,kind:'staff',runbook:emptyRunbook()});
+function id(value:string|null){return value&&uuid.test(value)?value:''}
+function offset(value:string|null){const n=Number(value);return Number.isSafeInteger(n)&&n>=0&&n<=100000&&n%100===0?n:0}
+export function parseRoute(hash:string):Route{
+ const [name,query='']=hash.slice(2).split('?');
+ const page=hash.startsWith('#/')&&pages.includes(name as Page)?name as Page:'overview';
+ const p=new URLSearchParams(query),raw=p.get('scope');
+ const scope=id(raw)||(page==='runbooks'&&raw==='outside'?'outside':page==='directory'&&raw==='unassigned'?'unassigned':'all');
+ const result=pageRoute(page,scope);
+ if(page==='organizations'||page==='directory'){result.archive=p.get('archive')==='1';const kind=p.get('kind');if(kind==='department'||kind==='location')result.kind=kind}
+ if(page==='runbooks'){
+  const document=id(p.get('document')),collection=id(p.get('collection')),requested=p.get('screen');
+  const screen=requested==='list'?'list':requested==='read'&&document?'read':requested==='edit'&&(document||collection)?'edit':'catalog';
+  result.runbook={screen,collection,document,archive:p.get('archive')==='1',query:(p.get('q')||'').slice(0,512),collectionOffset:offset(p.get('collections')),offset:offset(p.get('offset'))};
+ }
+ return result;
+}
+export function routeHash(route:Route){
+ const params=new URLSearchParams();
+ if(['organizations','directory','runbooks','vault'].includes(route.page)&&route.scope!=='all')params.set('scope',route.scope);
+ if((route.page==='organizations'||route.page==='directory')&&route.archive)params.set('archive','1');
+ if(route.page==='directory'&&route.kind!=='staff')params.set('kind',route.kind);
+ if(route.page==='runbooks'){
+  const r=route.runbook;
+  if(r.screen!=='catalog')params.set('screen',r.screen);
+  if(r.collection)params.set('collection',r.collection);
+  if(r.document)params.set('document',r.document);
+  if(r.archive)params.set('archive','1');
+  if(r.query)params.set('q',r.query);
+  if(r.collectionOffset)params.set('collections',String(r.collectionOffset));
+  if(r.offset)params.set('offset',String(r.offset));
+ }
+ const query=params.toString();return '#/'+route.page+(query?'?'+query:'');
+}
+function routeIndex(state:unknown):number|null{
+ const index=(state as {mirvIndex?:number}|null)?.mirvIndex;
+ return Number.isSafeInteger(index)&&index!>=0?index!:null;
+}
+export function useNavigation(canLeave:()=>boolean){
+ const [route,setRoute]=useState(()=>parseRoute(location.hash)),[restoreKey,setRestoreKey]=useState(0);
+ const current=useRef(route),index=useRef(routeIndex(history.state)??0),restoring=useRef(false),guard=useRef(canLeave);
+ guard.current=canLeave;
+ function write(next:Route,replace=false,remount=false){
+  const hash=routeHash(next);
+  if(hash===routeHash(current.current)){if(remount)setRestoreKey(k=>k+1);return}
+  if(!replace)index.current++;
+  const state={mirvIndex:index.current},url=location.pathname+location.search+hash;
+  if(replace)history.replaceState(state,'',url);else history.pushState(state,'',url);
+  current.current=next;setRoute(next);if(remount)setRestoreKey(k=>k+1);
+ }
+ useEffect(()=>{
+  history.replaceState({mirvIndex:index.current},'',location.pathname+location.search+routeHash(current.current));
+  const pop=(event:PopStateEvent)=>{
+   const next=parseRoute(location.hash),nextIndex=routeIndex(event.state);
+   if(restoring.current){restoring.current=false;return}
+   if(routeHash(next)===routeHash(current.current)){if(nextIndex!==null)index.current=nextIndex;return}
+   if(!guard.current()){
+    if(nextIndex!==null&&nextIndex!==index.current){restoring.current=true;history.go(index.current-nextIndex)}
+    else history.replaceState({mirvIndex:index.current},'',location.pathname+location.search+routeHash(current.current));
+    return;
+   }
+   index.current=nextIndex??index.current+1;
+   if(nextIndex===null)history.replaceState({mirvIndex:index.current},'',location.pathname+location.search+routeHash(next));
+   current.current=next;setRoute(next);setRestoreKey(k=>k+1);
+  };
+  window.addEventListener('popstate',pop);
+  return()=>window.removeEventListener('popstate',pop);
+ },[]);
+ return {route,restoreKey,write,current};
+}

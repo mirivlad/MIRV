@@ -1,7 +1,17 @@
 import {firefox} from 'playwright';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 const base=process.env.MIRV_TEST_BASE;
 const browser=await firefox.launch({headless:true});
+let callbackRequest;
+const callbackServer=http.createServer((req,res)=>{
+ if(req.url?.startsWith('/callback?'))callbackRequest={url:req.url,referer:req.headers.referer};
+ res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
+ res.end('Callback received');
+});
+await new Promise((resolve,reject)=>{callbackServer.once('error',reject);callbackServer.listen(0,'127.0.0.1',resolve)});
+const callbackOrigin='http://127.0.0.1:'+callbackServer.address().port;
+const callbackURI=callbackOrigin+'/callback';
 try{
  const context=await browser.newContext({locale:'ru-RU',viewport:{width:1440,height:900}});
  await context.addInitScript(()=>{window.__mirvCSP=[];document.addEventListener('securitypolicyviolation',e=>window.__mirvCSP.push({directive:e.violatedDirective,blocked:e.blockedURI,source:e.sourceFile}));});
@@ -20,6 +30,15 @@ try{
  await page.getByRole('button',{name:/^Настройки$|^Settings$/}).click();
  await page.locator('#vault-initialize').waitFor();
  assert.ok(await page.locator('#vault-initialize').isDisabled());
+ const checkboxLayout=await page.locator('#vault-settings .purge-confirm').evaluate(el=>{const box=el.querySelector('input').getBoundingClientRect(),text=el.querySelector('span').getBoundingClientRect(),row=el.getBoundingClientRect();return Math.abs(box.left-row.left)<2&&text.left>=box.right+4&&Math.abs(box.top-text.top)<8});
+ assert.ok(checkboxLayout,'Vault confirmation checkbox is beside its label');
+ const urlLayout=await page.locator('.integration-url').evaluate(el=>{const url=el.querySelector('code').getBoundingClientRect(),button=el.querySelector('button').getBoundingClientRect();return Math.abs((url.top+url.bottom)/2-(button.top+button.bottom)/2)<2});
+ assert.ok(urlLayout,'MCP URL and copy button align vertically');
+ await page.setViewportSize({width:390,height:844});
+ assert.ok(await page.locator('#vault-settings .purge-confirm').evaluate(el=>el.querySelector('input').getBoundingClientRect().right<el.querySelector('span').getBoundingClientRect().left));
+ assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+ await page.setViewportSize({width:1440,height:900});
+
  await page.locator('#vault-settings input[type=checkbox]').check();
  await page.locator('#vault-initialize').click();
  await page.locator('aside nav button').filter({hasText:/^Vault$/}).waitFor();
@@ -28,10 +47,20 @@ try{
  assert.equal(await page.locator('#vault-org').inputValue(),'all');
  const api=(path,body)=>page.evaluate(async({path,body})=>{const r=await fetch('/api/v1'+path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json','X-MIRV-CSRF':'1'}:{},body:body?JSON.stringify(body):undefined});if(!r.ok)throw Error(path+' '+r.status);return r.json()},{path,body});
  const org=await api('/organizations',{name:'Firefox regression fixture',request_key:'firefox-org'});
+ const secondOrg=await api('/organizations',{name:'Firefox second OAuth fixture',request_key:'firefox-org-two'});
  const col=await api('/runbooks/write',{action:'collection.create',org_id:org.id,title:'Firefox regression collection',request_key:'firefox-col'});
  await api('/runbooks/write',{action:'document.create',collection_id:col.id,title:'Firefox regression document',body:'# Head\n\n**bold** and ~~strike~~\n\n| A | B |\n|---|---|\n| 1 | 2 |',request_key:'firefox-doc'});
  await page.reload();await page.locator('#logout').waitFor();
  await page.getByRole('button',{name:'Runbooks',exact:true}).click();
+ await page.locator('.kb-collections').waitFor();
+ assert.equal(new URL(page.url()).hash,'#/runbooks');
+ assert.equal(await page.locator('aside .side-end').count(),0);
+ assert.equal(await page.locator('footer').count(),1);
+ await page.goBack();
+ await page.locator('#vault-org').waitFor();
+ assert.match(new URL(page.url()).hash,/^#\/vault/);
+ await page.goForward();
+ await page.locator('.kb-collections').waitFor();
  await page.locator('.kb-collection-card').filter({hasText:'Firefox regression collection'}).click();
  await page.getByRole('button',{name:/Firefox regression document/}).click();
  await page.getByRole('button',{name:/^Редактировать$|^Edit$/}).click();
@@ -47,13 +76,53 @@ try{
  assert.equal(await page.locator('script:not([src])').count(),0);
  assert.deepEqual(await page.evaluate(()=>window.__mirvCSP),[]);
  assert.deepEqual(errors,[]);
+ // Browser history has real entries for catalog, collection, document and editor.
+ const editorURL=page.url();
+ const savedTitle=await page.locator('#kb-title').inputValue();
+ await page.locator('#kb-title').fill(savedTitle+' unsaved');
+ const dismissed=page.waitForEvent('dialog');
+ await page.evaluate(()=>history.back());
+ const confirmation=await dismissed;
+ assert.match(confirmation.message(),/несохранённые|Unsaved/i);
+ await confirmation.dismiss();
+ await page.waitForURL(editorURL);
+ assert.equal(await page.locator('#kb-title').inputValue(),savedTitle+' unsaved');
+ const allowed=page.waitForEvent('dialog');
+ await page.evaluate(()=>history.back());
+ await (await allowed).accept();
+ await page.locator('.kb-reader').waitFor();
+ assert.match(new URL(page.url()).hash,/screen=read/);
+ const readURL=page.url();
+ await page.goBack();
+ await page.locator('.kb-docs').waitFor();
+ assert.match(new URL(page.url()).hash,/screen=list/);
+ assert.match(await page.locator('.kb-docs h2').textContent(),/Firefox regression collection/);
+ await page.goForward();
+ await page.locator('.kb-reader').waitFor();
+ assert.equal(page.url(),readURL);
+ await page.reload();
+ await page.locator('.kb-reader').waitFor();
+ assert.match(await page.locator('.kb-reader h2').textContent(),/Firefox regression document/);
+ // Changing child views in the directories also creates restorable entries.
+ await page.locator('aside nav button').filter({hasText:/Справочники|Directories/}).click();
+ await page.locator('#directory-org').waitFor();
+ await page.locator('#directory-records').click();
+ await page.locator('#directory-location').click();
+ await page.goBack();
+ await page.locator('#directory-staff[aria-pressed=true]').waitFor();
+ await page.goBack();
+ await page.locator('#create-org').waitFor();
+ await page.goBack();
+ await page.locator('.kb-reader').waitFor();
+ assert.equal(page.url(),readURL);
+ console.log('PASS single footer, module and nested Runbooks/directory history, back/forward, direct reload, cancelled and accepted unsaved-edit navigation');
  const oauthContext=await browser.newContext({locale:'ru-RU'});
  const oauthPage=await oauthContext.newPage();
- const registration=await oauthContext.request.post(base+'/oauth/register',{data:{client_name:'Firefox OAuth fixture',redirect_uris:['https://example.invalid/callback'],token_endpoint_auth_method:'none',grant_types:['authorization_code','refresh_token'],response_types:['code']}});
+ const registration=await oauthContext.request.post(base+'/oauth/register',{data:{client_name:'Firefox OAuth fixture',redirect_uris:[callbackURI],token_endpoint_auth_method:'none',grant_types:['authorization_code','refresh_token'],response_types:['code']}});
  assert.equal(registration.status(),201);
  const {client_id}=await registration.json();
  const {createHash}=await import('node:crypto');
- const query=new URLSearchParams({client_id,redirect_uri:'https://example.invalid/callback',resource:base+'/mcp',response_type:'code',code_challenge:createHash('sha256').update('v'.repeat(64)).digest('base64url'),code_challenge_method:'S256',scope:'runbooks:read',state:'firefox-fixture'});
+ const query=new URLSearchParams({client_id,redirect_uri:callbackURI,resource:base+'/mcp',response_type:'code',code_challenge:createHash('sha256').update('v'.repeat(64)).digest('base64url'),code_challenge_method:'S256',scope:'runbooks:read',state:'firefox-fixture'});
  await oauthPage.goto(base+'/oauth/authorize?'+query);
  await oauthPage.locator('a[href^="/?oauth_return="]').click();
  await oauthPage.locator('#username').fill('rootadmin');
@@ -63,7 +132,86 @@ try{
  assert.equal(new URL(oauthPage.url()).pathname,'/oauth/authorize');
  assert.equal(await oauthPage.locator('html').getAttribute('lang'),'ru');
  assert.match(await oauthPage.locator('main').textContent(),/Firefox OAuth fixture/);
+ const scope=oauthPage.locator('select[name=scope_mode]'),choices=oauthPage.locator('.org-choices'),outside=oauthPage.locator('input[name=outside]');
+ assert.ok(await choices.isVisible());
+ assert.ok(!(await outside.isChecked()));
+ await scope.selectOption('all');
+ assert.ok(!(await choices.isVisible()),'Organization checkboxes are hidden for all');
+ assert.ok(await oauthPage.locator('#outside-hint').isVisible());
+ assert.match(await oauthPage.locator('#outside-hint').textContent(),/недоступны даже при выборе всех/);
+ await outside.check();
+ await scope.selectOption('none');
+ assert.ok(!(await choices.isVisible()));
+ assert.ok(await outside.isChecked(),'Standalone scope is independent of organization mode');
+ await scope.selectOption('exclude');
+ assert.ok(await choices.isVisible());
+ await scope.selectOption('include');
+ assert.ok(await choices.isVisible());
+ assert.ok(await outside.isChecked());
+ console.log('PASS checkbox and MCP URL alignment, independent consent scope explanation and conditional organization list');
+
+
+ // Simulate ChatGPT opening the consent form from a foreign top-level site
+ // with an existing Strict session. The intermediate same-site document
+ // must restore that session without another password entry.
+ query.set('state','cross-site-firefox-fixture');
+ const external='http://localhost:'+new URL(base).port+'/oauth-test-external';
+ const authorization=base+'/oauth/authorize?'+query;
+ await oauthPage.route(external,route=>route.fulfill({contentType:'text/html',body:'<a id="open-consent" href="'+authorization.replaceAll('&','&amp;')+'">Authorize</a>'}));
+ await oauthPage.goto(external);
+ const firstNavigation=oauthPage.waitForRequest(r=>r.isNavigationRequest()&&r.url()===authorization);
+ const bridgeNavigation=oauthPage.waitForRequest(r=>r.isNavigationRequest()&&r.url().startsWith(base+'/oauth/authorize?')&&new URL(r.url()).searchParams.get('mirv_session_check')==='1');
+ await oauthPage.locator('#open-consent').click();
+ const cross=await firstNavigation,bridge=await bridgeNavigation;
+ assert.equal((await cross.allHeaders()).cookie,undefined,'Strict session not sent on foreign navigation');
+ assert.ok((await bridge.allHeaders()).cookie?.includes('mirv_dev_session='),'Strict session restored in first-party bridge');
+ await scope.waitFor();
+ assert.equal(await oauthPage.locator('#username').count(),0);
+ assert.equal(await oauthPage.locator('a[href^="/?oauth_return="]').count(),0);
+ const canonical=await oauthPage.locator('input[name=request]').inputValue();
+ const csrf=await oauthPage.locator('input[name=csrf]').inputValue();
+ assert.ok(!new URLSearchParams(canonical).has('mirv_session_check'));
+ await scope.selectOption('include');
+ const choose=id=>oauthPage.locator('input[name=org][value="'+id+'"]');
+ await choose(org.id).check();
+ await choose(secondOrg.id).check();
+ await outside.check();
+ const consentFields=new URLSearchParams({request:canonical,csrf,scope_mode:'include',outside:'1',decision:'allow'});
+ consentFields.append('org',org.id);consentFields.append('org',secondOrg.id);
+ // Even a valid form/session is rejected with a foreign/null Origin.
+ for(const origin of ['null','https://foreign.invalid']){
+  const denied=await oauthContext.request.post(base+'/oauth/authorize',{headers:{'Content-Type':'application/x-www-form-urlencoded',Origin:origin},data:consentFields.toString(),maxRedirects:0});
+  assert.equal(denied.status(),403);
+ }
+ const badMAC=new URLSearchParams(consentFields);badMAC.set('csrf','invalid');
+ const tampered=await oauthContext.request.post(base+'/oauth/authorize',{headers:{'Content-Type':'application/x-www-form-urlencoded',Origin:base},data:badMAC.toString(),maxRedirects:0});
+ assert.equal(tampered.status(),403);
+ // Click the actual browser form, not a synthetic API request that sets
+ // Origin manually. A real isolated loopback callback receives the redirect.
+ const post=oauthPage.waitForResponse(r=>r.url()===base+'/oauth/authorize'&&r.request().method()==='POST');
+ await oauthPage.locator('button[value=allow]').click();
+ const result=await post;
+ assert.equal((await result.request().allHeaders()).origin,base);
+ assert.equal(result.status(),303,'Actual browser consent succeeds instead of csrf_rejected');
+ const returned=new URL(result.headers().location);
+ assert.equal(returned.origin,callbackOrigin);
+ assert.equal(returned.searchParams.get('state'),'cross-site-firefox-fixture');
+ assert.equal(returned.searchParams.get('iss'),base);
+ const code=returned.searchParams.get('code');assert.ok(code);
+ await oauthPage.waitForURL(u=>u.origin===callbackOrigin&&u.pathname==='/callback');
+ assert.equal(await oauthPage.locator('body').textContent(),'Callback received');
+ assert.equal(new URL(callbackRequest.url,callbackOrigin).searchParams.get('code'),code);
+ assert.equal(callbackRequest.referer,undefined);
+ const tokens=await oauthContext.request.post(base+'/oauth/token',{form:{grant_type:'authorization_code',code,client_id,redirect_uri:callbackURI,resource:base+'/mcp',code_verifier:'v'.repeat(64)}});
+ assert.equal(tokens.status(),200);
+ const credential=await tokens.json();assert.ok(credential.access_token);
+ const grant=(await api('/integrations/tokens')).find(x=>x.kind==='oauth'&&x.label==='Firefox OAuth fixture'&&!x.revoked_at);
+ assert.ok(grant);
+ assert.equal(grant.scope_mode,'include');assert.deepEqual(new Set(grant.org_ids),new Set([org.id,secondOrg.id]));assert.equal(grant.outside,true);
+ const revoked=await oauthContext.request.post(base+'/oauth/revoke',{form:{client_id,token:credential.access_token}});
+ assert.equal(revoked.status(),200);
+ console.log('PASS real cross-site OAuth consent in Firefox: Strict session restored, null/foreign Origin and bad MAC rejected, browser POST, two organizations, redirect and PKCE exchange');
  await oauthContext.close();
  console.log('PASS Vault initialization UI and OAuth same-tab sign-in return');
  console.log('PASS clean Firefox profile, strict CSP, no inline script, visual editor local fonts, formatting and no CSP/JS errors');
-}finally{await browser.close()}
+}finally{await browser.close();await new Promise(resolve=>callbackServer.close(resolve))}

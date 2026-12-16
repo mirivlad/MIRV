@@ -40,9 +40,7 @@ are never fetched. DCR is capped at 30 registrations per minute and 1,000
 registered clients per instance. Client management/cleanup is future work.
 
 GET /oauth/authorize displays the client name, exact redirect URI, resource,
-scope and a list of eligible organizations. The user explicitly chooses an organization scope and whether standalone collections are included. If no browser session is available, sign in through the provided link and return to the same validated authorization request; the existing Strict
-SameSite browser cookie policy is retained. POST consent is origin-checked
-and bound cryptographically to the browser session and exact request.
+scope and a list of eligible organizations. The user explicitly chooses an organization scope and whether standalone collections are included. A first-party navigation checks for an existing browser session when the initial cross-site opening withholds the Strict SameSite cookie. Only if the session is still unavailable is sign-in requested; the validated authorization request is preserved. The Strict session cookie is retained. The consent document uses strict-origin referrer policy so native same-origin form submissions carry the actual Origin without leaking the authorization query. POST consent requires the exact configured Origin and a session-bound cryptographic MAC. The validated callback uses no-referrer. The consent CSP permits the local form action and the exact registered callback origin, including the redirect after a form submission in Chromium. IPv6 literal callbacks use a separate no-referrer return document for native browser submissions because Chromium does not accept IPv6 literals as CSP host sources. Multiple organization checkbox values are accepted only in the consent form; all other OAuth fields remain single-valued.
 Authorization responses to validated redirect URIs include the issuer and
 original state. Denial returns access_denied.
 

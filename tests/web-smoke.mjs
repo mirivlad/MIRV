@@ -35,6 +35,16 @@ try{
  await ev(`(()=>{const v=${form};for(const id of ['username','password']){const input=document.getElementById(id);Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,v[id]);input.dispatchEvent(new Event('input',{bubbles:true}))}document.querySelector('form button').click();return true})()`);
  await wait("!!document.querySelector('#logout')");
  await check('compact authenticated overview',"!!document.querySelector('#logout') && !document.querySelector('.welcome') && !document.querySelector('header select') && !!document.querySelector('.summary')");
+ await check('build information only in footer',"!!document.querySelector('footer .github') && !document.querySelector('aside .side-end') && document.querySelectorAll('footer').length===1");
+ await ev("Array.from(document.querySelectorAll('aside nav button')).find(b=>b.textContent.includes('Настройки')).click()");
+ await wait("!!document.querySelector('.settings-grid') && location.hash==='#/settings'");
+ await ev("history.back()");
+ await wait("!!document.querySelector('.summary') && location.hash==='#/overview'");
+ await ev("history.forward()");
+ await wait("!!document.querySelector('.settings-grid') && location.hash==='#/settings'");
+ await ev("history.back()");
+ await wait("!!document.querySelector('.summary') && location.hash==='#/overview'");
+ console.log('PASS native Chromium back and forward within MIRV');
  await cdp('Input.dispatchKeyEvent',{type:'keyDown',key:'k',code:'KeyK',modifiers:2,windowsVirtualKeyCode:75});
  await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:'k',code:'KeyK',modifiers:2,windowsVirtualKeyCode:75});
  await wait("!!document.querySelector('#create-org') && document.activeElement===document.querySelector('.search input')");
@@ -162,6 +172,10 @@ try{
  await ev("document.querySelector('#kb-new-doc').click()");
  await wait("!!document.querySelector('#kb-body')");
  await ev("(()=>{for(const [id,value] of [['kb-title','Browser runbook'],['kb-body','# Restore test\\n\\n**Bold** - ~~strike~~\\n\\n<img src=x onerror=alert(1)>']]){const x=document.getElementById(id);Object.getOwnPropertyDescriptor(id==='kb-body'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype,'value').set.call(x,value);x.dispatchEvent(new Event('input',{bubbles:true}))}return true})()");
+ await wait("!!document.querySelector('.kb-vault-notice')");
+ await check('Vault unavailable hint aligned with editor title and compact settings action',"(()=>{const n=document.querySelector('.kb-vault-notice');const t=document.querySelector('#kb-title');const b=n.querySelector('button');return Math.abs(n.querySelector('span').getBoundingClientRect().left-t.getBoundingClientRect().left)<2 && b.getBoundingClientRect().height<=32 && !b.disabled && document.querySelector('#kb-vault-link').disabled})()");
+ await ev("document.querySelector('#kb-body').focus()");
+ await check('Markdown keyboard focus stays inside editor panel',"document.activeElement===document.querySelector('#kb-body') && parseFloat(getComputedStyle(document.activeElement).outlineOffset)<=-2");
  await check('editor is a separate screen',"!!document.querySelector('.kb-screen-edit') && !document.querySelector('.kb-collections,.kb-docs')");
  await ev("Array.from(document.querySelectorAll('.kb-editor button')).find(b=>b.textContent==='Рядом').click()");
  await check('safe Markdown preview',"document.querySelector('.kb-markdown h1')?.textContent==='Restore test' && document.querySelector('.kb-markdown strong')?.textContent==='Bold' && !document.querySelector('.kb-markdown img')");
@@ -363,6 +377,12 @@ try{
  await wait("!!document.querySelector('#integration-new')");
  await ev("document.querySelector('#integration-new').click()");
  await wait("!!document.querySelector('dialog[open] #integration-label')");
+ await ev("(()=>{const e=document.querySelector('#integration-mode');e.value='all';e.dispatchEvent(new Event('change',{bubbles:true}))})()");
+ await check('all organizations does not imply standalone Runbooks',"document.querySelector('dialog[open]').textContent.includes('Runbooks вне организаций: нет доступа') && !document.querySelector('#integration-outside').checked && !document.querySelector('dialog[open] fieldset')");
+ await ev("document.querySelector('#integration-outside').click()");
+ await check('standalone Runbooks switched on independently',"document.querySelector('dialog[open]').textContent.includes('Runbooks вне организаций: разрешены') && document.querySelector('#integration-outside').checked");
+ await ev("document.querySelector('#integration-outside').click();(()=>{const e=document.querySelector('#integration-mode');e.value='include';e.dispatchEvent(new Event('change',{bubbles:true}))})()");
+
  await ev("(()=>{const x=document.querySelector('#integration-label');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(x,'Browser MCP fixture');x.dispatchEvent(new Event('input',{bubbles:true}));return true})()");
  await ev("document.querySelector('dialog[open] button.primary').click()");
  await wait("document.querySelector('#integration-issued')?.value.startsWith('mirv_')");

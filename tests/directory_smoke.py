@@ -35,8 +35,8 @@ def exercise_directory(req, root, editor, viewer):
     assert {source,dest} <= {r["org_id"] for r in rows}
     assert {r["org_id"] for r in req(viewer,all_path,200)}=={source}
     assert all(r["org_id"]!=source and r["org_id"]!=dest for r in req(editor,all_path,200))
-    assert req(root,all_path+"&q=Existing room",200)[0]["org_id"]==dest
-    assert not req(viewer,all_path+"&q=Existing room",200)
+    assert req(root,all_path+"&q=Existing%20room",200)[0]["org_id"]==dest
+    assert not req(viewer,all_path+"&q=Existing%20room",200)
     req(root,"/directory?kind=location",400)
     req(root,all_path+"&org="+source,400)
     req(root,"/organizations/"+source+"/change",200,{"action":"archive"})

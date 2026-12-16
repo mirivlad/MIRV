@@ -84,6 +84,16 @@ func (s *identity) kbRead(w http.ResponseWriter, r *http.Request) {
 		failure(w, 400, "invalid_input")
 		return
 	}
+	if outside := q.Get("outside"); outside != "" {
+		if outside != "1" || scope != nil || (kind != "collections" && kind != "archived-collections" && kind != "documents" && kind != "archived-documents") {
+			failure(w, 400, "invalid_input")
+			return
+		}
+		kind = "outside-" + kind
+	} else if strings.HasPrefix(kind, "outside-") {
+		failure(w, 400, "invalid_input")
+		return
+	}
 	var out json.RawMessage
 	err = s.pool.QueryRow(r.Context(), "SELECT mirv_kb.read($1,$2,$3::uuid,$4,$5::uuid,$6)", digest, kind, id, q.Get("q"), scope, offset).Scan(&out)
 	if err != nil {
@@ -125,6 +135,11 @@ func (s *identity) kbWrite(w http.ResponseWriter, r *http.Request) {
 	switch in.Action {
 	case "collection.create":
 		if org == nil || id != nil || col != nil || in.Body != "" || in.Revision != 0 {
+			failure(w, 400, "invalid_input")
+			return
+		}
+	case "collection.create_shared", "collection.create_restricted":
+		if org != nil || id != nil || col != nil || in.Body != "" || in.Revision != 0 {
 			failure(w, 400, "invalid_input")
 			return
 		}
@@ -220,7 +235,18 @@ func (s *identity) kbACLRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var out json.RawMessage
-	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_kb.acl_read($1,$2,$3::uuid)", digest, kind, id).Scan(&out); err != nil {
+	var err error
+	if value := r.URL.Query().Get("candidates"); value != "" {
+		offset, e := strconv.Atoi(value)
+		if e != nil || offset < 0 || offset > 100000 {
+			failure(w, 400, "invalid_input")
+			return
+		}
+		err = s.pool.QueryRow(r.Context(), "SELECT mirv_kb.acl_candidates($1,$2,$3::uuid,$4)", digest, kind, id, offset).Scan(&out)
+	} else {
+		err = s.pool.QueryRow(r.Context(), "SELECT mirv_kb.acl_read($1,$2,$3::uuid)", digest, kind, id).Scan(&out)
+	}
+	if err != nil {
 		kbError(w, err)
 		return
 	}
@@ -239,20 +265,28 @@ func (s *identity) kbACLWrite(w http.ResponseWriter, r *http.Request) {
 		ID         string   `json:"id"`
 		Restricted *bool    `json:"restricted"`
 		Users      []string `json:"users"`
+		Editors    []string `json:"editors"`
 		Version    int      `json:"version"`
 	}
 	if decodeJSONLimit(w, r, &in, 65536) != nil || !orgIDPattern.MatchString(in.ID) || (in.Kind != "collection" && in.Kind != "document") || in.Restricted == nil || in.Users == nil || len(in.Users) > 1000 || in.Version < 1 || in.Version >= 2147483647 {
 		failure(w, 400, "invalid_input")
 		return
 	}
-	for _, u := range in.Users {
+	if in.Editors == nil {
+		in.Editors = []string{}
+	}
+	if len(in.Editors) > 1000 {
+		failure(w, 400, "invalid_input")
+		return
+	}
+	for _, u := range append(append([]string{}, in.Users...), in.Editors...) {
 		if !orgIDPattern.MatchString(u) {
 			failure(w, 400, "invalid_input")
 			return
 		}
 	}
 	var out json.RawMessage
-	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_kb.acl_write($1,$2,$3::uuid,$4,$5::uuid[],$6)", digest, in.Kind, in.ID, *in.Restricted, in.Users, in.Version).Scan(&out); err != nil {
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_kb.acl_write($1,$2,$3::uuid,$4,$5::uuid[],$6,$7::uuid[])", digest, in.Kind, in.ID, *in.Restricted, in.Users, in.Version, in.Editors).Scan(&out); err != nil {
 		kbError(w, err)
 		return
 	}

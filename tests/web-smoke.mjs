@@ -152,6 +152,8 @@ try{
  await check('catalog is a separate screen',"!document.querySelector('.kb-docs,.kb-editor')");
  await ev("document.querySelector('#kb-new-collection').click()");
  await wait("!!document.querySelector('.kb-layout dialog[open]')");
+ await check('standalone scopes offered in collection creation', "['shared','restricted'].every(s=>[...document.querySelector('.kb-layout dialog[open] select').options].some(o=>o.value===s)) && [...document.querySelector('#runbooks-org').options].some(o=>o.value==='outside')");
+
  await ev("(()=>{const d=document.querySelector('.kb-layout dialog[open]');const x=d.querySelector('input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(x,'Browser runbooks');x.dispatchEvent(new Event('input',{bubbles:true}));const o=d.querySelector('select');o.value=Array.from(o.options).find(v=>v.textContent==='Renamed third').value;o.dispatchEvent(new Event('change',{bubbles:true}));return true})()");
  await wait("!document.querySelector('.kb-layout dialog[open] button.primary').disabled");
  await ev("document.querySelector('.kb-layout dialog[open] button.primary').click()");

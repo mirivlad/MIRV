@@ -68,6 +68,10 @@ python3 tests/accounts-acl-smoke.py
 python3 tests/templates-smoke.py
 owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
 python3 tests/mcp-smoke.py
+owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
+python3 tests/standalone-smoke.py
+test "$(runtime_sql -c "SELECT has_table_privilege(current_user,'mirv_kb.outside_events','SELECT')")" = f
+test "$(owner_sql -c "SELECT count(*) FROM mirv_kb.outside_events WHERE action='runbooks.collection.create_shared'")" = 1
 source tests/restore-smoke.sh
 "${dc[@]}" stop db
 test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$base/readyz")" = 503

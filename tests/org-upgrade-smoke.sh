@@ -35,12 +35,17 @@ sql <<'SQL'
 INSERT INTO mirv_kb.collections(id,org_id,name) VALUES ('30000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000001','Legacy collection');
 INSERT INTO mirv_kb.documents(id,collection_id,title,body,revision) VALUES ('40000000-0000-4000-8000-000000000001','30000000-0000-4000-8000-000000000001','Legacy document','Preserve this content',1);
 INSERT INTO mirv_kb.revisions(document_id,revision,title,body,actor_id) VALUES ('40000000-0000-4000-8000-000000000001',1,'Legacy document','Preserve this content','10000000-0000-4000-8000-000000000001');
+INSERT INTO mirv.users(id,username,display_name) VALUES ('10000000-0000-4000-8000-000000000002','outsider','Outsider');
+INSERT INTO mirv_kb.collections(id,custodian_id,name) VALUES ('30000000-0000-4000-8000-000000000002','10000000-0000-4000-8000-000000000001','Legacy detached');
+INSERT INTO mirv_kb.documents(id,collection_id,title,body,revision) VALUES ('40000000-0000-4000-8000-000000000002','30000000-0000-4000-8000-000000000002','Detached document','Keep private',1);
+INSERT INTO mirv_kb.revisions(document_id,revision,title,body,actor_id) VALUES ('40000000-0000-4000-8000-000000000002',1,'Detached document','Keep private','10000000-0000-4000-8000-000000000001');
+
 SQL
 fi
 export MIRV_IMAGE="$new"
 # Changing the image recreates app and migrate, while preserving the database.
 "${dc[@]}" up --no-build --pull never -d --wait --wait-timeout 120
-test "$(sql -c 'SELECT max(version) FROM public.mirv_schema_migrations')" = 20
+test "$(sql -c 'SELECT max(version) FROM public.mirv_schema_migrations')" = 21
 test "$(sql -c "SELECT count(*) FROM mirv.organizations WHERE name='Duplicate' AND archived_at IS NULL")" = 2
 test "$(sql -c 'SELECT count(*) FROM mirv.memberships')" = 2
 test "$(sql -c 'SELECT count(*) FROM mirv.audit_events')" = 2
@@ -48,7 +53,11 @@ test "$(sql -c "SELECT count(*) FROM mirv.organizations WHERE id IN ('20000000-0
 test "$(sql -c 'SELECT count(*) FROM mirv_dir.records')" = 0
 if [[ "$old_schema" = 14 || "$old_schema" = 15 ]]; then
   test "$(sql -c "SELECT body FROM mirv_kb.documents WHERE id='40000000-0000-4000-8000-000000000001'")" = 'Preserve this content'
-  test "$(sql -c 'SELECT count(*) FROM mirv_kb.revisions')" = 1
+  test "$(sql -c 'SELECT count(*) FROM mirv_kb.revisions')" = 2
+  test "$(sql -c "SELECT scope_type FROM mirv_kb.collections WHERE id='30000000-0000-4000-8000-000000000002'")" = detached
+  test "$(sql -c "SELECT mirv_kb.document_role('10000000-0000-4000-8000-000000000001','40000000-0000-4000-8000-000000000002')")" = owner
+  test -z "$(sql -c "SELECT mirv_kb.document_role('10000000-0000-4000-8000-000000000002','40000000-0000-4000-8000-000000000002')")"
+  test "$(sql -c "SELECT body FROM mirv_kb.documents WHERE id='40000000-0000-4000-8000-000000000002'")" = 'Keep private'
 fi
 curl -fsS "$MIRV_PUBLIC_ORIGIN/readyz" >/dev/null
 echo "PASS: actual $old upgrade preserves legacy duplicates, identifiers, memberships and audit"

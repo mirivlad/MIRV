@@ -1,3 +1,4 @@
+import {monitorBrowser} from './browser-diagnostics.mjs';
 import {spawn} from 'node:child_process';
 import {mkdir,readFile,mkdtemp,rm} from 'node:fs/promises';
 import {resolve} from 'node:path';
@@ -17,8 +18,9 @@ try{
  const targets=await (await fetch('http://127.0.0.1:'+port+'/json/list')).json();
  ws=new WebSocket(targets.find(x=>x.type==='page').webSocketDebuggerUrl);
  await new Promise((ok,fail)=>{ws.onopen=ok;ws.onerror=fail});
- let seq=0;const pending=new Map();ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id&&pending.has(m.id)){const {ok,fail}=pending.get(m.id);pending.delete(m.id);m.error?fail(Error(m.error.message)):ok(m.result)}};
+ let seq=0;let monitor;const pending=new Map();ws.onmessage=e=>{const m=JSON.parse(e.data);monitor?.record(m);if(m.id&&pending.has(m.id)){const {ok,fail}=pending.get(m.id);pending.delete(m.id);m.error?fail(Error(m.error.message)):ok(m.result)}};
  const cdp=(method,params={})=>new Promise((ok,fail)=>{const id=++seq;pending.set(id,{ok,fail});ws.send(JSON.stringify({id,method,params}))});
+ monitor=await monitorBrowser(cdp);await monitor.enable();
  const ev=async expression=>{const r=await cdp('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value};
  const wait=async (expression)=>{for(let i=0;i<40;i++){if(await ev(expression))return;await delay(100)}throw Error('timeout: '+expression)};
  const check=async(name,expression)=>{assert.ok(await ev(expression),name);console.log('PASS '+name)};
@@ -146,5 +148,6 @@ try{
  await api('/vault/reveal',{org_id:org.id,id:recordId,purpose:'view'},403);
  console.log('PASS browser grant and revoke, direct reveal denied');
  await logout();
+ monitor.verify();
  console.log('PASS Vault browser session completed');
 }finally{ws?.close();chrome.kill();await delay(500);await rm(root,{recursive:true,force:true});}

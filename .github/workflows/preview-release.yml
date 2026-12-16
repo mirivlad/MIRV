@@ -3,10 +3,17 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release tag (v0.3.0-rc.1)'
+        description: 'Release tag (vX.Y.Z)'
         type: string
         required: true
-        default: v0.3.0-rc.1
+      operation:
+        description: 'Publish a new release, or repair latest for the newest published release'
+        type: choice
+        options:
+          - publish
+          - repair-latest
+        default: publish
+        required: true
 permissions:
   contents: write
   packages: write
@@ -20,10 +27,12 @@ jobs:
     timeout-minutes: 30
     env:
       TAG: ${{ inputs.version }}
+      OPERATION: ${{ inputs.operation }}
       IMAGE_REPO: ghcr.io/mirivlad/mirv
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      - if: inputs.operation == 'publish'
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
       - name: Check release eligibility
@@ -32,16 +41,30 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$GITHUB_REF" == refs/heads/main ]]
-          [[ "$TAG" =~ ^v0\.3\.0-rc\.[1-9][0-9]*$ ]]
-          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&status=success&event=push" --jq '.workflow_runs | length')" -gt 0
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" | jq --arg ref "refs/tags/$TAG" '[.[] | select(.ref==$ref)] | length')" = 0
+          [[ "$OPERATION" == publish || "$OPERATION" == repair-latest ]]
+          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]
+          if [[ "$OPERATION" == publish ]]; then
+            [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+            sha="$GITHUB_SHA"
+            test "$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" | jq --arg ref "refs/tags/$TAG" '[.[] | select(.ref==$ref)] | length')" = 0
+          else
+            # Recovery must never roll latest back to an older release.
+            newest="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -sr 'add | map(select(.draft == false and .published_at != null)) | max_by(.published_at) | .tag_name')"
+            test "$newest" = "$TAG"
+            sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)"
+          fi
+          [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$sha&status=success&event=push" --jq '.workflow_runs | length')" -gt 0
+          echo "RELEASE_SHA=$sha" >> "$GITHUB_ENV"
       - name: Build release image
+        if: inputs.operation == 'publish'
         run: |
           set -euo pipefail
           built="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           echo "MIRV_BUILT_AT=$built" >> "$GITHUB_ENV"
           docker build --build-arg VERSION="$TAG" --build-arg COMMIT="$GITHUB_SHA" --build-arg BUILT_AT="$built" --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" --label "org.opencontainers.image.revision=$GITHUB_SHA" --label "org.opencontainers.image.version=$TAG" -t "$IMAGE_REPO:$TAG" .
       - name: Smoke test the exact release image
+        if: inputs.operation == 'publish'
         run: |
           MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" MIRV_EXPECT_VERSION="$TAG" ./tests/compose-smoke.sh
           MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/vault-web-smoke.sh
@@ -50,6 +73,7 @@ jobs:
           MIRV_UPGRADE_FROM=v0.2.1 MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/org-upgrade-smoke.sh
           MIRV_UPGRADE_FROM=v0.2.2 MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/org-upgrade-smoke.sh
       - name: Publish image
+        if: inputs.operation == 'publish'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -59,6 +83,7 @@ jobs:
           docker logout ghcr.io
           docker manifest inspect "$IMAGE_REPO:$TAG" >/dev/null
       - name: Publish GitHub release and Compose assets
+        if: inputs.operation == 'publish'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -73,4 +98,33 @@ jobs:
           Path('.work/release/compose.yaml').write_text(s)
           Path('.work/release/env.example').write_text(Path('.env.example').read_text().replace('ghcr.io/mirivlad/mirv:REPLACE_WITH_RELEASE', image))
           PY
-          gh release create "$TAG" --target "$GITHUB_SHA" --prerelease --latest=false --title "M.I.R.V. $TAG — Integrated Vault preview" --notes-file docs/release-0.3.0-rc.1.md .work/release/compose.yaml .work/release/env.example compose.vault.yaml docs/deployment.md docs/mcp.md docs/runbooks.md docs/directory.md docs/vault.md
+          notes="docs/release-${TAG#v}.md"
+          flags=(--generate-notes --notes "Development release; not a production-readiness guarantee.")
+          if [[ -f "$notes" ]]; then flags=(--notes-file "$notes"); fi
+          gh release create "$TAG" --target "$GITHUB_SHA" --latest=false --title "M.I.R.V. $TAG" "${flags[@]}" .work/release/compose.yaml .work/release/env.example compose.vault.yaml docs/deployment.md docs/mcp.md docs/runbooks.md docs/directory.md docs/vault.md
+
+      - name: Promote published release to latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Never publish an alias for an unpublished/older release.
+          newest="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -sr 'add | map(select(.draft == false and .published_at != null)) | max_by(.published_at) | .tag_name')"
+          test "$newest" = "$TAG"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$RELEASE_SHA"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          digest="$(docker buildx imagetools inspect "$IMAGE_REPO:$TAG" | awk '/^Digest:/ && !seen++ {print $2}')"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          # Verify the exact versioned image against the tested release commit.
+          docker pull "$IMAGE_REPO@$digest"
+          test "$(docker image inspect "$IMAGE_REPO@$digest" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$RELEASE_SHA"
+          test "$(docker image inspect "$IMAGE_REPO@$digest" --format '{{index .Config.Labels "org.opencontainers.image.version"}}')" = "$TAG"
+          # Copy the registry manifest without rebuilding or dropping attestations.
+          docker buildx imagetools create --prefer-index=false --tag "$IMAGE_REPO:latest" "$IMAGE_REPO@$digest"
+          latest_digest="$(docker buildx imagetools inspect "$IMAGE_REPO:latest" | awk '/^Digest:/ && !seen++ {print $2}')"
+          test "$latest_digest" = "$digest"
+          test "$(docker buildx imagetools inspect "$IMAGE_REPO:$TAG" | awk '/^Digest:/ && !seen++ {print $2}')" = "$digest"
+          gh release edit "$TAG" --prerelease=false --latest
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$TAG"
+          printf 'Verified %s and latest: %s\n' "$TAG" "$digest"

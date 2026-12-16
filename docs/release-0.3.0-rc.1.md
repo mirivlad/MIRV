@@ -1,7 +1,7 @@
 # M.I.R.V. 0.3.0-rc.1 — Integrated Vault preview
 
-**Prerelease for evaluation using synthetic or noncritical data only.**
-No automatic promotion to latest. The current stable channel remains 0.2.2.
+**Development release for evaluation using synthetic or noncritical data only.**
+Per release-channel policy, latest tracks the newest published release; it is not a production-readiness guarantee.
 
 - Built-in encrypted organization Vault, no mandatory external services.
 - XChaCha20-Poly1305 envelope encryption, independent organization keys,

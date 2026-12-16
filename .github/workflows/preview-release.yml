@@ -3,10 +3,10 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release tag (v0.2.2 or v0.2.2-rc.N)'
+        description: 'Release tag (v0.3.0-rc.1)'
         type: string
         required: true
-        default: v0.2.2
+        default: v0.3.0-rc.1
 permissions:
   contents: write
   packages: write
@@ -32,7 +32,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$GITHUB_REF" == refs/heads/main ]]
-          [[ "$TAG" =~ ^v0\.2\.2(-rc\.[1-9][0-9]*)?$ ]]
+          [[ "$TAG" =~ ^v0\.3\.0-rc\.[1-9][0-9]*$ ]]
           test "$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&status=success&event=push" --jq '.workflow_runs | length')" -gt 0
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" | jq --arg ref "refs/tags/$TAG" '[.[] | select(.ref==$ref)] | length')" = 0
       - name: Build release image
@@ -44,9 +44,11 @@ jobs:
       - name: Smoke test the exact release image
         run: |
           MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" MIRV_EXPECT_VERSION="$TAG" ./tests/compose-smoke.sh
+          MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/vault-web-smoke.sh
           MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/org-upgrade-smoke.sh
           MIRV_UPGRADE_FROM=v0.1.0-alpha.2 MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/org-upgrade-smoke.sh
           MIRV_UPGRADE_FROM=v0.2.1 MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/org-upgrade-smoke.sh
+          MIRV_UPGRADE_FROM=v0.2.2 MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/org-upgrade-smoke.sh
       - name: Publish image
         env:
           GH_TOKEN: ${{ github.token }}
@@ -71,25 +73,4 @@ jobs:
           Path('.work/release/compose.yaml').write_text(s)
           Path('.work/release/env.example').write_text(Path('.env.example').read_text().replace('ghcr.io/mirivlad/mirv:REPLACE_WITH_RELEASE', image))
           PY
-          flags=(--latest)
-          if [[ "$TAG" == *-rc.* ]]; then flags=(--prerelease --latest=false); fi
-          gh release create "$TAG" --target "$GITHUB_SHA" "${flags[@]}" --title "M.I.R.V. $TAG — Organization directories" --notes-file docs/release-0.2.2.md .work/release/compose.yaml .work/release/env.example docs/deployment.md docs/mcp.md docs/runbooks.md docs/directory.md
-
-      - name: Promote tested release to latest
-        if: inputs.version == 'v0.2.2'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker tag "$IMAGE_REPO:$TAG" "$IMAGE_REPO:latest"
-          docker push "$IMAGE_REPO:latest"
-          docker logout ghcr.io
-          # A registry may return an image index rather than a manifest with
-          # a top-level config. Verify the actual pulled images and registry digests.
-          version_digest="$(docker pull "$IMAGE_REPO:$TAG" | awk '/^Digest: sha256:/ {print $2}')"
-          latest_digest="$(docker pull "$IMAGE_REPO:latest" | awk '/^Digest: sha256:/ {print $2}')"
-          [[ "$version_digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          test "$version_digest" = "$latest_digest"
-          test "$(docker image inspect "$IMAGE_REPO:$TAG" --format '{{.Id}}')" = "$(docker image inspect "$IMAGE_REPO:latest" --format '{{.Id}}')"
-          printf 'Verified both tags: %s\n' "$latest_digest"
+          gh release create "$TAG" --target "$GITHUB_SHA" --prerelease --latest=false --title "M.I.R.V. $TAG — Integrated Vault preview" --notes-file docs/release-0.3.0-rc.1.md .work/release/compose.yaml .work/release/env.example compose.vault.yaml docs/deployment.md docs/mcp.md docs/runbooks.md docs/directory.md docs/vault.md

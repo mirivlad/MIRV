@@ -26,3 +26,5 @@ body{margin:0;color:var(--ink);background:var(--bg);font:14px/1.5 system-ui,-app
 .vault-record-dialog{width:min(640px,calc(100% - 24px));max-height:90vh;overflow:auto}.vault-record-dialog textarea{width:100%;resize:vertical}.vault-field{display:grid;gap:8px;padding:12px 0;border-bottom:1px solid var(--border)}.vault-value{white-space:pre-wrap;overflow-wrap:anywhere;font-family:monospace}.vault-catalog td{overflow-wrap:anywhere}
 
 .vault-grant-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:6px}.vault-grants .vault-field>button{justify-self:start}
+
+.kb-vault-ref{display:inline-flex;vertical-align:baseline;padding:2px 8px;font:inherit;color:var(--accent)}

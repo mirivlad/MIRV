@@ -59,3 +59,4 @@ jobs:
           ./tests/org-upgrade-smoke.sh
           MIRV_UPGRADE_FROM=v0.1.0-alpha.2 ./tests/org-upgrade-smoke.sh
           MIRV_UPGRADE_FROM=v0.2.1 ./tests/org-upgrade-smoke.sh
+          MIRV_UPGRADE_FROM=v0.2.2 ./tests/org-upgrade-smoke.sh

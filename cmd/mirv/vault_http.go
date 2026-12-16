@@ -105,15 +105,16 @@ func (s *identity) vaultReveal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Org     string `json:"org_id"`
-		ID      string `json:"id"`
-		Purpose string `json:"purpose"`
+		Org      string `json:"org_id"`
+		ID       string `json:"id"`
+		Purpose  string `json:"purpose"`
+		Document string `json:"document_id"`
 	}
 	if decodeJSON(w, r, &in) != nil || !validVaultRequest(digest, in.Org, in.ID) || (in.Purpose != "view" && in.Purpose != "copy") {
 		failure(w, 400, "invalid_input")
 		return
 	}
-	raw, err := s.vault.reveal(r.Context(), digest, in.Org, in.ID, in.Purpose)
+	raw, err := s.vault.revealLinked(r.Context(), digest, in.Org, in.ID, in.Purpose, in.Document)
 	if err != nil {
 		vaultHTTPError(w, err)
 		return

@@ -378,6 +378,33 @@ func TestVaultStoreIntegration(t *testing.T) {
 	change["permissions"] = 3
 	request("POST", "/api/v1/vault/acl", ca, change, true, 409)
 	t.Log("PASS: Vault ACL HTTP isolation, grant/revoke, stale versions and final manager safeguard")
+	const colID = "60000000-0000-4000-8000-000000000001"
+	const docID = "60000000-0000-4000-8000-000000000002"
+	ref := "[Open](/vault/ref/" + org + "/" + httpID + ")"
+	exec("INSERT INTO mirv_kb.collections(id,org_id,name) VALUES($1,$2,'Link fixture')", colID, org)
+	exec("INSERT INTO mirv_kb.documents(id,collection_id,title,body,revision) VALUES($1,$2,'Link fixture',$3,1)", docID, colID, ref)
+	exec("INSERT INTO mirv_kb.revisions(document_id,revision,title,body,actor_id) VALUES($1,1,'Link fixture',$2,$3)", docID, ref, alice)
+	linked := map[string]any{"org_id": org, "id": httpID, "purpose": "view", "document_id": docID}
+	request("POST", "/api/v1/vault/reveal", ca, linked, true, 200)
+	request("POST", "/api/v1/vault/reveal", cb, linked, true, 403)
+	aclBody = request("GET", aclPath, ca, nil, false, 200)
+	if json.Unmarshal(aclBody, &aclDoc) != nil {
+		t.Fatal("ACL reload")
+	}
+	change["version"] = aclDoc.Version
+	change["user_id"] = carol
+	change["permissions"] = 2
+	request("POST", "/api/v1/vault/acl", ca, change, true, 200)
+	cc := cookie(carol)
+	request("POST", "/api/v1/vault/reveal", cc, linked, true, 200)
+	exec("UPDATE mirv_kb.documents SET restricted=true WHERE id=$1", docID)
+	request("POST", "/api/v1/vault/reveal", cc, linked, true, 403)
+	request("POST", "/api/v1/vault/reveal", cc, reveal, true, 200)
+	exec("UPDATE mirv_kb.documents SET restricted=false,body='removed' WHERE id=$1", docID)
+	request("POST", "/api/v1/vault/reveal", ca, linked, true, 403)
+	exec("UPDATE mirv_kb.documents SET body=$2,archived_at=now() WHERE id=$1", docID, ref)
+	request("POST", "/api/v1/vault/reveal", ca, linked, true, 403)
+	t.Log("PASS: linked disclosure requires current same-org document, document ACL and Vault ACL")
 
 	h.vault = nil
 	request("GET", "/api/v1/vault/catalog?org="+org, ca, nil, false, 503)

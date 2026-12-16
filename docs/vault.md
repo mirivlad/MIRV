@@ -138,3 +138,49 @@ mobile catalog/dialog dimensions, logout, encrypted revision persistence
 and copy audit. The script is included in CI. The test does not prove
 secure erasure of browser memory, removal of clipboard history, HTTPS
 deployment acceptance, or recovery of a nonempty Vault from backup.
+
+## Runbook references
+
+Use the source/split editor's Vault reference button, select a visible
+record in the document's organization, and save. Markdown stores a generic
+label and /vault/ref/<organization UUID>/<record UUID> only. The saved
+reader renders a modal button; draft, history, archived and cross-org
+references are inactive. Both the current document ACL and Vault reveal
+ACL are checked again within the reveal transaction. Deleting the
+reference or moving the document across organizations invalidates linked
+disclosure. The link is not a capability and does not grant access.
+Copying/exporting Markdown carries the opaque IDs, not values.
+
+## Evaluation deployment (0.3.0-rc.1)
+
+Use only synthetic/noncritical data until recovery, key rotation and
+security acceptance are complete. Provision a fresh key file on the Docker
+host in an operator-controlled directory. The app runs as UID 65532;
+the file must be a regular 32-byte random binary file, mode 0400 or 0600,
+owned/readable by this UID. Do not overwrite an existing file. For example
+on a new installation, as root, using a NEW dedicated directory:
+
+    install -d -m 0700 /srv/mirv-vault
+    (umask 077; set -C; openssl rand 32 > /srv/mirv-vault/root)
+    chown 65532:65532 /srv/mirv-vault/root
+    chmod 0400 /srv/mirv-vault/root
+    cat /proc/sys/kernel/random/uuid
+
+Use the generated UUID as MIRV_VAULT_ROOT_ID and keep it with the offline
+backup of the key. In Portainer add the following to the existing app
+environment and volumes (do not replace other entries):
+
+    environment:
+      MIRV_VAULT_ROOT_ID: ${MIRV_VAULT_ROOT_ID:?Set Vault UUID}
+      MIRV_VAULT_ROOT_FILE: /run/mirv-vault/root
+    volumes:
+      - type: bind
+        source: /srv/mirv-vault/root
+        target: /run/mirv-vault/root
+        read_only: true
+        bind:
+          create_host_path: false
+
+Do not pass raw key bytes as environment variables. Do not mount the key
+into PostgreSQL or migrate. Existing deployments without the overlay
+continue to work with Vault disabled.

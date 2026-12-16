@@ -84,6 +84,15 @@ func (v *vaultStore) write(ctx context.Context, session []byte, org, id string, 
 // A successful response is possible only after both AEAD verifications and
 // audit commit. No cache of unwrapped DEKs or plaintext is retained here.
 func (v *vaultStore) reveal(ctx context.Context, session []byte, org, id, purpose string) ([]byte, error) {
+	return v.revealLinked(ctx, session, org, id, purpose, "")
+}
+func (v *vaultStore) revealLinked(ctx context.Context, session []byte, org, id, purpose, doc string) ([]byte, error) {
+	if doc != "" {
+		if _, err := vaultUUID(doc); err != nil {
+			return nil, errVaultEnvelope
+		}
+	}
+
 	if v == nil || v.root == nil || v.pool == nil {
 		return nil, errVaultUnavailable
 	}
@@ -95,6 +104,12 @@ func (v *vaultStore) reveal(ctx context.Context, session []byte, org, id, purpos
 		return nil, err
 	}
 	defer tx.Rollback(context.Background())
+	if doc != "" {
+		if _, err = tx.Exec(ctx, "SELECT mirv_vault.check_runbook_ref($1,$2::uuid,$3::uuid,$4::uuid)", session, org, id, doc); err != nil {
+			return nil, err
+		}
+	}
+
 	var revision int64
 	var generation int32
 	var rootID string

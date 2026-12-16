@@ -40,7 +40,9 @@ try{
  await page.locator('#kb-format-bold').waitFor();
  await page.evaluate(async()=>{await document.fonts.ready});
  assert.equal(await page.locator('.kb-visual .ProseMirror strong').textContent(),'bold');
- assert.equal(await page.locator('.kb-visual .ProseMirror table').count(),1);
+ const contentTable=page.locator('.kb-visual .ProseMirror table').filter({has:page.getByRole('columnheader',{name:'A',exact:true})});
+ assert.equal(await contentTable.count(),1);
+ assert.equal(await contentTable.getByRole('cell',{name:'2',exact:true}).count(),1);
  assert.ok(await page.locator('#kb-format-bold').isEnabled());
  assert.equal(await page.locator('script:not([src])').count(),0);
  assert.deepEqual(await page.evaluate(()=>window.__mirvCSP),[]);

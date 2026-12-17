@@ -1,6 +1,6 @@
 # ADR 0020 — Inventory and stock lifecycle
 
-Status: accepted for initial Inventory backend (025) and individual component composition/disposition (026). Lots and later lifecycle operations remain proposed. TMS #136, #133.
+Status: accepted for initial Inventory backend (025) and individual component composition/disposition (026–027). Lots and later lifecycle operations remain proposed. TMS #136, #133.
 
 ## Domain boundaries
 
@@ -29,9 +29,11 @@ Lifecycle axes are independent:
 
 Archived is a separate reversible catalog visibility flag. A written-off working
 PC may remain in reserve, for example. Sale/transfer/recycling record recipients,
-price/currency, evidence and sanitization where relevant; do not make a recorded
+price/currency, optional notes and sanitization where relevant; do not make a recorded
 sanitization event a guarantee that data was erased. Disposition is an explicit
 transaction, not a combination of implicit side effects from dropdown changes.
+Accounting documents and electronic document workflows are out of scope;
+027 removes that field from new events while preserving old snapshots.
 
 A component may be installed in at most one parent, same organization, without
 cycles. Installation, removal, replacement and movement are atomic events; a component may move directly between physical hosts without a stock stop, or leave a host and be sold, transferred, recycled or marked lost in the same transaction. An installed component cannot be independently moved through the ordinary allocation dropdown. Initial composition is one level: server, PC, network device or peripheral hosts individual components. Nested assemblies and lot quantities are separate future work. Lot issues/returns cannot produce negative

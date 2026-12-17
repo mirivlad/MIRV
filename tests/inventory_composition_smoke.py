@@ -48,14 +48,18 @@ def exercise_composition(req, root, editor, viewer):
     operation(disk,"repair","move",{"source_version":2,"allocation":"repair"})
     assert detail(disk)["parent_id"] is None and detail(disk)["allocation"]=="repair"
     operation(disk,"reinstall","move",{"target_id":b,"target_version":3})
-    sale={"source_version":4,"disposition":"sold","date":"2026-12-17","recipient":"Synthetic buyer","price":"25.50","currency":"RUB","document":"Test receipt","sanitization":"recorded","notes":"Recorded claim"}
+    sale={"source_version":4,"disposition":"sold","date":"2026-12-17","recipient":"Synthetic buyer","price":"25.50","currency":"RUB","sanitization":"recorded","notes":"Recorded claim"}
     operation(disk,"bad-sale","dispose",{**sale,"price":"-1"},status=400)
     assert detail(disk)["parent_id"]==b
+    operation(disk,"reject-document","dispose",{**sale,"document":"Unsupported reference"},status=400)
+    assert detail(disk)["parent_id"]==b and detail(disk)["disposition"]=="retained" and detail(b)["version"]==4
     operation(disk,"sold","dispose",sale)
     assert detail(disk)["disposition"]=="sold" and detail(disk)["parent_id"] is None
     assert detail(disk)["disposition_on"]=="2026-12-17" and detail(b)["version"]==5
     assert detail(disk)["accounting"]=="written_off" and detail(disk)["condition"]=="working" and detail(disk)["obsolescence"]=="obsolete" and detail(disk)["archived_at"] is None
     assert history(disk)[0]["snapshot"]["event"]["price"]=="25.50"
+    assert "document" not in history(disk)[0]["snapshot"]["event"]
+    assert history(disk)[0]["snapshot"]["event"]["notes"]=="Recorded claim"
     operation(disk,"sold-reinstall","move",{"target_id":a,"target_version":3},status=409)
     operation(ram,"installed-ram","move",{"target_id":b,"target_version":5})
     operation(spares,"installed-spare","move",{"target_id":b,"target_version":6})
@@ -68,6 +72,7 @@ def exercise_composition(req, root, editor, viewer):
     assert detail(ram)["disposition"]=="sold" and detail(ram)["parent_id"] is None
     assert detail(spares)["disposition"]=="retained" and detail(spares)["allocation"]=="warehouse"
     assert "price" not in history(ram)[0]["snapshot"]["event"]
+    assert "document" not in history(b)[0]["snapshot"]["event"] and "document" not in history(ram)[0]["snapshot"]["event"]
     assert spares in {x["id"] for x in req(root,"/inventory/assets?org="+source+"&stock=1",200)}
     assert disk not in {x["id"] for x in req(root,"/inventory/assets?org="+source+"&stock=1",200)}
     # Scope-wide purge preserves assembled assets, assignment is atomic for

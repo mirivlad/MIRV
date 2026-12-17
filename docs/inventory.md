@@ -1,4 +1,4 @@
-# Inventory — development slice (migrations 025–026)
+# Inventory — development slice (migrations 025–027)
 
 The first live service covers individually identifiable assets only. It uses the
 existing Go service, PostgreSQL, organization membership, session authentication
@@ -82,7 +82,7 @@ restore, purge in both modes, reassignment, history isolation, database restore
 of a nonempty card and its history, and update from published 0.3.0. No production
 deployment. See tests/inventory_smoke.py.
 
-## Component composition and disposition (026)
+## Component composition and disposition (026–027)
 
 - GET /inventory/assets/{id}/components?offset=0: installed cards, including
   archived members; authorized parent scope only. GET /inventory/assets/{id}/targets?q=&offset=0:
@@ -96,12 +96,15 @@ deployment. See tests/inventory_smoke.py.
   source/target labels. No temporary stock state or duplicate asset.
 - For action dispose, fields disposition (sold/transferred/recycled/lost), date
   (YYYY-MM-DD), recipient (required for sold/transferred), optional price as a
-  nonnegative decimal string with three-letter currency, document reference,
+  nonnegative decimal string with three-letter currency,
   notes, sanitization (not_recorded/recorded/not_applicable). Price is allowed
   only for sale. A sold/otherwise disposed card stays in the catalog and its
   history, without automatic accounting write-off or archive. Sanitization
-  records a claim, not an actual erasure operation. No attachment upload in
-  this event yet.
+  records a claim, not an actual erasure operation. Accounting documents and
+  electronic document workflows are out of scope; notes are optional. Migration
+  027 leaves prior event snapshots intact. The optional compatibility test
+  tests/inventory-disposition-upgrade-smoke.sh checks history and exact retries
+  against a preserved 026 test image.
 - For disposal of assembled equipment, fields.children contains every installed
   component's id, version and decision (include, warehouse, reserve, repair).
   A missing/extra/stale or archived child aborts the whole operation, including
@@ -130,5 +133,5 @@ Changes to a card require the current version and an idempotency key.
 The live browser regression suite is web/inventory-smoke.mjs, called by
 tests/compose-smoke.sh (Firefox additionally with MIRV_FIREFOX_SMOKE=1).
 
-Still pending: explicit cross-organization transfers between active organizations, stock lots, nested assemblies if needed, specialized software/licensing fields, document attachments for disposition events, typed external links and MCP tools. Future ownership changes and new references must extend
+Still pending: explicit cross-organization transfers between active organizations, stock lots, nested assemblies if needed, specialized software/licensing fields, typed external links and MCP tools. Future ownership changes and new references must extend
 the purge and backup contracts, not bypass them.

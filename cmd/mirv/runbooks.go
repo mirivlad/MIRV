@@ -17,7 +17,7 @@ func kbError(w http.ResponseWriter, err error) {
 		case "42501":
 			failure(w, 403, "forbidden")
 			return
-		case "22023", "22P02":
+		case "22023", "22P02", "22007", "22008", "22003", "22P05", "23514":
 			failure(w, 400, "invalid_input")
 			return
 		case "23505":
@@ -25,6 +25,12 @@ func kbError(w http.ResponseWriter, err error) {
 			return
 		case "M0010":
 			failure(w, 404, "not_found")
+			return
+		case "M0029":
+			failure(w, 409, "ambiguous_stock_destination")
+			return
+		case "M0028":
+			failure(w, 409, "insufficient_stock")
 			return
 		case "M0027":
 			failure(w, 409, "foreign_vault_reference")

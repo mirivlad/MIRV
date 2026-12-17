@@ -146,6 +146,7 @@ func (s *identity) register(mux *http.ServeMux) {
 	s.registerMCP(mux)
 	s.registerOAuth(mux)
 	s.registerVault(mux)
+	s.registerInventory(mux)
 	mux.HandleFunc("GET /api/v1/directory", s.directoryRead)
 	mux.HandleFunc("GET /api/v1/directory/unassigned", s.directoryUnassigned)
 	mux.HandleFunc("POST /api/v1/directory/write", s.directoryWrite)

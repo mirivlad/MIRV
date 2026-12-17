@@ -34,6 +34,14 @@ org=req("/organizations",body={"name":"Managed Vault fixture","request_key":"man
 id="9cc27b17-eaf9-4dfc-b6ad-1343e204bbee"
 if mode=="create":
     req("/vault/write",body={"org_id":org,"id":id,"label":"Managed fixture","revision":0,"fields":[{"name":"password","value":"synthetic-managed-value"}]})
+if mode=="create":
+    asset=req("/inventory/write",body={"org_id":org,"action":"create","version":0,"request_key":"managed-linked-asset","fields":{"name":"Managed Vault host","kind":"server"}})["id"]
+    req("/inventory/link",body={"id":asset,"version":1,"target_id":id,"kind":"vault","action":"add","request_key":"managed-vault-link"})
+else:
+    asset=req("/inventory/assets?org="+org+"&q=Managed%20Vault%20host")[0]["id"]
+linked=req("/inventory/assets/"+asset+"/links")
+assert len(linked)==1 and linked[0]["target_id"]==id and linked[0]["kind"]=="vault"
+assert "synthetic-managed-value" not in json.dumps(linked) and "envelope" not in json.dumps(linked)
 rows=req("/vault/catalog")
 assert any(r["id"]==id and r["org_id"]==org for r in rows)
 assert "synthetic-managed-value" not in json.dumps(rows)

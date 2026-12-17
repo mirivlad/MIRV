@@ -52,8 +52,8 @@ def call(t,name,args,error=False):
     assert not x["result"].get("isError"),(name,x)
     return json.loads(x["result"]["content"][0]["text"])
 r=ro["token"];w=rw["token"]
-assert len(rpc(r,"tools/list")["result"]["tools"])==7
-assert len(rpc(w,"tools/list")["result"]["tools"])==14
+assert len(rpc(r,"tools/list")["result"]["tools"])==14
+assert len(rpc(w,"tools/list")["result"]["tools"])==25
 assert [x["id"] for x in call(r,"list_collections",{})]==[ca]
 assert call(r,"get_document",{"id":da})["body"]=="synthetic text A"
 call(r,"get_document",{"id":db},True)
@@ -66,6 +66,37 @@ did=created["id"]
 assert call(w,"update_document",{"id":did,"title":"Updated through MCP","body":"changed","revision":1,"request_key":"mcp-update-doc"})["revision"]==2
 assert len(call(r,"list_revisions",{"id":did}))==2
 assert call(r,"get_revision",{"id":did,"offset":1})["body"]=="test"
+# Inventory MCP: explicit scope, versions, idempotency, stock mutation and transfer denial.
+card={"org_id":a,"action":"create","version":0,"request_key":"mcp-asset-create","fields":{"name":"MCP server","kind":"server"}}
+asset=call(w,"write_asset",card)
+assert call(w,"write_asset",card)==asset
+aid=asset["id"]
+assert call(r,"list_assets",{"org_id":a,"q":"MCP server"})[0]["id"]==aid
+assert call(r,"get_asset",{"org_id":a,"id":aid})["version"]==1
+assert len(call(r,"list_asset_history",{"org_id":a,"id":aid}))==1
+assert call(r,"list_asset_components",{"org_id":a,"id":aid})==[]
+call(r,"write_asset",card,True)
+call(r,"list_assets",{"org_id":b},True)
+foreign=api("/inventory/write",body={**card,"org_id":b,"request_key":"mcp-foreign"})["id"]
+call(r,"get_asset",{"org_id":a,"id":foreign},True)
+call(w,"asset_lifecycle",{"org_id":a,"id":aid,"version":1,"request_key":"mcp-transfer-deny","action":"transfer","fields":{"target_org_id":b,"children":[]}},True)
+mat=call(w,"write_stock",{"org_id":a,"action":"create","version":0,"request_key":"mcp-stock","fields":{"name":"MCP cables","unit":"meter"}})["id"]
+received={"org_id":a,"id":mat,"action":"receive","version":1,"request_key":"mcp-stock-in","fields":{"quantity":"10.5","date":"2026-12-17"}}
+assert call(w,"write_stock",received)==call(w,"write_stock",received)
+assert call(r,"get_stock",{"org_id":a,"id":mat})["quantity"] in ("10.500","10.5")
+assert len(call(r,"get_stock",{"org_id":a,"id":mat,"view":"lots"}))==1
+assert call(r,"list_stock",{"org_id":a,"q":"MCP cables"})[0]["id"]==mat
+call(w,"write_stock",{**received,"action":"move","version":2,"request_key":"mcp-stock-cross","fields":{"quantity":"1","target_org_id":b}},True)
+call(w,"write_stock",{**received,"action":"consume","version":2,"request_key":"mcp-stock-overdraw","fields":{"quantity":"11"}},True)
+assert call(r,"get_stock",{"org_id":a,"id":mat})["quantity"] in ("10.500","10.5")
+linked=call(w,"write_asset",{**card,"request_key":"mcp-linked-asset"})["id"]
+link_args={"org_id":a,"id":linked,"version":1,"target_id":da,"kind":"runbook","action":"add","request_key":"mcp-link"}
+assert call(w,"write_asset_link",link_args)==call(w,"write_asset_link",link_args)
+assert [x["target_id"] for x in call(r,"list_asset_links",{"org_id":a,"id":linked})]==[da]
+call(w,"write_asset_link",{**link_args,"target_id":db,"version":2,"request_key":"mcp-link-cross"},True)
+call(w,"write_asset_link",{**link_args,"action":"remove","version":2,"request_key":"mcp-link-remove"})
+assert not call(r,"list_asset_links",{"org_id":a,"id":linked})
+print("PASS: Inventory MCP scoped assets, history, stock, idempotency and cross-org write denial")
 assert all("token" not in x and "token_hash" not in x for x in api("/integrations/tokens"))
 # OAuth uses the same isolated organization and MCP tools.
 import base64,hashlib,html,re,urllib.parse
@@ -118,13 +149,13 @@ tokens=json.loads(exchange("/oauth/token",200,form)[0])
 exchange("/oauth/token",400,form)
 access=tokens["access_token"];refresh=tokens["refresh_token"]
 init(access)
-assert len(rpc(access,"tools/list")["result"]["tools"])==14
+assert len(rpc(access,"tools/list")["result"]["tools"])==25
 assert call(access,"get_document",{"id":da})["body"]=="synthetic text A"
 call(access,"get_document",{"id":db},True)
 refresh_form={"grant_type":"refresh_token","client_id":cid,"resource":resource,"refresh_token":refresh,"scope":"runbooks:read"}
 rotated=json.loads(exchange("/oauth/token",200,refresh_form)[0])
 rpc(access,"tools/list",status=401)
-assert len(rpc(rotated["access_token"],"tools/list")["result"]["tools"])==7
+assert len(rpc(rotated["access_token"],"tools/list")["result"]["tools"])==14
 exchange("/oauth/token",400,refresh_form)
 rpc(rotated["access_token"],"tools/list",status=401)
 # Revoke a separate OAuth grant through settings and verify refresh is blocked.
@@ -218,6 +249,14 @@ call(at,"create_directory_record",{**staff,"org_id":a,"request_key":"mcp-cross-p
 changed=call(at,"update_directory_record",{**staff,"id":record["id"],"version":1,"name":"Updated employee","request_key":"mcp-dir-update"})
 assert changed["version"]==2
 call(at,"update_directory_record",{**staff,"id":record["id"],"version":1,"request_key":"mcp-dir-stale"},True)
+# Broad credential can transfer; destination-only token must not see previous source snapshots.
+move={"org_id":a,"id":aid,"version":1,"request_key":"mcp-asset-transfer","action":"transfer","fields":{"target_org_id":b,"children":[]}}
+assert call(at,"asset_lifecycle",move)==call(at,"asset_lifecycle",move)
+assert call(at,"get_asset",{"org_id":b,"id":aid})["org_id"]==b
+bt=api("/integrations/tokens",body={"org_id":b,"label":"destination only","can_write":False,"days":1})
+assert [x["action"] for x in call(bt["token"],"list_asset_history",{"org_id":b,"id":aid})]==["transfer_in"]
+call(r,"get_asset",{"org_id":a,"id":aid},True)
+api("/integrations/tokens/"+bt["credential"]["id"]+"/revoke",body={})
 for item in (all_scope,subset,excluded,outside,none):api("/integrations/tokens/"+item["credential"]["id"]+"/revoke",body={})
 rpc(at,"tools/list",status=401)
 api("/organizations/"+neworg+"/change",body={"action":"archive"})

@@ -65,3 +65,28 @@ References:
 - https://developers.openai.com/plugins/build/auth
 - https://github.com/modelcontextprotocol/go-sdk
 - https://modelcontextprotocol.io/specification/
+
+## Inventory tools (033)
+
+Inventory tools require an explicit organization UUID from list_organizations.
+Read-only tools: list_assets (query, kind, allocation, archived, offset),
+get_asset, list_asset_history, list_asset_components, list_stock (query, low,
+archived, offset), get_stock (view: detail/lots/history). Write tools:
+write_asset (create/update/archive/restore), asset_lifecycle
+(move/dispose/transfer), write_stock (create/update/receive/consume/return/move/
+adjust/extract/dispose/archive/restore). The write tools accept current
+versions, request_key and the same fields as the corresponding Inventory REST
+operation. Quantity and other stock fields are strings. For lifecycle fields,
+use the JSON types in docs/inventory.md. Private detached custody cannot be
+accessed or assigned via MCP. Both source and destination must be explicitly
+allowed by the credential for cross-organization operations, in addition to
+live user rights. History is pre-filtered by credential scope before paging.
+All calls use the same validated database services and are audited. No Vault
+secret values are exposed.
+
+Migration 034 adds list_asset_links and write_asset_link. They accept explicit
+org_id and id plus version, target_id, target_version (for software/device),
+kind asset/runbook, action add/remove, and request_key for mutation. Both source
+and target scope must allow access; standalone Runbooks require outside scope.
+Vault links (even labels) are deliberately excluded from MCP. The tool catalog
+now has 14 read tools and 25 tools with a writable credential.

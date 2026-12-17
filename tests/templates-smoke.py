@@ -93,3 +93,18 @@ print("PASS: custom templates, same-collection instantiation, idempotency, versi
 
 from directory_smoke import exercise_directory
 exercise_directory(req, root, editor, viewer)
+
+from inventory_smoke import exercise_inventory
+exercise_inventory(req, root, editor, viewer)
+from inventory_composition_smoke import exercise_composition
+exercise_composition(req, root, editor, viewer)
+from stock_smoke import exercise_stock
+exercise_stock(req, root, editor, viewer)
+from inventory_transfer_smoke import exercise_transfer
+exercise_transfer(req, root, editor, viewer)
+from inventory_software_smoke import exercise_software
+exercise_software(req, root, editor, viewer)
+from inventory_exchange_smoke import exercise_exchange
+exercise_exchange(req, root, editor, viewer)
+from inventory_links_smoke import exercise_links
+exercise_links(req, root, editor, viewer)

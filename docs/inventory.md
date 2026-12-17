@@ -222,3 +222,10 @@ versioning and audit. Preview executes the same transaction and rolls it back;
 one invalid row rolls back the entire import. Exact commit replay returns the
 original count, changed contents under the same key conflict. Readers may
 export, but only editors/admins/owners may import.
+
+## MCP Inventory (033)
+
+See [MCP tools](mcp.md). Explicit organization's token scope is checked before
+using shared Inventory services; private custody is not exposed. Both
+organizations are checked for transfers and historical scopes are filtered
+before paging.

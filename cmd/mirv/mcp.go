@@ -196,9 +196,50 @@ type mcpDirectoryUpdate struct {
 	Version int    `json:"version" jsonschema:"Current record version"`
 }
 
+type mcpInventoryList struct {
+	OrgID      string `json:"org_id" jsonschema:"Organization ID from list_organizations"`
+	Kind       string `json:"kind,omitempty"`
+	Allocation string `json:"allocation,omitempty"`
+	Q          string `json:"q,omitempty"`
+	Archived   bool   `json:"archived,omitempty"`
+	Offset     int    `json:"offset,omitempty"`
+}
+type mcpInventoryID struct {
+	OrgID  string `json:"org_id"`
+	ID     string `json:"id"`
+	Offset int    `json:"offset,omitempty"`
+}
+type mcpStockList struct {
+	OrgID    string `json:"org_id"`
+	Q        string `json:"q,omitempty"`
+	Archived bool   `json:"archived,omitempty"`
+	Low      bool   `json:"low,omitempty"`
+	Offset   int    `json:"offset,omitempty"`
+}
+type mcpStockView struct {
+	mcpInventoryID
+	View string `json:"view,omitempty" jsonschema:"detail, lots or history"`
+}
+type mcpInventoryWrite struct {
+	OrgID   string             `json:"org_id"`
+	ID      string             `json:"id,omitempty"`
+	Action  string             `json:"action"`
+	Version int                `json:"version" jsonschema:"Current version; zero for creation"`
+	Key     string             `json:"request_key"`
+	Fields  map[string]*string `json:"fields,omitempty"`
+}
+type mcpLifecycle struct {
+	OrgID   string         `json:"org_id"`
+	ID      string         `json:"id"`
+	Action  string         `json:"action" jsonschema:"move, dispose or transfer"`
+	Version int            `json:"version"`
+	Key     string         `json:"request_key"`
+	Fields  map[string]any `json:"fields"`
+}
+
 func mcpAdd[T any](s *identity, server *mcp.Server, name, action, description string, write bool) {
 	closed := false
-	destructive := false
+	destructive := write && strings.HasPrefix(action, "inventory.")
 	mcp.AddTool(server, &mcp.Tool{Name: name, Description: description, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: !write, OpenWorldHint: &closed, DestructiveHint: &destructive, IdempotentHint: write}},
 		func(ctx context.Context, _ *mcp.CallToolRequest, args T) (*mcp.CallToolResult, any, error) {
 			access, ok := ctx.Value(integrationContext{}).(integrationAccess)
@@ -210,16 +251,20 @@ func mcpAdd[T any](s *identity, server *mcp.Server, name, action, description st
 				return nil, nil, errors.New("invalid arguments")
 			}
 			var out json.RawMessage
-			err = s.pool.QueryRow(ctx, "SELECT mirv_kb.integration_call($1,$2,$3::jsonb)", access.digest, action, payload).Scan(&out)
+			query := "SELECT mirv_kb.integration_call($1,$2,$3::jsonb)"
+			if strings.HasPrefix(action, "inventory.") {
+				query = "SELECT mirv_inv.integration_call($1,$2,$3::jsonb)"
+			}
+			err = s.pool.QueryRow(ctx, query, access.digest, action, payload).Scan(&out)
 			if err != nil {
 				var pe *pgconn.PgError
 				if errors.As(err, &pe) {
 					switch pe.Code {
 					case "42501", "M0010":
 						return nil, nil, errors.New("record unavailable or access denied")
-					case "M0011", "M0014", "M0001", "M0025", "M0026", "23505":
+					case "M0011", "M0014", "M0001", "M0025", "M0026", "M0028", "M0029", "23505":
 						return nil, nil, errors.New("revision, state or request-key conflict")
-					case "22023", "22P02", "22008", "22003":
+					case "22023", "22P02", "22008", "22003", "23514":
 						return nil, nil, errors.New("invalid arguments")
 					}
 				}
@@ -237,7 +282,16 @@ func (s *identity) mcpServer(write bool) *mcp.Server {
 	mcpAdd[mcpRevision](s, server, "get_revision", "revision", "Read one exact historical revision of an accessible document.", false)
 	mcpAdd[mcpOrgList](s, server, "list_organizations", "org.list", "List/search active organizations in the credential scope.", false)
 	mcpAdd[mcpDirectoryList](s, server, "list_directory", "directory.list", "List/search staff, departments or locations in allowed organizations.", false)
+	mcpAdd[mcpInventoryList](s, server, "list_assets", "inventory.assets", "Search inventory assets in one authorized organization; page size 100.", false)
+	mcpAdd[mcpInventoryID](s, server, "get_asset", "inventory.asset", "Read an asset card by ID and explicit organization.", false)
+	mcpAdd[mcpInventoryID](s, server, "list_asset_history", "inventory.history", "Read authorized historical snapshots; page size 100.", false)
+	mcpAdd[mcpInventoryID](s, server, "list_asset_components", "inventory.components", "List installed components of a host.", false)
+	mcpAdd[mcpStockList](s, server, "list_stock", "inventory.stock", "Search quantitative stock, optionally low balances.", false)
+	mcpAdd[mcpStockView](s, server, "get_stock", "inventory.stock_detail", "Read quantitative stock item, lots or history.", false)
 	if write {
+		mcpAdd[mcpInventoryWrite](s, server, "write_asset", "inventory.write", "Create, update, archive or restore an asset. Fields are strings or null. Use current version and unique request key.", true)
+		mcpAdd[mcpLifecycle](s, server, "asset_lifecycle", "inventory.lifecycle", "Move a component, record disposition or transfer assets to another allowed organization; exact fields and current versions required.", true)
+		mcpAdd[mcpInventoryWrite](s, server, "write_stock", "inventory.stock_write", "Create/update or receive, consume, return, move, adjust, extract, dispose, archive or restore a material. Decimal quantities are strings; supply current version and request key.", true)
 		mcpAdd[mcpOrgCreate](s, server, "create_organization", "org.create", "Create organization as instance administrator using an all/exclude scope.", true)
 		mcpAdd[mcpOrgRename](s, server, "rename_organization", "org.rename", "Rename an authorized organization with expected current name and request key.", true)
 		mcpAdd[mcpDirectoryCreate](s, server, "create_directory_record", "directory.create", "Create a staff, department or location record in an allowed organization.", true)

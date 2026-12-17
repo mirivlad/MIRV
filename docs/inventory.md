@@ -1,9 +1,9 @@
-# Inventory backend — development slice (migration 025)
+# Inventory — development slice (migration 025)
 
 The first live service covers individually identifiable assets only. It uses the
 existing Go service, PostgreSQL, organization membership, session authentication
 and audit. No additional services, users, dependencies or agent are required.
-The Inventory prototype remains a prototype until connected to these endpoints.
+The actual application now uses these endpoints in its Assets and Stock sections; the static prototype is retained for design history.
 
 ## Card and lifecycle
 
@@ -83,8 +83,20 @@ restore, purge in both modes, reassignment, history isolation, database restore
 of a nonempty card and its history, and update from published 0.3.0. No production
 deployment. See tests/inventory_smoke.py.
 
-Still pending: browser integration for the real Inventory service, explicit
-cross-organization transfers between active organizations, stock lots and
+The browser UI exposes the active/archive catalog, local organization filters
+(including the private unassigned pool), type/allocation filters and search,
+card details and revision snapshots, creation/editing, archive/restore and
+explicit assignment. It uses the same session API and current role checks.
+The edit form separates identification, states and directory references and
+preserves archived links until deliberately cleared. Stock currently shows
+unique assets in warehouse/reserve; it is not the eventual lot ledger.
+Routes retain list filters and detail/history state for native Back/Forward.
+Changes to a card require the current version and an idempotency key.
+The live browser regression suite is web/inventory-smoke.mjs, called by
+tests/compose-smoke.sh (Firefox additionally with MIRV_FIREFOX_SMOKE=1).
+
+Still pending: explicit cross-organization transfers between active
+organizations, stock lots and
 component installation/removal, sale/transfer/recycle records, typed external
 links and MCP tools. Future ownership changes and new references must extend
 the purge and backup contracts, not bypass them.

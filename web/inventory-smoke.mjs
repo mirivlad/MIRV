@@ -1,0 +1,118 @@
+import {chromium,firefox} from 'playwright';
+import assert from 'node:assert/strict';
+const engine=process.env.MIRV_INVENTORY_ENGINE||'chromium';
+const browser=engine==='firefox'?await firefox.launch({headless:true}):await chromium.launch({executablePath:process.env.CHROME_BIN||'/usr/bin/google-chrome',headless:true,args:['--disable-dev-shm-usage',...(process.env.CI?['--no-sandbox']:[])]});
+const base=process.env.MIRV_TEST_BASE;
+const password=process.env.MIRV_TEST_ADMIN_PASSWORD;
+const errors=[];
+const uuid=()=>crypto.randomUUID();
+async function session(username){
+ const context=await browser.newContext({locale:'ru-RU',viewport:{width:1440,height:900},colorScheme:'light'});
+ await context.addInitScript(()=>{window.__inventoryCSP=[];document.addEventListener('securitypolicyviolation',e=>window.__inventoryCSP.push(e.violatedDirective+': '+e.blockedURI))});
+ const p=await context.newPage();p.on('pageerror',e=>errors.push(String(e)));
+ await p.goto(base);await p.locator('#username').fill(username);await p.locator('#password').fill(password);await p.locator('form button').click();await p.locator('#logout').waitFor();
+ return p;
+}
+async function request(p,path,body,status=200){
+ const result=await p.evaluate(async ({path,body})=>{const r=await fetch('/api/v1'+path,body?{method:'POST',headers:{'Content-Type':'application/json','X-MIRV-CSRF':'1'},body:JSON.stringify(body)}:{});return {status:r.status,data:await r.json()}},{path,body});
+ assert.equal(result.status,status,path+' '+JSON.stringify(result.data));return result.data;
+}
+try{
+ const page=await session('rootadmin');
+ const req=(path,body,status)=>request(page,path,body,status);
+ const org=async name=>(await req('/organizations',{name:name+' '+engine,request_key:uuid()})).id;
+ const source=await org('Inventory UI source'),dest=await org('Inventory UI destination');
+ for(const id of [source,dest])await req('/organizations/'+id+'/members',{username:'acl-viewer',role:'viewer',expected:'none'});
+ const directory=async(kind,name)=>(await req('/directory/write',{org_id:source,kind,action:'create',request_key:uuid(),name})).id;
+ const dept=await directory('department','UI department'),room=await directory('location','UI room'),employee=await directory('staff','UI employee'),custodian=await directory('staff','UI custodian');
+ await page.reload();await page.locator('#nav-inventory').click();
+ assert.equal(await page.locator('#inv-scope').inputValue(),'all');
+ await page.locator('#inv-create').click();
+ await page.locator('#inv-edit-org').selectOption(source);
+ await page.locator('#inv-name').fill('UI reserve computer');
+ await page.locator('#inv-kind').selectOption('pc');
+ await page.locator('#inv-inventory_number').fill('UI-123');
+ await page.locator('#inv-serial_number').fill('UI-456');
+ await page.locator('#inv-supplier').fill('Test supplier');
+ await page.locator('#inv-purchased_on').fill('2025-01-02');
+ await page.locator('#inv-warranty_until').fill('2028-01-02');
+ await page.locator('#inv-allocation').selectOption('reserve');
+ await page.locator('#inv-condition').selectOption('working');
+ await page.locator('#inv-accounting').selectOption('written_off');
+ await page.locator('#inv-obsolescence').selectOption('obsolete');
+ await page.locator('#inv-department').selectOption(dept);
+ await page.locator('#inv-location').selectOption(room);
+ await page.locator('#inv-user').selectOption(employee);
+ await page.locator('#inv-responsible').selectOption(custodian);
+ await page.locator('#inv-notes').fill('Synthetic test notes');
+ await page.screenshot({path:'.work/inventory-'+engine+'-editor.png'});
+ await page.locator('#inv-submit').click();
+ await page.locator('.inv-detail h1').filter({hasText:'UI reserve computer'}).waitFor();
+ const id=new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('asset');
+ assert.ok(id);
+ const detail=()=>req('/inventory/assets/'+id);
+ let a=await detail();
+ assert.equal(a.version,1);assert.equal(a.department_id,dept);assert.equal(a.location_id,room);assert.equal(a.responsible_id,custodian);assert.equal(a.user_id,employee);assert.equal(a.accounting,'written_off');assert.equal(a.condition,'working');assert.equal(a.obsolescence,'obsolete');assert.equal(a.warranty_until,'2028-01-02');
+ assert.match(await page.locator('.inv-facts').innerText(),/UI employee/);assert.match(await page.locator('.inv-facts').innerText(),/UI custodian/);
+ await page.screenshot({path:'.work/inventory-'+engine+'-detail.png'});
+ console.log('PASS '+engine+' live Inventory creation, independent references and states');
+ await page.locator('#inv-history').click();await page.locator('.inv-revision').waitFor();assert.equal(await page.locator('.inv-revision').count(),1);
+ await page.locator('summary').first().click();assert.match(await page.locator('.inv-history').innerText(),/UI employee/);
+ await page.goBack();await page.locator('.inv-facts').waitFor();
+ await page.goForward();await page.locator('.inv-revision').waitFor();
+ await page.reload();await page.locator('.inv-revision').waitFor();
+ await page.locator('#inv-details').click();await page.locator('#inv-edit').click();
+ await page.locator('#inv-name').fill('Do not save');
+ const dirtyURL=page.url(),popConfirmation=page.waitForEvent('dialog');await page.evaluate(()=>history.back());
+ await (await popConfirmation).dismiss();await page.waitForURL(dirtyURL);assert.equal(await page.locator('#inv-name').inputValue(),'Do not save');
+ page.once('dialog',d=>d.dismiss());await page.keyboard.press('Escape');
+ assert.equal(await page.locator('dialog[open]').count(),1);
+ page.once('dialog',d=>d.accept());await page.keyboard.press('Escape');await page.locator('dialog[open]').waitFor({state:'detached'});
+ assert.equal((await detail()).name,'UI reserve computer');
+ await req('/directory/write',{org_id:source,kind:'staff',action:'archive',id:employee,version:1,request_key:uuid()});
+ await page.reload();await page.locator('.inv-facts').waitFor();assert.match(await page.locator('.inv-facts').innerText(),/UI employee.*в архиве/);
+ await page.locator('#inv-edit').click();assert.equal(await page.locator('#inv-user').inputValue(),employee);await page.locator('#inv-allocation').selectOption('warehouse');await page.locator('#inv-submit').click();await page.locator('dialog[open]').waitFor({state:'detached'});
+ a=await detail();assert.equal(a.version,2);assert.equal(a.allocation,'warehouse');assert.equal(a.responsible_id,custodian);assert.equal(a.user_id,employee);assert.equal(a.user_archived,true);assert.equal(a.notes,'Synthetic test notes');assert.equal(a.serial_number,'UI-456');
+ await page.locator('#nav-stock').click();await page.locator('.inv-asset-link').filter({hasText:'UI reserve computer'}).waitFor();
+ assert.equal(await page.locator('#inv-scope').inputValue(),'all');
+ await page.locator('#inv-query').fill('UI-456');await page.locator('.inv-search button').click();await page.locator('.inv-asset-link').filter({hasText:'UI reserve computer'}).click();
+ await page.locator('#inv-archive-toggle').click();await page.locator('#inv-submit').click();await page.locator('dialog[open]').waitFor({state:'detached'});
+ assert.equal((await detail()).version,3);assert.ok((await detail()).archived_at);
+ await page.locator('.inv-breadcrumb button').click();await page.locator('.inv-asset-link').filter({hasText:'UI reserve computer'}).click();
+ await page.locator('#inv-archive-toggle').click();await page.locator('#inv-submit').click();await page.locator('dialog[open]').waitFor({state:'detached'});assert.equal((await detail()).archived_at,null);
+ console.log('PASS '+engine+' history, browser navigation/reload, discard, full-field update, stock search and archive/restore');
+ // Mobile desktop-equivalent detail and filters, English and dark.
+ await page.locator('#locale').click();await page.locator('#theme').click();
+ await page.setViewportSize({width:390,height:844});await page.locator('.inv-facts').waitFor();
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+ assert.match(await page.locator('.inv-facts').innerText(),/Material custodian/);
+ await page.locator('.inv-breadcrumb button').click();await page.locator('.inv-asset-link').filter({hasText:'UI reserve computer'}).waitFor();
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+ await page.screenshot({path:'.work/inventory-'+engine+'-mobile.png'});
+ await page.setViewportSize({width:1440,height:900});await page.locator('#locale').click();await page.locator('#theme').click();
+ const viewer=await session('acl-viewer');
+ await viewer.goto(base+'/#/inventory?asset='+id);await viewer.locator('.inv-facts').waitFor();
+ assert.equal(await viewer.locator('#inv-edit,#inv-archive-toggle,#inv-assign').count(),0);
+ await viewer.locator('.inv-breadcrumb button').click();await viewer.locator('.inv-asset-link').filter({hasText:'UI reserve computer'}).waitFor();assert.equal(await viewer.locator('#inv-create').count(),0);
+ const existingGroups=new Set((await req('/directory/unassigned')).map(g=>g.id));
+ await req('/organizations/'+source+'/change',{action:'archive'});
+ const impact=await req('/runbooks/purge-impact?id='+source);assert.equal(impact.assets,1);
+ await req('/organizations/'+source+'/purge',{mode:'detach',confirmation:source,snapshot:impact.snapshot});
+ await viewer.goto(base+'/#/inventory?asset='+id);await viewer.getByRole('alert').filter({hasText:/Карточка не найдена|Asset not found/}).waitFor();
+ await page.reload();await page.locator('#nav-inventory').click();await page.locator('#inv-scope').selectOption('unassigned');await page.locator('.inv-asset-link').filter({hasText:'UI reserve computer'}).click();
+ await page.locator('#inv-assign').click();await page.locator('#inv-edit-org').selectOption(dest);await page.locator('#inv-submit').click();await page.locator('dialog[open]').waitFor({state:'detached'});
+ a=await detail();assert.equal(a.org_id,dest);assert.equal(a.department_id,null);assert.equal(a.user_id,null);assert.equal(a.responsible_id,null);
+ await viewer.goto(base+'/#/inventory?asset='+id+'&view=history');await viewer.locator('.inv-revision').waitFor();assert.equal(await viewer.locator('.inv-revision').count(),1);
+ assert.equal(await viewer.locator('#inv-edit,#inv-assign').count(),0);
+ assert.deepEqual(await page.evaluate(()=>window.__inventoryCSP),[]);
+ assert.deepEqual(await viewer.evaluate(()=>window.__inventoryCSP),[]);
+ assert.deepEqual(errors,[]);
+ await req('/organizations/'+dest+'/change',{action:'archive'});const finalImpact=await req('/runbooks/purge-impact?id='+dest);await req('/organizations/'+dest+'/purge',{mode:'delete',confirmation:dest,snapshot:finalImpact.snapshot});
+ // The detached directory group is separate from the asset and needs explicit disposal.
+ const groups=await req('/directory/unassigned');
+ // Fixture only; reassign its four directory records to a temporary organization, then purge.
+ const group=groups.find(g=>g.records===4&&!existingGroups.has(g.id));
+ assert.ok(group,'detached directory fixture group');
+ if(group){const temporary=await org('Inventory UI directory cleanup');await req('/directory/assign',{book_id:group.id,org_id:temporary});await req('/organizations/'+temporary+'/change',{action:'archive'});const ix=await req('/runbooks/purge-impact?id='+temporary);await req('/organizations/'+temporary+'/purge',{mode:'delete',confirmation:temporary,snapshot:ix.snapshot})}
+ console.log('PASS '+engine+' mobile, English, dark, viewer guards, detach/assign and destination history isolation');
+}finally{await browser.close()}

@@ -17,7 +17,7 @@ async function operation(a,q,notes){await p.locator('#stock-op-'+a).click();awai
 try{
  await p.goto(base);await p.locator('#username').fill('rootadmin');await p.locator('#password').fill(password);await p.locator('form button').click();await p.locator('#logout').waitFor();
  const org=(await req('/organizations',{name:'UI Stock '+name,request_key:uuid()})).id;
- await p.reload();await p.locator('#logout').waitFor();await p.locator('#nav-stock').click();await p.locator('#stock-materials-tab').click();await p.locator('#stock-create').waitFor();
+ const dest=(await req('/organizations',{name:'UI Stock destination '+name,request_key:uuid()})).id;await p.reload();await p.locator('#logout').waitFor();await p.locator('#nav-stock').click();await p.locator('#stock-materials-tab').click();await p.locator('#stock-create').waitFor();
  const boxes=await Promise.all(['#stock-org-filter','#stock-query','#stock-find'].map(x=>p.locator(x).boundingBox()));
  assert.ok(boxes.every(b=>Math.abs((b.y+b.height)-(boxes[0].y+boxes[0].height))<=2),JSON.stringify(boxes));
  await p.locator('#stock-create').click();await p.locator('#stock-org').selectOption(org);await p.locator('#stock-name').fill('RJ-45 UI '+name);await p.locator('#stock-minimum').fill('20');await save();await balance(0);
@@ -36,10 +36,17 @@ try{
  await p.locator('.stock-overview-row button').filter({hasText:'RJ-45 UI '+name}).click();await balance(17);
  assert.equal(p.url().includes('mode=materials'),true);
  await p.goto(detailUrl);await balance(17);
+ await operation('move',1);await p.locator('#stock-dest-org').selectOption(dest);
+ assert.equal(await p.locator('#stock-dest-item').count(),0);
+ await save();await balance(16);
+ const matching=await req('/inventory/stock?org='+dest);assert.equal(matching.length,1);assert.equal(Number(matching[0].quantity),1);
+ await operation('move',1);await p.locator('#stock-dest-org').selectOption(dest);await save();await balance(15);
+ assert.equal((await req('/inventory/stock?org='+dest)).length,1);
  await p.setViewportSize({width:390,height:844});await p.locator('#locale').click();await p.locator('#theme').click();
  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await p.screenshot({path:'.work/stock-live-'+name+'-mobile.png'});
  await p.locator('#stock-op-receive').click();assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await p.screenshot({path:'.work/stock-live-'+name+'-dialog.png'});await p.keyboard.press('Escape');await closeDialog();
  assert.deepEqual(errors,[]);assert.deepEqual(await p.evaluate(()=>window.__stockCSP),[]);
  await req('/organizations/'+org+'/change',{action:'archive'});const impact=await req('/runbooks/purge-impact?id='+org);await req('/organizations/'+org+'/purge',{mode:'delete',confirmation:org,snapshot:impact.snapshot});
+ await req('/organizations/'+dest+'/change',{action:'archive'});const destImpact=await req('/runbooks/purge-impact?id='+dest);await req('/organizations/'+dest+'/purge',{mode:'delete',confirmation:dest,snapshot:destImpact.snapshot});
  console.log('PASS '+name+' quantitative stock live UI: aligned filters, create, receive, insufficient-stock validation, FIFO consume, return, extraction, mobile EN dark, Escape and CSP');
 }finally{await browser.close()}

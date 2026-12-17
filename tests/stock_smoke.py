@@ -79,3 +79,25 @@ def exercise_stock(req, root, editor, viewer):
     req(root,"/organizations/"+dest+"/purge",200,{"mode":"delete","confirmation":dest,"snapshot":impact["snapshot"]})
     detail(a,status=404);detail(b,status=404)
     print("PASS: quantitative stock, FIFO, decimal precision, replay, ACL, stale writes, returns, local/cross-org transfers, extraction, adjustment, disposal, minimum, archive, detach/assign/purge")
+    source=org("Auto stock source");dest=org("Auto stock target")
+    req(root,"/organizations/"+source+"/members",200,{"username":"acl-editor","role":"editor","expected":"none"})
+    a=create(source,"automatic","Automatic RAM")
+    def move_auto(key,q,c=root,status=200,**extra):
+        return op(a,key,"move",fields(q,target_org_id=dest,**extra),c,status,o=source)
+    def targets():return req(root,"/inventory/stock?org="+dest,200)
+    op(a,"auto-receive","receive",fields(15),o=source)
+    move_auto("auto-denied",1,editor,403);assert not targets()
+    move_auto("auto-overdraw",16,status=409);assert not targets();qty(a,15)
+    move_auto("auto-create",5);b=targets()[0]["id"];qty(a,10);qty(b,5)
+    assert detail(b)["minimum"] is None and history(b)[0]["version"]==1
+    assert op(a,"auto-create","move",fields(5,target_org_id=dest),o=source,v=2)["version"]==3
+    assert len(targets())==1;qty(b,5)
+    move_auto("auto-reuse",3);assert len(targets())==1;qty(b,8)
+    duplicate=create(dest,"duplicate","Automatic RAM")
+    move_auto("auto-ambiguous",1,status=409);qty(a,7);qty(b,8);qty(duplicate,0)
+    move_auto("auto-explicit",1,target_item_id=duplicate,target_version="1");qty(a,6);qty(duplicate,1)
+    for o in (source,dest):
+        req(root,"/organizations/"+o+"/change",200,{"action":"archive"})
+        impact=req(root,"/runbooks/purge-impact?id="+o,200)
+        req(root,"/organizations/"+o+"/purge",200,{"mode":"delete","confirmation":o,"snapshot":impact["snapshot"]})
+    print("PASS: automatic destination creation and reuse, ACL, atomic rollback, exact replay, ambiguity and explicit resolution")

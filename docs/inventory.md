@@ -132,7 +132,7 @@ Changes to a card require the current version and an idempotency key.
 The live browser regression suite is web/inventory-smoke.mjs, called by
 tests/compose-smoke.sh (Firefox additionally with MIRV_FIREFOX_SMOKE=1).
 
-Still pending: explicit cross-organization transfers of individual assets between active organizations, nested assemblies if needed, specialized software/licensing fields, typed external links and MCP tools. Future ownership changes and new references must extend
+Still pending: nested assemblies if needed, specialized software/licensing fields, typed external links and MCP tools. Future ownership changes and new references must extend
 the purge and backup contracts, not bypass them.
 
 ## Materials and lots (028)
@@ -152,10 +152,11 @@ the purge and backup contracts, not bypass them.
 - return: quantity, date, return_event_id, optional location_id and notes.
   Cumulative returns cannot exceed original consumption. Return creates a lot.
 - move: quantity, date, location_id, optional lot_id; for transfer into another
-  organization, target_item_id and target_version are required. The receiving
-  item must have the same normalized name and unit, and the actor needs write
-  permission in both organizations. The original lot date/supplier are kept.
-  Create the destination material position first if it does not exist.
+  organization, target_org_id selects the destination. A single active item with
+  the same normalized name and unit is reused; if absent, it is created atomically
+  without copying the source minimum or notes. Multiple matches require explicit
+  target_item_id and target_version. Both organizations require write access.
+  Original lot dates and suppliers are kept.
 - adjust: lot_id, observed quantity (including zero), date and reason in notes.
 - extract: exactly one piece, date, optional lot_id, serial_number, host_id
   and host_version. An individual component asset is created atomically, either
@@ -168,3 +169,19 @@ the purge and backup contracts, not bypass them.
 
 Tests: tests/stock_smoke.py, web/stock-smoke.mjs, tests/stock-prototype-smoke.mjs,
 plus migration, purge and restore regressions in the Compose smoke suite.
+
+
+## Direct organization transfer of assets (030)
+
+POST /inventory/lifecycle action transfer uses the existing asset id, version,
+request_key and source org_id. Fields: target_org_id, optional notes, children
+(array of id and version for all installed components), source_version when
+detaching from a host. Both active organizations require write permission.
+A host moves with its entire assembly. An independently transferred installed
+component is detached and placed in the destination warehouse. Former directory
+references are cleared; technical card data and UUID are retained. The transfer
+is atomic, versioned and retry-safe. Outgoing and incoming history snapshots
+remain scoped separately. Users who can access the current card and former
+organization can see its earlier history; destination-only users see only their
+authorized snapshots. No new access to former personnel or historical notes is
+granted by the transfer. Current card notes travel with the equipment.

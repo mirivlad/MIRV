@@ -96,3 +96,16 @@ recount. Minimum stock is optional; the overview shows current low stock.
 No accounting documents are introduced. Organization purge supports both
 private detach and permanent delete, and destination users do not inherit
 previous scope events. Stock events and lots are included in backup tests.
+
+
+Migration 029 supersedes the requirement to pre-create a destination stock item:
+select the receiving organization and room; reuse one active name/unit match,
+create it atomically if none exists, or request explicit selection only for
+ambiguity. Source thresholds and notes are not copied.
+
+Migration 030 adds atomic active-organization asset transfer: retained host and
+all installed components keep UUIDs; separately moved components are detached
+to receiving stock. Both scopes require write rights, versions are checked, and
+former directory references are cleared. Outgoing and incoming history remains
+scoped to authorized organizations; the current card and its technical notes
+are retained. No paperwork or new cross-organization directory grants.

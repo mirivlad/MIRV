@@ -155,7 +155,11 @@ func (s *identity) inventoryLifecycle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var out json.RawMessage
-	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_inv.lifecycle($1,$2::uuid,$3::uuid,$4,$5,$6,$7::jsonb)", digest, in.OrgID, in.ID, in.Version, in.Key, in.Action, in.Fields).Scan(&out); err != nil {
+	query := "SELECT mirv_inv.lifecycle($1,$2::uuid,$3::uuid,$4,$5,$6,$7::jsonb)"
+	if in.Action == "transfer" {
+		query = "SELECT mirv_inv.transfer($1,$2::uuid,$3::uuid,$4,$5,$6,$7::jsonb)"
+	}
+	if err := s.pool.QueryRow(r.Context(), query, digest, in.OrgID, in.ID, in.Version, in.Key, in.Action, in.Fields).Scan(&out); err != nil {
 		kbError(w, err)
 		return
 	}

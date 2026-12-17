@@ -26,6 +26,9 @@ func kbError(w http.ResponseWriter, err error) {
 		case "M0010":
 			failure(w, 404, "not_found")
 			return
+		case "M0029":
+			failure(w, 409, "ambiguous_stock_destination")
+			return
 		case "M0028":
 			failure(w, 409, "insufficient_stock")
 			return

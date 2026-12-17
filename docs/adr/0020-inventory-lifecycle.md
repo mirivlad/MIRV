@@ -1,0 +1,63 @@
+# ADR 0020 — Inventory and stock lifecycle
+
+Status: proposed for 0.4, initial UX prototype. TMS #136, #133.
+
+## Domain boundaries
+
+An asset has a stable UUID and an owning organization (or a private, explicitly
+custodied unassigned pool inherited from ADR 0014), title, kind and optional
+identifiers. Create must work with only organization, title and kind; no agent,
+network address, purchase date or employee is required. Physical PCs, servers,
+network devices, peripherals, virtual machines, software/license records and
+individual components share a catalog but can have kind-specific facts. Model
+quantified stock lots separately from serialised components; never treat quantity
+as an attribute of a unique physical asset.
+
+Physical placement, assigned user, accountable employee and department are four
+independent nullable directory references. An asset never creates a login or
+implies access rights. Resolve active same-organization directory entries at
+write time. Preserve historical labels/identifiers in audited movements; an
+archived employee is not silently replaced or reassigned. Lifecycle operations
+must coordinate with directory archive, reassignment and organization purge.
+
+Lifecycle axes are independent:
+- allocation: in service, stock, reserve, repair;
+- condition: unknown, working, faulty, beyond repair;
+- accounting: unrecorded, on books, written off;
+- obsolescence: unknown, current, obsolete;
+- exit: retained, sold, transferred, recycled, lost, with event date/reason.
+
+Archived is a separate reversible catalog visibility flag. A written-off working
+PC may remain in reserve, for example. Sale/transfer/recycling record recipients,
+price/currency, evidence and sanitization where relevant; do not make a recorded
+sanitization event a guarantee that data was erased. Disposition is an explicit
+transaction, not a combination of implicit side effects from dropdown changes.
+
+A component may be installed in at most one parent, same organization, without
+cycles. Installation, removal, replacement and movement are atomic events; removal
+can return a component to stock. Lot issues/returns cannot produce negative
+quantities. Preserve prior configuration, identity and history. Cross-organization
+movement needs source and target authorization, must clear or explicitly remap
+local directory refs; do not move external or secret records with the asset.
+
+## Security, persistence and delivery
+
+Use private PostgreSQL schema and restricted functions following Directory and
+Runbooks. Use UUID and compound ownership integrity for references. Lifecycle
+writes require current membership, request key, expected version, audit and
+transactional locking. All lists default to all accessible organizations; no
+global organization picker. Include local filters and choose org inside create.
+Roles follow existing directory policy, not inventory assignment. Never expose
+Vault values via Inventory search, exports or MCP; linked secret reveal requires
+independent Vault ACL on every request.
+
+Integrate counts and versioned impact into organization purge before registering
+any new organization FK. Both detach and delete must be transactionally tested,
+including private pool custody and assignment, no cascade into external systems.
+A block on an unsupported dependency is preferable to an incomplete delete.
+
+Implement in slices: (1) prototype catalog, independent states, quick create and
+asset card; (2) private schema, directory/purge integration, CRUD, archive/access
+and history; (3) stock movements and lot accounting; (4) typed links to Runbooks,
+Vault, MirvMon and TMS; (5) REST/MCP, import/export and browser/upgrade tests.
+No inventory routes or schema will ship from the prototype alone.

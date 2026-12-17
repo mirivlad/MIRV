@@ -1,0 +1,35 @@
+import assert from 'node:assert/strict';
+import {resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {chromium,firefox} from '../web/node_modules/playwright/index.mjs';
+const url=pathToFileURL(resolve('prototype/inventory/index.html')).href;
+const isFirefox=process.env.MIRV_PROTOTYPE_FIREFOX==='1';
+const browser=await (isFirefox?firefox:chromium).launch({headless:true,...(!isFirefox?{executablePath:process.env.CHROME_BIN||'/usr/bin/google-chrome'}:{})});
+try{
+ const page=await browser.newPage({viewport:{width:1440,height:900}});
+ const errors=[];page.on('pageerror',e=>errors.push(String(e)));
+ const check=async(name,fn)=>{assert.ok(await fn(),name);console.log('PASS '+name)};
+ const rows=()=>page.locator('tbody tr').count();
+ const noOverflow=()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth);
+ await page.goto(url+'#assets');await page.locator('tbody tr').first().waitFor();
+ await check('all organizations by default',async()=>await rows()===5&&await page.locator('header select').count()===0&&await noOverflow());
+ await page.locator('main #f-org').selectOption('a');await check('module organization filter',async()=>await rows()===2);
+ await page.locator('main #f-q').fill('IT-014');await check('inventory number search',async()=>await rows()===1);
+ await page.locator('tbody a').click();await page.getByRole('heading',{name:'office-014',exact:true}).waitFor();
+ await check('working written-off reserve asset remains possible',async()=>await page.locator('main').getByText('В резерве',{exact:true}).count()===1&&await page.locator('main').getByText('Исправен',{exact:true}).count()===1&&await page.locator('main').getByText('Списан',{exact:true}).count()===1);
+ await page.locator('[data-action=move]').click();await page.locator('dialog #m-allocation').selectOption('warehouse');await page.locator('dialog #m-location').selectOption('Склад');await page.locator('dialog button[type=submit]').click();
+ await check('movement has history without accounting side effects',async()=>await page.getByText('Изменено размещение',{exact:true}).count()===2&&await page.locator('main').getByText('Списан',{exact:true}).count()===1);
+ await page.locator('#nav a[href="#stock"]').click();await page.waitForURL('**#stock');await page.getByRole('heading',{name:'Склад',exact:true}).waitFor();await check('stock includes stock/reserve',async()=>await rows()===2);
+ await page.locator('[data-action=create]').click();await page.locator('dialog #m-name').fill('Demo mini PC');await page.locator('dialog #m-kind').selectOption('pc');await page.locator('dialog #m-org').selectOption('a');await page.locator('dialog #m-user').selectOption('А. Волков');await page.locator('dialog #m-owner').selectOption('М. Орлова');await page.locator('dialog #m-org').selectOption('b');
+ await check('changing organization clears local directory references',async()=>await page.locator('dialog #m-user').inputValue()===''&&await page.locator('dialog #m-owner').inputValue()===''&&await page.locator('dialog #m-user option').allTextContents().then(x=>!x.includes('А. Волков')));
+ await page.locator('dialog #m-org').selectOption('a');await page.locator('dialog #m-user').selectOption('А. Волков');await page.locator('dialog #m-owner').selectOption('М. Орлова');await page.locator('dialog #m-location').selectOption('Кабинет 12');await page.locator('dialog button[type=submit]').click();await page.getByRole('heading',{name:'Demo mini PC',exact:true}).waitFor();
+ await check('separate user, custodian, location and minimal creation',async()=>await page.locator('main dd').allTextContents().then(x=>['А. Волков','М. Орлова','Кабинет 12'].every(s=>x.includes(s))));
+ await page.locator('[data-action=archive]').click();await page.locator('dialog button[type=submit]').click();await page.locator('[data-action=restore]').waitFor();await check('archive is reversible and does not change disposition',async()=>await page.getByText('Не выбыл',{exact:true}).count()===1);
+ await page.locator('[data-action=restore]').click();await page.locator('dialog button[type=submit]').click();await page.locator('[data-action=edit]').waitFor();
+ await page.locator('#locale').click();await check('English details',async()=>await page.locator('html').getAttribute('lang')==='en'&&await page.getByRole('heading',{name:'Accounting and placement'}).count()===1);
+ await page.locator('#theme').click();await check('dark theme',async()=>await page.locator('html').getAttribute('data-theme')==='dark');
+ await page.setViewportSize({width:390,height:844});await check('mobile details no overflow',noOverflow);
+ await page.locator('[data-action=edit]').click();await check('mobile edit modal no overflow',async()=>await noOverflow()&&await page.locator('dialog').evaluate(d=>d.scrollWidth<=d.clientWidth+2));await page.keyboard.press('Escape');await check('keyboard closes modal',async()=>!(await page.locator('dialog').isVisible()));
+ await page.locator('#menu').click();await page.locator('#nav a[href="#assets"]').click();await page.getByRole('heading',{name:'Assets',exact:true}).waitFor();await check('mobile list no overflow',async()=>await noOverflow()&&await page.locator('.mobile-list').isVisible());
+ assert.deepEqual(errors,[]);console.log('Inventory prototype smoke passed.');
+}finally{await browser.close()}

@@ -93,3 +93,6 @@ print("PASS: custom templates, same-collection instantiation, idempotency, versi
 
 from directory_smoke import exercise_directory
 exercise_directory(req, root, editor, viewer)
+
+from inventory_smoke import exercise_inventory
+exercise_inventory(req, root, editor, viewer)

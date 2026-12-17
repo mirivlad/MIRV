@@ -66,6 +66,11 @@ test "$(runtime_sql -c "SELECT has_table_privilege(current_user,'mirv_kb.documen
 owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
 python3 tests/accounts-acl-smoke.py
 python3 tests/templates-smoke.py
+test "$(owner_sql -c 'SELECT count(*) FROM mirv_inv.assets')" = 0
+test "$(owner_sql -c 'SELECT count(*) FROM mirv_inv.history')" = 0
+test "$(owner_sql -c 'SELECT count(*)>0 FROM mirv_inv.requests')" = t
+test "$(owner_sql -c "SELECT has_function_privilege('mirv_runtime','mirv_inv.asset_json(uuid)','EXECUTE') OR has_function_privilege('mirv_runtime','mirv_inv.append_history(uuid,uuid,text)','EXECUTE')")" = f
+echo 'PASS: no orphan Inventory records after purge, request tombstones and private helper privileges'
 owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
 python3 tests/mcp-smoke.py
 owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"

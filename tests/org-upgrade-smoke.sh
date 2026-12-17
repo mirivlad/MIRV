@@ -7,6 +7,7 @@ old_schema=2
 if [[ "$old" == *:v0.2.1 ]]; then old_schema=14; fi
 if [[ "$old" == *:v0.2.2 ]]; then old_schema=15; fi
 if [[ "$old" == *:v0.3.0-rc.1 ]]; then old_schema=19; fi
+if [[ "$old" == *:v0.3.0 ]]; then old_schema=24; fi
 if [[ "$old" == *:v0.1.0-alpha.2 ]]; then old_schema=3; fi
 new="${MIRV_TEST_IMAGE:-mirv:foundation-smoke}"
 export MIRV_IMAGE="$old"
@@ -37,22 +38,44 @@ INSERT INTO mirv_kb.collections(id,org_id,name) VALUES ('30000000-0000-4000-8000
 INSERT INTO mirv_kb.documents(id,collection_id,title,body,revision) VALUES ('40000000-0000-4000-8000-000000000001','30000000-0000-4000-8000-000000000001','Legacy document','Preserve this content',1);
 INSERT INTO mirv_kb.revisions(document_id,revision,title,body,actor_id) VALUES ('40000000-0000-4000-8000-000000000001',1,'Legacy document','Preserve this content','10000000-0000-4000-8000-000000000001');
 INSERT INTO mirv.users(id,username,display_name) VALUES ('10000000-0000-4000-8000-000000000002','outsider','Outsider');
-INSERT INTO mirv_auth.integration_tokens(id,token_hash,user_id,org_id,label,expires_at) VALUES ('50000000-0000-4000-8000-000000000001',sha256(convert_to('synthetic-upgrade-token','UTF8')),'10000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000001','Legacy integration','2099-01-01T00:00:00Z');
+
 INSERT INTO mirv_kb.collections(id,custodian_id,name) VALUES ('30000000-0000-4000-8000-000000000002','10000000-0000-4000-8000-000000000001','Legacy detached');
 INSERT INTO mirv_kb.documents(id,collection_id,title,body,revision) VALUES ('40000000-0000-4000-8000-000000000002','30000000-0000-4000-8000-000000000002','Detached document','Keep private',1);
 INSERT INTO mirv_kb.revisions(document_id,revision,title,body,actor_id) VALUES ('40000000-0000-4000-8000-000000000002',1,'Detached document','Keep private','10000000-0000-4000-8000-000000000001');
 
 SQL
+  if [[ "$old_schema" -ge 23 ]]; then
+sql <<'SQL'
+INSERT INTO mirv_auth.integration_tokens(id,token_hash,user_id,org_id,scope_orgs,label,expires_at)
+VALUES ('50000000-0000-4000-8000-000000000001',sha256(convert_to('synthetic-upgrade-token','UTF8')),'10000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000001',ARRAY['20000000-0000-4000-8000-000000000001'::uuid],'Legacy integration',NULL);
+SQL
+  else
+sql <<'SQL'
+INSERT INTO mirv_auth.integration_tokens(id,token_hash,user_id,org_id,label,expires_at) VALUES ('50000000-0000-4000-8000-000000000001',sha256(convert_to('synthetic-upgrade-token','UTF8')),'10000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000001','Legacy integration','2099-01-01T00:00:00Z');
+SQL
+  fi
+fi
+if [[ "$old_schema" -ge 24 ]]; then
+sql <<'SQL'
+INSERT INTO mirv_dir.books(id,org_id) VALUES ('60000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000001');
+INSERT INTO mirv_dir.records(id,book_id,kind,name) VALUES ('70000000-0000-4000-8000-000000000001','60000000-0000-4000-8000-000000000001','location','Existing location');
+SQL
 fi
 export MIRV_IMAGE="$new"
 # Changing the image recreates app and migrate, while preserving the database.
 "${dc[@]}" up --no-build --pull never -d --wait --wait-timeout 120
-test "$(sql -c 'SELECT max(version) FROM public.mirv_schema_migrations')" = 24
+test "$(sql -c 'SELECT max(version) FROM public.mirv_schema_migrations')" = 25
 test "$(sql -c "SELECT count(*) FROM mirv.organizations WHERE name='Duplicate' AND archived_at IS NULL")" = 2
 test "$(sql -c 'SELECT count(*) FROM mirv.memberships')" = 2
 test "$(sql -c 'SELECT count(*) FROM mirv.audit_events')" = 2
 test "$(sql -c "SELECT count(*) FROM mirv.organizations WHERE id IN ('20000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000002')")" = 2
-test "$(sql -c 'SELECT count(*) FROM mirv_dir.records')" = 0
+test "$(sql -c 'SELECT count(*) FROM mirv_inv.assets')" = 0
+if [[ "$old_schema" -ge 24 ]]; then
+  test "$(sql -c "SELECT name FROM mirv_dir.records WHERE id='70000000-0000-4000-8000-000000000001'")" = 'Existing location'
+  test "$(sql -c "SELECT count(*) FROM mirv_auth.integration_tokens WHERE id='50000000-0000-4000-8000-000000000001' AND expires_at IS NULL AND scope_orgs=ARRAY['20000000-0000-4000-8000-000000000001'::uuid]")" = 1
+else
+  test "$(sql -c 'SELECT count(*) FROM mirv_dir.records')" = 0
+fi
 if [[ "$old_schema" -ge 14 ]]; then
   test "$(sql -c "SELECT body FROM mirv_kb.documents WHERE id='40000000-0000-4000-8000-000000000001'")" = 'Preserve this content'
   test "$(sql -c 'SELECT count(*) FROM mirv_kb.revisions')" = 2

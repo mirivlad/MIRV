@@ -1,6 +1,6 @@
 # ADR 0020 — Inventory and stock lifecycle
 
-Status: proposed for 0.4, initial UX prototype. TMS #136, #133.
+Status: accepted for initial Inventory backend, migration 025. Later lifecycle operations remain proposed. TMS #136, #133.
 
 ## Domain boundaries
 
@@ -61,3 +61,5 @@ asset card; (2) private schema, directory/purge integration, CRUD, archive/acces
 and history; (3) stock movements and lot accounting; (4) typed links to Runbooks,
 Vault, MirvMon and TMS; (5) REST/MCP, import/export and browser/upgrade tests.
 No inventory routes or schema will ship from the prototype alone.
+
+Initial implementation: see [Inventory API and lifecycle](../inventory.md). Detach clears live directory references while preserving the previous scope in private history; assignment never grants destination members source-only historical snapshots. Direct movement between two active organizations is a separate pending transaction.

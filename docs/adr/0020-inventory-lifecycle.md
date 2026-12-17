@@ -1,6 +1,6 @@
 # ADR 0020 — Inventory and stock lifecycle
 
-Status: accepted for initial Inventory backend, migration 025. Later lifecycle operations remain proposed. TMS #136, #133.
+Status: accepted for initial Inventory backend (025) and individual component composition/disposition (026). Lots and later lifecycle operations remain proposed. TMS #136, #133.
 
 ## Domain boundaries
 
@@ -34,8 +34,7 @@ sanitization event a guarantee that data was erased. Disposition is an explicit
 transaction, not a combination of implicit side effects from dropdown changes.
 
 A component may be installed in at most one parent, same organization, without
-cycles. Installation, removal, replacement and movement are atomic events; removal
-can return a component to stock. Lot issues/returns cannot produce negative
+cycles. Installation, removal, replacement and movement are atomic events; a component may move directly between physical hosts without a stock stop, or leave a host and be sold, transferred, recycled or marked lost in the same transaction. An installed component cannot be independently moved through the ordinary allocation dropdown. Initial composition is one level: server, PC, network device or peripheral hosts individual components. Nested assemblies and lot quantities are separate future work. Lot issues/returns cannot produce negative
 quantities. Preserve prior configuration, identity and history. Cross-organization
 movement needs source and target authorization, must clear or explicitly remap
 local directory refs; do not move external or secret records with the asset.
@@ -63,3 +62,18 @@ Vault, MirvMon and TMS; (5) REST/MCP, import/export and browser/upgrade tests.
 No inventory routes or schema will ship from the prototype alone.
 
 Initial implementation: see [Inventory API and lifecycle](../inventory.md). Detach clears live directory references while preserving the previous scope in private history; assignment never grants destination members source-only historical snapshots. Direct movement between two active organizations is a separate pending transaction.
+
+
+Migration 026: one self-referencing parent identity and deferred scope integrity
+enforce the composition; all operations share the existing organization lifecycle
+lock. Host and component versions advance together for composition events.
+Disposing an assembly requires an explicit decision (include or remove to
+warehouse/reserve/repair) and current version for every installed component.
+The transaction records the total price only at the device level; included
+components record participants and the parent reference, not a second price.
+Sanitization is a user-recorded claim, not verified erasure. Disposition leaves
+catalog history and does not imply accounting write-off or archive. Disposed
+and installed individual assets are excluded from the standalone stock view.
+Organization detach preserves composition inside the private pool; assigning
+the host assigns its attached components atomically, and destination history
+starts with assignment. No direct inter-organization movement in this slice.

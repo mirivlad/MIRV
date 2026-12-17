@@ -17,7 +17,7 @@ func kbError(w http.ResponseWriter, err error) {
 		case "42501":
 			failure(w, 403, "forbidden")
 			return
-		case "22023", "22P02", "22007", "22008", "23514":
+		case "22023", "22P02", "22007", "22008", "22003", "22P05", "23514":
 			failure(w, 400, "invalid_input")
 			return
 		case "23505":

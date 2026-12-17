@@ -69,7 +69,7 @@ python3 tests/templates-smoke.py
 test "$(owner_sql -c 'SELECT count(*) FROM mirv_inv.assets')" = 0
 test "$(owner_sql -c 'SELECT count(*) FROM mirv_inv.history')" = 0
 test "$(owner_sql -c 'SELECT count(*)>0 FROM mirv_inv.requests')" = t
-test "$(owner_sql -c "SELECT has_function_privilege('mirv_runtime','mirv_inv.asset_json(uuid)','EXECUTE') OR has_function_privilege('mirv_runtime','mirv_inv.append_history(uuid,uuid,text)','EXECUTE')")" = f
+test "$(owner_sql -c "SELECT has_function_privilege('mirv_runtime','mirv_inv.asset_json(uuid)','EXECUTE') OR has_function_privilege('mirv_runtime','mirv_inv.append_history(uuid,uuid,text)','EXECUTE') OR has_function_privilege('mirv_runtime','mirv_inv.write_base(bytea,uuid,uuid,text,integer,text,jsonb)','EXECUTE') OR has_function_privilege('mirv_runtime','mirv_inv.record_lifecycle(uuid,uuid,text,jsonb)','EXECUTE')")" = f
 echo 'PASS: no orphan Inventory records after purge, request tombstones and private helper privileges'
 owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
 python3 tests/mcp-smoke.py
@@ -86,6 +86,12 @@ node web/inventory-smoke.mjs
 if [[ "${MIRV_FIREFOX_SMOKE:-0}" = 1 ]]; then
  owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
  MIRV_INVENTORY_ENGINE=firefox node web/inventory-smoke.mjs
+fi
+owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
+node web/inventory-lifecycle-smoke.mjs
+if [[ "${MIRV_FIREFOX_SMOKE:-0}" = 1 ]]; then
+ owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
+ MIRV_INVENTORY_ENGINE=firefox node web/inventory-lifecycle-smoke.mjs
 fi
 source tests/restore-smoke.sh
 "${dc[@]}" stop db

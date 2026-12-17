@@ -1,4 +1,4 @@
-# Inventory — development slice (migration 025)
+# Inventory — development slice (migrations 025–026)
 
 The first live service covers individually identifiable assets only. It uses the
 existing Go service, PostgreSQL, organization membership, session authentication
@@ -22,8 +22,7 @@ Directory references never provide application access.
 Allocation (service/warehouse/reserve/repair), condition
 (unknown/working/faulty/irreparable), accounting (unrecorded/booked/written_off)
 and obsolescence (unknown/current/obsolete) are independent. Archiving only
-changes catalog visibility. Physical disposition is initially retained and
-cannot be changed by this API; dedicated dated disposition events will follow.
+changes catalog visibility. Physical disposition is changed only by the dedicated lifecycle transaction below; ordinary edits cannot change it.
 
 ## Session-authenticated API
 
@@ -83,6 +82,42 @@ restore, purge in both modes, reassignment, history isolation, database restore
 of a nonempty card and its history, and update from published 0.3.0. No production
 deployment. See tests/inventory_smoke.py.
 
+## Component composition and disposition (026)
+
+- GET /inventory/assets/{id}/components?offset=0: installed cards, including
+  archived members; authorized parent scope only. GET /inventory/assets/{id}/targets?q=&offset=0:
+  active retained physical host candidates in the component's organization.
+- POST /inventory/lifecycle: org_id, id, action, version, request_key, fields.
+  Current owner/admin/editor only; CSRF and transaction lock are shared with CRUD.
+  For action move, use target_id + target_version for installation/direct
+  movement, or allocation (warehouse/reserve/repair) for removal. An attached
+  component requires source_version, even when it is disposed of. Both host
+  versions and the component version advance for a direct move, with audited
+  source/target labels. No temporary stock state or duplicate asset.
+- For action dispose, fields disposition (sold/transferred/recycled/lost), date
+  (YYYY-MM-DD), recipient (required for sold/transferred), optional price as a
+  nonnegative decimal string with three-letter currency, document reference,
+  notes, sanitization (not_recorded/recorded/not_applicable). Price is allowed
+  only for sale. A sold/otherwise disposed card stays in the catalog and its
+  history, without automatic accounting write-off or archive. Sanitization
+  records a claim, not an actual erasure operation. No attachment upload in
+  this event yet.
+- For disposal of assembled equipment, fields.children contains every installed
+  component's id, version and decision (include, warehouse, reserve, repair).
+  A missing/extra/stale or archived child aborts the whole operation, including
+  any earlier child changes. The amount is the total, recorded only once;
+  included child history references the host and disposition, not another sale
+  amount. No implicit sale/transfer of Vault or external links.
+- A detached private assembly remains connected. Assigning the host assigns the
+  full assembly in the same transaction; an attached child cannot be assigned
+  separately. Old history remains scoped to the former custodian and the
+  destination receives only new assignment revisions.
+- Physical composition is one level: servers, PCs, network equipment and
+  peripherals can contain individual component cards. Installed cards display
+  the host as their placement and cannot be independently edited into stock.
+  A host in storage is an asset; installed components are not counted as loose
+  stock. Stock lots and multi-level assemblies are not implemented here.
+
 The browser UI exposes the active/archive catalog, local organization filters
 (including the private unassigned pool), type/allocation filters and search,
 card details and revision snapshots, creation/editing, archive/restore and
@@ -95,8 +130,5 @@ Changes to a card require the current version and an idempotency key.
 The live browser regression suite is web/inventory-smoke.mjs, called by
 tests/compose-smoke.sh (Firefox additionally with MIRV_FIREFOX_SMOKE=1).
 
-Still pending: explicit cross-organization transfers between active
-organizations, stock lots and
-component installation/removal, sale/transfer/recycle records, typed external
-links and MCP tools. Future ownership changes and new references must extend
+Still pending: explicit cross-organization transfers between active organizations, stock lots, nested assemblies if needed, specialized software/licensing fields, document attachments for disposition events, typed external links and MCP tools. Future ownership changes and new references must extend
 the purge and backup contracts, not bypass them.

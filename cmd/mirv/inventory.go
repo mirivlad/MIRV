@@ -12,6 +12,9 @@ func (s *identity) registerInventory(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/inventory/assets/{id}", s.inventoryDetail)
 	mux.HandleFunc("GET /api/v1/inventory/assets/{id}/history", s.inventoryDetail)
 	mux.HandleFunc("POST /api/v1/inventory/write", s.inventoryWrite)
+	mux.HandleFunc("GET /api/v1/inventory/assets/{id}/components", s.inventoryRelated)
+	mux.HandleFunc("GET /api/v1/inventory/assets/{id}/targets", s.inventoryRelated)
+	mux.HandleFunc("POST /api/v1/inventory/lifecycle", s.inventoryLifecycle)
 }
 
 func (s *identity) inventoryList(w http.ResponseWriter, r *http.Request) {
@@ -100,6 +103,54 @@ func (s *identity) inventoryWrite(w http.ResponseWriter, r *http.Request) {
 	}
 	var out json.RawMessage
 	if err = s.pool.QueryRow(r.Context(), "SELECT mirv_inv.write($1,$2::uuid,$3::uuid,$4,$5,$6,$7::jsonb)", digest, in.OrgID, id, in.Action, in.Version, in.Key, fields).Scan(&out); err != nil {
+		kbError(w, err)
+		return
+	}
+	jsonResponse(w, 200, out)
+}
+
+func (s *identity) inventoryRelated(w http.ResponseWriter, r *http.Request) {
+	_, digest, ok := s.session(w, r)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	offset, valid := pageOffset(r)
+	query := r.URL.Query().Get("q")
+	if !valid || !orgIDPattern.MatchString(id) || len([]rune(query)) > 255 || strings.ContainsRune(query, 0) {
+		failure(w, 400, "invalid_input")
+		return
+	}
+	var out json.RawMessage
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_inv.related($1,$2::uuid,$3,$4,$5)", digest, id, strings.HasSuffix(r.URL.Path, "/targets"), query, offset).Scan(&out); err != nil {
+		kbError(w, err)
+		return
+	}
+	jsonResponse(w, 200, out)
+}
+
+func (s *identity) inventoryLifecycle(w http.ResponseWriter, r *http.Request) {
+	if !s.mutation(w, r) {
+		return
+	}
+	_, digest, ok := s.session(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		OrgID   string          `json:"org_id"`
+		ID      string          `json:"id"`
+		Action  string          `json:"action"`
+		Version int             `json:"version"`
+		Key     string          `json:"request_key"`
+		Fields  json.RawMessage `json:"fields"`
+	}
+	if decodeJSONLimit(w, r, &in, 1048576) != nil || !orgIDPattern.MatchString(in.OrgID) || !orgIDPattern.MatchString(in.ID) || !keyPattern.MatchString(in.Key) || in.Version < 1 || in.Version >= 2147483647 || len(in.Fields) == 0 {
+		failure(w, 400, "invalid_input")
+		return
+	}
+	var out json.RawMessage
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_inv.lifecycle($1,$2::uuid,$3::uuid,$4,$5,$6,$7::jsonb)", digest, in.OrgID, in.ID, in.Version, in.Key, in.Action, in.Fields).Scan(&out); err != nil {
 		kbError(w, err)
 		return
 	}

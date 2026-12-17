@@ -96,3 +96,5 @@ exercise_directory(req, root, editor, viewer)
 
 from inventory_smoke import exercise_inventory
 exercise_inventory(req, root, editor, viewer)
+from inventory_composition_smoke import exercise_composition
+exercise_composition(req, root, editor, viewer)

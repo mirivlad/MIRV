@@ -72,3 +72,21 @@
 .inv-fieldset textarea{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:8px 11px;resize:vertical}
 .inv-ref>label{font-weight:600;font-size:13px}
 .inv-filters select,.inv-form-grid select,.inv-fieldset>label select,.inv-fieldset textarea{font-weight:400}
+.inv-composition{padding:14px 20px;border-top:1px solid var(--line);min-width:0}
+.inv-composition-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.inv-composition h3{margin:0;font-size:15px}
+.inv-component-list{list-style:none;padding:0;margin:10px 0 0}
+.inv-component-list li{display:flex;justify-content:space-between;align-items:center;gap:10px;overflow-wrap:anywhere;padding:10px 0;border-top:1px solid var(--line)}
+.inv-target{display:grid;gap:8px;margin-top:12px}
+.inv-target-search{display:flex;gap:6px;align-items:center}
+.inv-target-search input{flex:1}
+.inv-target label,.inv-child-choices label{display:grid;gap:6px;font-size:13px;font-weight:600;min-width:0}
+.inv-target select,.inv-child-choices select{font-weight:400}
+.inv-child-choices{display:grid;gap:10px;margin:12px 0}
+.inv-child-choices label{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:center;overflow-wrap:anywhere}
+.inv-event{padding:10px 0;border-bottom:1px solid var(--line)}
+.inv-event-children{overflow-wrap:anywhere}
+@media(max-width:480px){.inv-composition{padding:12px}.inv-component-list li{align-items:start;flex-direction:column}.inv-child-choices label{grid-template-columns:1fr}}
+.inv-detail-head>.row-actions{min-width:0;max-width:100%;flex-wrap:wrap}
+.inv-detail-head>.row-actions button{max-width:100%;white-space:normal}
+@media(max-width:780px){.inv-detail-head>.row-actions{justify-content:flex-start}}

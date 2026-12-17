@@ -64,7 +64,7 @@ fi
 export MIRV_IMAGE="$new"
 # Changing the image recreates app and migrate, while preserving the database.
 "${dc[@]}" up --no-build --pull never -d --wait --wait-timeout 120
-test "$(sql -c 'SELECT max(version) FROM public.mirv_schema_migrations')" = 30
+test "$(sql -c 'SELECT max(version) FROM public.mirv_schema_migrations')" = 31
 test "$(sql -c "SELECT count(*) FROM mirv.organizations WHERE name='Duplicate' AND archived_at IS NULL")" = 2
 test "$(sql -c 'SELECT count(*) FROM mirv.memberships')" = 2
 test "$(sql -c 'SELECT count(*) FROM mirv.audit_events')" = 2

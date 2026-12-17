@@ -102,3 +102,5 @@ from stock_smoke import exercise_stock
 exercise_stock(req, root, editor, viewer)
 from inventory_transfer_smoke import exercise_transfer
 exercise_transfer(req, root, editor, viewer)
+from inventory_software_smoke import exercise_software
+exercise_software(req, root, editor, viewer)

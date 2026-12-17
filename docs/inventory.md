@@ -185,3 +185,17 @@ remain scoped separately. Users who can access the current card and former
 organization can see its earlier history; destination-only users see only their
 authorized snapshots. No new access to former personnel or historical notes is
 granted by the transfer. Current card notes travel with the equipment.
+
+## Software and licenses (031)
+
+Software assets support optional software_version, license_type, license_seats
+(positive integer up to 1000000, API string), license_until (ISO date or null).
+Metadata is included in current cards and all subsequent history snapshots.
+Missing keys on older clients' updates preserve the existing software values.
+Explicit null clears a value; non-software assets cannot have these fields.
+The fields describe entitlement, not activation keys or actual installed seats.
+License keys belong in Vault. GET /inventory/software/expiring returns up to
+100 accessible retained, non-archived assets with an expired or next-30-day
+expiry, oldest first; the Overview links directly to the asset. A null date
+does not generate a reminder. Software associations with devices are a separate
+typed-links feature; staff assignment uses the existing optional reference.

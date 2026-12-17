@@ -9,6 +9,7 @@ import (
 
 func (s *identity) registerInventory(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/inventory/assets", s.inventoryList)
+	mux.HandleFunc("GET /api/v1/inventory/software/expiring", s.softwareExpiring)
 	mux.HandleFunc("GET /api/v1/inventory/assets/{id}", s.inventoryDetail)
 	mux.HandleFunc("GET /api/v1/inventory/assets/{id}/history", s.inventoryDetail)
 	mux.HandleFunc("POST /api/v1/inventory/write", s.inventoryWrite)
@@ -160,6 +161,19 @@ func (s *identity) inventoryLifecycle(w http.ResponseWriter, r *http.Request) {
 		query = "SELECT mirv_inv.transfer($1,$2::uuid,$3::uuid,$4,$5,$6,$7::jsonb)"
 	}
 	if err := s.pool.QueryRow(r.Context(), query, digest, in.OrgID, in.ID, in.Version, in.Key, in.Action, in.Fields).Scan(&out); err != nil {
+		kbError(w, err)
+		return
+	}
+	jsonResponse(w, 200, out)
+}
+
+func (s *identity) softwareExpiring(w http.ResponseWriter, r *http.Request) {
+	_, digest, ok := s.session(w, r)
+	if !ok {
+		return
+	}
+	var out json.RawMessage
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_inv.expiring_software($1)", digest).Scan(&out); err != nil {
 		kbError(w, err)
 		return
 	}

@@ -109,3 +109,9 @@ to receiving stock. Both scopes require write rights, versions are checked, and
 former directory references are cleared. Outgoing and incoming history remains
 scoped to authorized organizations; the current card and its technical notes
 are retained. No paperwork or new cross-organization directory grants.
+
+Migration 031 extends the software kind with optional version, free-text
+license type, entitlement seat count and expiry. Metadata follows identity,
+history, transfer, purge and restore. Expiry is a read-only ACL-filtered
+Overview warning, not a change to the asset's independent lifecycle.
+No activation keys in this model; actual installations are separate links.

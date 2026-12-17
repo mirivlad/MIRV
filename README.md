@@ -4,12 +4,12 @@
 Free, self-hosted infrastructure memory for administrators of multiple organizations.
 Not an ITSM, RMM or monitoring replacement.
 
-**Status:** 0.1 Foundation preview is published. The main branch contains the upcoming 0.2 Runbooks milestone. This is early-stage software, not a mature production release.
+**Status:** 0.3.0 is published. The inventory-0.4 branch prepares the 0.4 Inventory milestone; see the [candidate notes](docs/release-0.4.0-rc.1.md). This is early-stage software, not a mature production release.
 
 - Inventory: assets, components, lifecycle, software and licenses.
 - Runbooks: Markdown documentation, attachments, revisions and search.
-- Vault: independent password manager integration, references only.
-- Identity: optional OIDC and independent local emergency login.
+- Vault: integrated encrypted secrets with record-level permissions and references.
+- Identity: local accounts and an integrated OAuth/OIDC provider.
 - Integrations: MirvMon, TMS; later BackupHub and ChimePort.
 
 See [architecture](docs/architecture.md), [deployment](docs/deployment.md), [decisions](docs/adr/README.md), [design system](docs/design.md), [roadmap](docs/roadmap.md) and [AGENTS.md](AGENTS.md).

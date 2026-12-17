@@ -106,3 +106,5 @@ from inventory_software_smoke import exercise_software
 exercise_software(req, root, editor, viewer)
 from inventory_exchange_smoke import exercise_exchange
 exercise_exchange(req, root, editor, viewer)
+from inventory_links_smoke import exercise_links
+exercise_links(req, root, editor, viewer)

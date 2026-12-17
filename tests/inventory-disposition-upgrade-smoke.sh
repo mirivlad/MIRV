@@ -24,5 +24,5 @@ printf '{"username":"rootadmin","password":"%s"}' "$MIRV_TEST_ADMIN_PASSWORD" | 
 python3 tests/inventory_disposition_upgrade.py before "$state"
 export MIRV_IMAGE="$new"
 "${dc[@]}" up --no-build --pull never -d --wait --wait-timeout 120
-test "$(sql -c 'SELECT max(version) FROM public.mirv_schema_migrations')" = 33
+test "$(sql -c 'SELECT max(version) FROM public.mirv_schema_migrations')" = 34
 python3 tests/inventory_disposition_upgrade.py after "$state"

@@ -132,7 +132,7 @@ Changes to a card require the current version and an idempotency key.
 The live browser regression suite is web/inventory-smoke.mjs, called by
 tests/compose-smoke.sh (Firefox additionally with MIRV_FIREFOX_SMOKE=1).
 
-Still pending: nested assemblies if needed, specialized software/licensing fields, typed external links and MCP tools. Future ownership changes and new references must extend
+Still pending: nested assemblies if needed, external integration links and discovery. Future ownership changes and new references must extend
 the purge and backup contracts, not bypass them.
 
 ## Materials and lots (028)
@@ -229,3 +229,32 @@ See [MCP tools](mcp.md). Explicit organization's token scope is checked before
 using shared Inventory services; private custody is not exposed. Both
 organizations are checked for transfers and historical scopes are filtered
 before paging.
+
+## Related records (034)
+
+GET /inventory/assets/{id}/links lists currently accessible typed relationships;
+GET /inventory/assets/{id}/link-targets?kind=asset|runbook|vault&q=&offset=
+lists searchable candidates. POST /inventory/link accepts id, version,
+target_id, target_version (required for a software/device relationship; null
+otherwise), kind, action add/remove and request_key. The source must be a
+retained active asset and the actor must have write access. Links to software
+are bidirectional between a software card and a supported device, in the same
+organization. Runbooks may be in the same organization or an authorized
+standalone collection. Vault metadata is available only in the same org with
+explicit metadata permission; opening the existing Vault dialog does not
+reveal anything automatically.
+
+A link never grants access or copies a password. Titles and IDs of inaccessible
+targets are not returned, including after ACL changes or organization transfer.
+Historically visible asset snapshots record only a generic link change,
+without the target's title or ID. A hidden relationship is retained if its
+target was merely archived or moves out of scope, and can become visible again
+if restored to compatible scope. Permanent removal of either object deletes
+only link rows, not any other object. Source and related asset versions advance
+on an explicit link change. The current seat entitlement is informational;
+software/device associations record actual placements, do not enforce a
+licensing policy and do not install software.
+
+MCP supports list_asset_links and write_asset_link for software and Runbooks,
+with both credential scope and live ACL required (outside scope for standalone
+Runbooks). Vault links are deliberately excluded entirely from MCP.

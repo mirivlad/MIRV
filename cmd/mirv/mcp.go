@@ -237,6 +237,17 @@ type mcpLifecycle struct {
 	Fields  map[string]any `json:"fields"`
 }
 
+type mcpLinkWrite struct {
+	OrgID         string `json:"org_id"`
+	ID            string `json:"id"`
+	Version       int    `json:"version"`
+	TargetID      string `json:"target_id"`
+	TargetVersion *int64 `json:"target_version,omitempty" jsonschema:"Required for a software/device relationship"`
+	Kind          string `json:"kind" jsonschema:"asset or runbook"`
+	Action        string `json:"action" jsonschema:"add or remove"`
+	Key           string `json:"request_key"`
+}
+
 func mcpAdd[T any](s *identity, server *mcp.Server, name, action, description string, write bool) {
 	closed := false
 	destructive := write && strings.HasPrefix(action, "inventory.")
@@ -254,6 +265,9 @@ func mcpAdd[T any](s *identity, server *mcp.Server, name, action, description st
 			query := "SELECT mirv_kb.integration_call($1,$2,$3::jsonb)"
 			if strings.HasPrefix(action, "inventory.") {
 				query = "SELECT mirv_inv.integration_call($1,$2,$3::jsonb)"
+			}
+			if action == "inventory.links" || action == "inventory.link_write" {
+				query = "SELECT mirv_inv.integration_links($1,$2,$3::jsonb)"
 			}
 			err = s.pool.QueryRow(ctx, query, access.digest, action, payload).Scan(&out)
 			if err != nil {
@@ -287,8 +301,10 @@ func (s *identity) mcpServer(write bool) *mcp.Server {
 	mcpAdd[mcpInventoryID](s, server, "list_asset_history", "inventory.history", "Read authorized historical snapshots; page size 100.", false)
 	mcpAdd[mcpInventoryID](s, server, "list_asset_components", "inventory.components", "List installed components of a host.", false)
 	mcpAdd[mcpStockList](s, server, "list_stock", "inventory.stock", "Search quantitative stock, optionally low balances.", false)
+	mcpAdd[mcpInventoryID](s, server, "list_asset_links", "inventory.links", "List authorized software/device and Runbook links. Vault links are not exposed.", false)
 	mcpAdd[mcpStockView](s, server, "get_stock", "inventory.stock_detail", "Read quantitative stock item, lots or history.", false)
 	if write {
+		mcpAdd[mcpLinkWrite](s, server, "write_asset_link", "inventory.link_write", "Add or remove software/device or Runbook link. Use current source version, target asset version if applicable, and request key.", true)
 		mcpAdd[mcpInventoryWrite](s, server, "write_asset", "inventory.write", "Create, update, archive or restore an asset. Fields are strings or null. Use current version and unique request key.", true)
 		mcpAdd[mcpLifecycle](s, server, "asset_lifecycle", "inventory.lifecycle", "Move a component, record disposition or transfer assets to another allowed organization; exact fields and current versions required.", true)
 		mcpAdd[mcpInventoryWrite](s, server, "write_stock", "inventory.stock_write", "Create/update or receive, consume, return, move, adjust, extract, dispose, archive or restore a material. Decimal quantities are strings; supply current version and request key.", true)

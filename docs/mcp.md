@@ -83,3 +83,10 @@ allowed by the credential for cross-organization operations, in addition to
 live user rights. History is pre-filtered by credential scope before paging.
 All calls use the same validated database services and are audited. No Vault
 secret values are exposed.
+
+Migration 034 adds list_asset_links and write_asset_link. They accept explicit
+org_id and id plus version, target_id, target_version (for software/device),
+kind asset/runbook, action add/remove, and request_key for mutation. Both source
+and target scope must allow access; standalone Runbooks require outside scope.
+Vault links (even labels) are deliberately excluded from MCP. The tool catalog
+now has 14 read tools and 25 tools with a writable credential.

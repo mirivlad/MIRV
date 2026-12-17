@@ -90,3 +90,12 @@
 .inv-detail-head>.row-actions{min-width:0;max-width:100%;flex-wrap:wrap}
 .inv-detail-head>.row-actions button{max-width:100%;white-space:normal}
 @media(max-width:780px){.inv-detail-head>.row-actions{justify-content:flex-start}}
+
+/* Related-record picker: consistent label/field spacing and one search row. */
+.inv-link-fieldset{display:grid;gap:12px}
+.inv-link-fieldset p{margin:0}
+.inv-link-search{display:grid;gap:6px;min-width:0}
+.inv-link-search>label{margin:0;font-size:13px;font-weight:600}
+.inv-link-search-row{display:flex;align-items:center;gap:8px;min-width:0}
+.inv-link-search-row input{min-width:0;flex:1}
+.inv-link-search-row button{flex:none}

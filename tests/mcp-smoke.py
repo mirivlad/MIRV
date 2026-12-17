@@ -52,8 +52,8 @@ def call(t,name,args,error=False):
     assert not x["result"].get("isError"),(name,x)
     return json.loads(x["result"]["content"][0]["text"])
 r=ro["token"];w=rw["token"]
-assert len(rpc(r,"tools/list")["result"]["tools"])==13
-assert len(rpc(w,"tools/list")["result"]["tools"])==23
+assert len(rpc(r,"tools/list")["result"]["tools"])==14
+assert len(rpc(w,"tools/list")["result"]["tools"])==25
 assert [x["id"] for x in call(r,"list_collections",{})]==[ca]
 assert call(r,"get_document",{"id":da})["body"]=="synthetic text A"
 call(r,"get_document",{"id":db},True)
@@ -89,6 +89,13 @@ assert call(r,"list_stock",{"org_id":a,"q":"MCP cables"})[0]["id"]==mat
 call(w,"write_stock",{**received,"action":"move","version":2,"request_key":"mcp-stock-cross","fields":{"quantity":"1","target_org_id":b}},True)
 call(w,"write_stock",{**received,"action":"consume","version":2,"request_key":"mcp-stock-overdraw","fields":{"quantity":"11"}},True)
 assert call(r,"get_stock",{"org_id":a,"id":mat})["quantity"] in ("10.500","10.5")
+linked=call(w,"write_asset",{**card,"request_key":"mcp-linked-asset"})["id"]
+link_args={"org_id":a,"id":linked,"version":1,"target_id":da,"kind":"runbook","action":"add","request_key":"mcp-link"}
+assert call(w,"write_asset_link",link_args)==call(w,"write_asset_link",link_args)
+assert [x["target_id"] for x in call(r,"list_asset_links",{"org_id":a,"id":linked})]==[da]
+call(w,"write_asset_link",{**link_args,"target_id":db,"version":2,"request_key":"mcp-link-cross"},True)
+call(w,"write_asset_link",{**link_args,"action":"remove","version":2,"request_key":"mcp-link-remove"})
+assert not call(r,"list_asset_links",{"org_id":a,"id":linked})
 print("PASS: Inventory MCP scoped assets, history, stock, idempotency and cross-org write denial")
 assert all("token" not in x and "token_hash" not in x for x in api("/integrations/tokens"))
 # OAuth uses the same isolated organization and MCP tools.
@@ -142,13 +149,13 @@ tokens=json.loads(exchange("/oauth/token",200,form)[0])
 exchange("/oauth/token",400,form)
 access=tokens["access_token"];refresh=tokens["refresh_token"]
 init(access)
-assert len(rpc(access,"tools/list")["result"]["tools"])==23
+assert len(rpc(access,"tools/list")["result"]["tools"])==25
 assert call(access,"get_document",{"id":da})["body"]=="synthetic text A"
 call(access,"get_document",{"id":db},True)
 refresh_form={"grant_type":"refresh_token","client_id":cid,"resource":resource,"refresh_token":refresh,"scope":"runbooks:read"}
 rotated=json.loads(exchange("/oauth/token",200,refresh_form)[0])
 rpc(access,"tools/list",status=401)
-assert len(rpc(rotated["access_token"],"tools/list")["result"]["tools"])==13
+assert len(rpc(rotated["access_token"],"tools/list")["result"]["tools"])==14
 exchange("/oauth/token",400,refresh_form)
 rpc(rotated["access_token"],"tools/list",status=401)
 # Revoke a separate OAuth grant through settings and verify refresh is blocked.

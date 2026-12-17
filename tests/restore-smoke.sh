@@ -16,6 +16,7 @@ INSERT INTO mirv_dir.records(id,book_id,kind,name) VALUES ('60000000-0000-4000-8
 INSERT INTO mirv_dir.records(book_id,kind,name,parent_id) VALUES ('50000000-0000-4000-8000-000000000001','staff','Backup employee','60000000-0000-4000-8000-000000000001');
 INSERT INTO mirv_inv.assets(id,org_id,name,kind,allocation,condition,accounting,dir_book_id,department_id) VALUES ('70000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000001','Backup asset','pc','reserve','working','written_off','50000000-0000-4000-8000-000000000001','60000000-0000-4000-8000-000000000001');
 SELECT mirv_inv.append_history('70000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000001','create');
+INSERT INTO mirv_inv.links(asset_id,document_id,created_by) VALUES ('70000000-0000-4000-8000-000000000001','40000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000001');
 INSERT INTO mirv_inv.assets(id,org_id,name,kind,allocation,parent_id) VALUES ('70000000-0000-4000-8000-000000000002','20000000-0000-4000-8000-000000000001','Backup component','component','service','70000000-0000-4000-8000-000000000001');
 SELECT mirv_inv.append_history('70000000-0000-4000-8000-000000000002','10000000-0000-4000-8000-000000000001','component_move');
 INSERT INTO mirv_inv.stock_items(id,org_id,name,unit,minimum) VALUES ('80000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000001','Backup cable','meter',10);
@@ -46,6 +47,8 @@ test "$(restored -c "SELECT snapshot->>'parent_id' FROM mirv_inv.history WHERE a
 test "$(restored -c "SELECT mirv_inv.stock_json('80000000-0000-4000-8000-000000000001')->>'quantity'")" = '12.345'
 test "$(restored -c "SELECT data->>'quantity' FROM mirv_inv.stock_events WHERE item_id='80000000-0000-4000-8000-000000000001'")" = '20'
 echo 'PASS: quantitative stock balance, lot and event restored'
+test "$(restored -c "SELECT count(*) FROM mirv_inv.links WHERE document_id='40000000-0000-4000-8000-000000000001'")" = 1
+echo 'PASS: non-empty typed link restored'
 echo 'PASS: non-empty Inventory record, composition, directory reference and history restored'
 echo 'PASS: organization directory relationships preserved by dump/restore'
 echo 'PASS: non-empty attachment content preserved by dump/restore'

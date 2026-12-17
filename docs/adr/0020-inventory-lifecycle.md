@@ -122,3 +122,11 @@ transaction. Preview rolls back; batch request fingerprints guard exact retries.
 No matching/updating by display name, silent merges, or automatic recreation of
 assemblies, directory references and stock lots. Excelize is pinned in go.mod;
 XLSX cells are literal strings and formula imports are rejected.
+
+Migration 034 stores typed links by immutable IDs. Foreign keys cascade link
+rows only when a linked object is permanently removed; no other object is
+deleted. Live source and target authorization is checked separately, including
+the Vault metadata grant and Runbooks restrictions. Former/inaccessible targets
+are absent from results, not exposed by historical snapshots. Software/device
+links are bidirectional; no license enforcement or automatic installation.
+MCP requires the token's scope on both ends and excludes Vault links.

@@ -199,3 +199,26 @@ License keys belong in Vault. GET /inventory/software/expiring returns up to
 expiry, oldest first; the Overview links directly to the asset. A null date
 does not generate a reminder. Software associations with devices are a separate
 typed-links feature; staff assignment uses the existing optional reference.
+
+## Portable asset table exchange (032)
+
+The asset list opens Import / export, with a specific organization selected.
+GET /inventory/export?org=UUID&format=csv|xlsx exports up to 1000 retained,
+active standalone cards (including loose components), using portable field
+names. It is not a full backup: assemblies, archived/disposed records,
+directory references, organization identifiers, stock lots and history are
+intentionally excluded. CSV is UTF-8 with BOM; cells potentially interpreted
+as formulas are prefixed with an apostrophe. XLSX uses literal text cells.
+An empty export is usable as a header template.
+
+POST /inventory/import accepts org_id, request_key, format, base64 data,
+preview (boolean). A single sheet or CSV with unique supported headers must
+contain name and kind. Optional portable columns match asset write fields;
+dates are ISO text. CSV comma or semicolon delimiters are accepted. Formula
+cells in XLSX are rejected. Limits: 1000 records, 6 MiB decoded file, 32 MiB
+uncompressed workbook, 4000 characters per cell (field-specific validation
+still applies). Import creates new cards only, using existing ACL, validation,
+versioning and audit. Preview executes the same transaction and rolls it back;
+one invalid row rolls back the entire import. Exact commit replay returns the
+original count, changed contents under the same key conflict. Readers may
+export, but only editors/admins/owners may import.

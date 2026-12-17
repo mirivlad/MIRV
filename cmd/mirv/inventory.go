@@ -9,6 +9,8 @@ import (
 
 func (s *identity) registerInventory(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/inventory/assets", s.inventoryList)
+	mux.HandleFunc("GET /api/v1/inventory/export", s.exportCards)
+	mux.HandleFunc("POST /api/v1/inventory/import", s.importCards)
 	mux.HandleFunc("GET /api/v1/inventory/software/expiring", s.softwareExpiring)
 	mux.HandleFunc("GET /api/v1/inventory/assets/{id}", s.inventoryDetail)
 	mux.HandleFunc("GET /api/v1/inventory/assets/{id}/history", s.inventoryDetail)

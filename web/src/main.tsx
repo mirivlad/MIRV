@@ -41,11 +41,11 @@ function Icon({name}:{name:string}){return <svg aria-hidden="true" width="18" he
 function Brand(){return <div className="brand"><img src="/mark.svg" alt="" width="38" height="38"/><div><strong>M.I.R.V.</strong><small>Built to remember.</small></div></div>}
 function pref<T extends string>(key:string,options:readonly T[],fallback:T):T{try{const v=localStorage.getItem(key);return options.includes(v as T)?v as T:fallback}catch{return fallback}}
 function remember(key:string,value:string){try{localStorage.setItem(key,value)}catch{/* storage unavailable */}}
-class APIError extends Error{constructor(readonly status:number,code:string){super(code)}}
+class APIError extends Error{constructor(readonly status:number,code:string,readonly row?:string){super(code)}}
 async function api<T>(path:string,body?:object):Promise<T>{
  const response=await fetch('/api/v1'+path,{credentials:'same-origin',cache:'no-store',...(body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-MIRV-CSRF':'1'},body:JSON.stringify(body)})});
  const data=await response.json().catch(()=>null);
- if(!response.ok)throw new APIError(response.status,data?.error||'unavailable');
+ if(!response.ok)throw new APIError(response.status,data?.error||'unavailable',data?.row);
  return data as T;
 }
 function App(){

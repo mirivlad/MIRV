@@ -115,3 +115,10 @@ license type, entitlement seat count and expiry. Metadata follows identity,
 history, transfer, purge and restore. Expiry is a read-only ACL-filtered
 Overview warning, not a change to the asset's independent lifecycle.
 No activation keys in this model; actual installations are separate links.
+
+Migration 032 provides bounded CSV/XLSX portable-card exchange, not a backup.
+Imports go through the existing asset CRUD ACL/validation/history in a single
+transaction. Preview rolls back; batch request fingerprints guard exact retries.
+No matching/updating by display name, silent merges, or automatic recreation of
+assemblies, directory references and stock lots. Excelize is pinned in go.mod;
+XLSX cells are literal strings and formula imports are rejected.

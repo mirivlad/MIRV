@@ -111,6 +111,12 @@ if [[ "${MIRV_FIREFOX_SMOKE:-0}" = 1 ]]; then
  owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
  MIRV_INVENTORY_ENGINE=firefox node web/inventory-software-smoke.mjs
 fi
+owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
+node web/inventory-exchange-smoke.mjs
+if [[ "${MIRV_FIREFOX_SMOKE:-0}" = 1 ]]; then
+ owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
+ MIRV_INVENTORY_ENGINE=firefox node web/inventory-exchange-smoke.mjs
+fi
 source tests/restore-smoke.sh
 "${dc[@]}" stop db
 test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$base/readyz")" = 503

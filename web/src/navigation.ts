@@ -7,7 +7,7 @@ export const assetKinds=['server','pc','network','peripheral','vm','software','c
 export const assetAllocations=['service','warehouse','reserve','repair'] as const;
 export type AssetKind=typeof assetKinds[number];
 export type AssetAllocation=typeof assetAllocations[number];
-export type InventoryRoute={asset:string;kind:AssetKind|'';allocation:AssetAllocation|'';query:string;offset:number;history:boolean;historyOffset:number};
+export type InventoryRoute={asset:string;kind:AssetKind|'';allocation:AssetAllocation|'';query:string;offset:number;history:boolean;historyOffset:number;materials?:boolean;material?:string;materialView?:'lots'|'history';low?:boolean};
 export const emptyInventory=():InventoryRoute=>({asset:'',kind:'',allocation:'',query:'',offset:0,history:false,historyOffset:0});
 export type Route={page:Page;scope:string;archive:boolean;kind:DirectoryKind;runbook:RunbookRoute;inventory:InventoryRoute};
 const pages:Page[]=['overview','organizations','settings','runbooks','accounts','directory','vault','inventory','stock'];
@@ -26,7 +26,7 @@ export function parseRoute(hash:string):Route{
  if(page==='inventory'||page==='stock'){
   const asset=id(p.get('asset')),k=p.get('type') as AssetKind,a=p.get('allocation') as AssetAllocation;
   result.archive=p.get('archive')==='1';
-  result.inventory={asset,kind:assetKinds.includes(k)?k:'',allocation:assetAllocations.includes(a)&&(page!=='stock'||a==='warehouse'||a==='reserve')?a:'',query:Array.from(p.get('q')||'').slice(0,255).join(''),offset:offset(p.get('offset')),history:!!asset&&p.get('view')==='history',historyOffset:asset?offset(p.get('historyOffset')):0};
+  result.inventory={asset,materials:page==='stock'&&p.get('mode')==='materials',material:page==='stock'&&p.get('mode')==='materials'?id(p.get('material')):'',materialView:p.get('view')==='history'?'history':'lots',low:p.get('low')==='1',kind:assetKinds.includes(k)?k:'',allocation:assetAllocations.includes(a)&&(page!=='stock'||a==='warehouse'||a==='reserve')?a:'',query:Array.from(p.get('q')||'').slice(0,255).join(''),offset:offset(p.get('offset')),history:!!asset&&p.get('view')==='history',historyOffset:asset?offset(p.get('historyOffset')):0};
  }
  if(page==='runbooks'){
   const document=id(p.get('document')),collection=id(p.get('collection')),requested=p.get('screen');
@@ -42,6 +42,7 @@ export function routeHash(route:Route){
  if(route.page==='directory'&&route.kind!=='staff')params.set('kind',route.kind);
  if(route.page==='inventory'||route.page==='stock'){
   const r=route.inventory;
+  if(route.page==='stock'&&r.materials){params.set('mode','materials');if(r.material){params.set('material',r.material);if(r.materialView==='history')params.set('view','history')}if(r.low)params.set('low','1')}
   if(r.kind)params.set('type',r.kind);
   if(r.allocation)params.set('allocation',r.allocation);
   if(r.query)params.set('q',r.query);

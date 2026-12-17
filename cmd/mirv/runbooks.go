@@ -26,6 +26,9 @@ func kbError(w http.ResponseWriter, err error) {
 		case "M0010":
 			failure(w, 404, "not_found")
 			return
+		case "M0028":
+			failure(w, 409, "insufficient_stock")
+			return
 		case "M0027":
 			failure(w, 409, "foreign_vault_reference")
 			return

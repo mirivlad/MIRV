@@ -15,6 +15,11 @@ func (s *identity) registerInventory(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/inventory/assets/{id}/components", s.inventoryRelated)
 	mux.HandleFunc("GET /api/v1/inventory/assets/{id}/targets", s.inventoryRelated)
 	mux.HandleFunc("POST /api/v1/inventory/lifecycle", s.inventoryLifecycle)
+	mux.HandleFunc("GET /api/v1/inventory/stock", s.stockList)
+	mux.HandleFunc("GET /api/v1/inventory/stock/{id}", s.stockDetail)
+	mux.HandleFunc("GET /api/v1/inventory/stock/{id}/lots", s.stockDetail)
+	mux.HandleFunc("GET /api/v1/inventory/stock/{id}/history", s.stockDetail)
+	mux.HandleFunc("POST /api/v1/inventory/stock/write", s.stockWrite)
 }
 
 func (s *identity) inventoryList(w http.ResponseWriter, r *http.Request) {

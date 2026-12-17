@@ -18,6 +18,9 @@ INSERT INTO mirv_inv.assets(id,org_id,name,kind,allocation,condition,accounting,
 SELECT mirv_inv.append_history('70000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000001','create');
 INSERT INTO mirv_inv.assets(id,org_id,name,kind,allocation,parent_id) VALUES ('70000000-0000-4000-8000-000000000002','20000000-0000-4000-8000-000000000001','Backup component','component','service','70000000-0000-4000-8000-000000000001');
 SELECT mirv_inv.append_history('70000000-0000-4000-8000-000000000002','10000000-0000-4000-8000-000000000001','component_move');
+INSERT INTO mirv_inv.stock_items(id,org_id,name,unit,minimum) VALUES ('80000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000001','Backup cable','meter',10);
+INSERT INTO mirv_inv.stock_lots(item_id,received_on,quantity,initial_quantity,supplier) VALUES ('80000000-0000-4000-8000-000000000001','2026-12-17',12.345,20,'Backup supplier');
+SELECT mirv_inv.stock_record('80000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000001','receive','{"quantity":"20"}');
 
 SQL
 backup_dir="$(mktemp -d "$PWD/.work/restore.XXXXXX")"
@@ -29,7 +32,7 @@ owner_sql -c 'CREATE DATABASE mirv_restore TEMPLATE template0'
 restored() {
   "${dc[@]}" exec -T -e PGPASSWORD="$MIRV_DB_OWNER_PASSWORD" db psql -X -h 127.0.0.1 -U mirv_owner -d mirv_restore -v ON_ERROR_STOP=1 -At "$@"
 }
-for relation in mirv.users mirv.organizations mirv.memberships mirv.audit_events mirv_auth.credentials mirv_auth.account_requests mirv_auth.account_audit mirv_auth.integration_tokens mirv_auth.integration_audit mirv_auth.oauth_clients mirv_auth.oauth_codes mirv_auth.oauth_grants mirv_auth.oauth_used_refresh mirv_auth.organization_purges mirv_kb.collections mirv_kb.documents mirv_kb.revisions mirv_kb.attachments mirv_kb.outside_events mirv_dir.books mirv_dir.records mirv_dir.requests mirv_inv.assets mirv_inv.history mirv_inv.requests public.mirv_schema_migrations; do
+for relation in mirv.users mirv.organizations mirv.memberships mirv.audit_events mirv_auth.credentials mirv_auth.account_requests mirv_auth.account_audit mirv_auth.integration_tokens mirv_auth.integration_audit mirv_auth.oauth_clients mirv_auth.oauth_codes mirv_auth.oauth_grants mirv_auth.oauth_used_refresh mirv_auth.organization_purges mirv_kb.collections mirv_kb.documents mirv_kb.revisions mirv_kb.attachments mirv_kb.outside_events mirv_dir.books mirv_dir.records mirv_dir.requests mirv_inv.assets mirv_inv.history mirv_inv.requests mirv_inv.stock_items mirv_inv.stock_lots mirv_inv.stock_events mirv_inv.stock_requests public.mirv_schema_migrations; do
   test "$(owner_sql -c "SELECT count(*) FROM $relation")" = "$(restored -c "SELECT count(*) FROM $relation")"
 done
 test "$(restored -c "SELECT count(*) FROM pg_policies WHERE schemaname='mirv'")" = "$(owner_sql -c "SELECT count(*) FROM pg_policies WHERE schemaname='mirv'")"
@@ -40,6 +43,9 @@ test "$(restored -c "SELECT mirv_inv.asset_json('70000000-0000-4000-8000-0000000
 test "$(restored -c "SELECT snapshot->>'accounting' FROM mirv_inv.history WHERE asset_id='70000000-0000-4000-8000-000000000001'")" = 'written_off'
 test "$(restored -c "SELECT mirv_inv.asset_json('70000000-0000-4000-8000-000000000002')->>'parent_name'")" = 'Backup asset'
 test "$(restored -c "SELECT snapshot->>'parent_id' FROM mirv_inv.history WHERE asset_id='70000000-0000-4000-8000-000000000002'")" = '70000000-0000-4000-8000-000000000001'
+test "$(restored -c "SELECT mirv_inv.stock_json('80000000-0000-4000-8000-000000000001')->>'quantity'")" = '12.345'
+test "$(restored -c "SELECT data->>'quantity' FROM mirv_inv.stock_events WHERE item_id='80000000-0000-4000-8000-000000000001'")" = '20'
+echo 'PASS: quantitative stock balance, lot and event restored'
 echo 'PASS: non-empty Inventory record, composition, directory reference and history restored'
 echo 'PASS: organization directory relationships preserved by dump/restore'
 echo 'PASS: non-empty attachment content preserved by dump/restore'

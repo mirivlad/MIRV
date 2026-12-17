@@ -119,19 +119,52 @@ deployment. See tests/inventory_smoke.py.
   peripherals can contain individual component cards. Installed cards display
   the host as their placement and cannot be independently edited into stock.
   A host in storage is an asset; installed components are not counted as loose
-  stock. Stock lots and multi-level assemblies are not implemented here.
+  stock. Multi-level assemblies are not implemented here.
 
 The browser UI exposes the active/archive catalog, local organization filters
 (including the private unassigned pool), type/allocation filters and search,
 card details and revision snapshots, creation/editing, archive/restore and
 explicit assignment. It uses the same session API and current role checks.
 The edit form separates identification, states and directory references and
-preserves archived links until deliberately cleared. Stock currently shows
-unique assets in warehouse/reserve; it is not the eventual lot ledger.
+preserves archived links until deliberately cleared. Stock offers separate tabs for unique assets in warehouse/reserve and quantitative materials.
 Routes retain list filters and detail/history state for native Back/Forward.
 Changes to a card require the current version and an idempotency key.
 The live browser regression suite is web/inventory-smoke.mjs, called by
 tests/compose-smoke.sh (Firefox additionally with MIRV_FIREFOX_SMOKE=1).
 
-Still pending: explicit cross-organization transfers between active organizations, stock lots, nested assemblies if needed, specialized software/licensing fields, typed external links and MCP tools. Future ownership changes and new references must extend
+Still pending: explicit cross-organization transfers of individual assets between active organizations, nested assemblies if needed, specialized software/licensing fields, typed external links and MCP tools. Future ownership changes and new references must extend
 the purge and backup contracts, not bypass them.
+
+## Materials and lots (028)
+
+- GET /inventory/stock?org=&unassigned=0&archived=0&q=&offset=0&low=0:
+  paginated, role-filtered items, balances and optional minimum thresholds.
+- GET /inventory/stock/{id}, /lots, /history: item details, exact decimal lot
+  balances (including depleted lots) and scoped operation history.
+- POST /inventory/stock/write: org_id, id (empty on create), action, version,
+  request_key and string-valued fields. Operations are transactional with the
+  shared Inventory lock; retry the identical payload with the same key.
+- create/update: name, unit (piece/meter/kilogram/liter/pack), optional minimum
+  and notes (unit immutable). Quantities are decimal strings, up to 3 fractional
+  digits except piece/pack which must be integral.
+- receive: quantity, date, optional supplier, location_id, notes. consume:
+  quantity, date, optional lot_id and notes; oldest lot first without lot_id.
+- return: quantity, date, return_event_id, optional location_id and notes.
+  Cumulative returns cannot exceed original consumption. Return creates a lot.
+- move: quantity, date, location_id, optional lot_id; for transfer into another
+  organization, target_item_id and target_version are required. The receiving
+  item must have the same normalized name and unit, and the actor needs write
+  permission in both organizations. The original lot date/supplier are kept.
+  Create the destination material position first if it does not exist.
+- adjust: lot_id, observed quantity (including zero), date and reason in notes.
+- extract: exactly one piece, date, optional lot_id, serial_number, host_id
+  and host_version. An individual component asset is created atomically, either
+  loose stock or installed in a retained same-organization physical host.
+- dispose: quantity, date, optional lot_id, disposition (sold/transferred/
+  recycled/lost), recipient for sale or transfer, notes; no paperwork.
+- archive only at zero balance; restore, private assignment and organization
+  purge follow the existing lifecycle contract. Minimum balance alerts appear
+  on Overview and the low-stock filter is accessible from the warehouse.
+
+Tests: tests/stock_smoke.py, web/stock-smoke.mjs, tests/stock-prototype-smoke.mjs,
+plus migration, purge and restore regressions in the Compose smoke suite.

@@ -1,6 +1,6 @@
 # ADR 0020 — Inventory and stock lifecycle
 
-Status: accepted for initial Inventory backend (025) and individual component composition/disposition (026–027). Lots and later lifecycle operations remain proposed. TMS #136, #133.
+Status: accepted for initial Inventory backend (025) and individual component composition/disposition (026–027). Quantitative stock lots and their operational ledger are implemented in 028; later lifecycle operations remain proposed. TMS #136, #133.
 
 ## Domain boundaries
 
@@ -36,7 +36,7 @@ Accounting documents and electronic document workflows are out of scope;
 027 removes that field from new events while preserving old snapshots.
 
 A component may be installed in at most one parent, same organization, without
-cycles. Installation, removal, replacement and movement are atomic events; a component may move directly between physical hosts without a stock stop, or leave a host and be sold, transferred, recycled or marked lost in the same transaction. An installed component cannot be independently moved through the ordinary allocation dropdown. Initial composition is one level: server, PC, network device or peripheral hosts individual components. Nested assemblies and lot quantities are separate future work. Lot issues/returns cannot produce negative
+cycles. Installation, removal, replacement and movement are atomic events; a component may move directly between physical hosts without a stock stop, or leave a host and be sold, transferred, recycled or marked lost in the same transaction. An installed component cannot be independently moved through the ordinary allocation dropdown. Initial composition is one level: server, PC, network device or peripheral hosts individual components. Nested assemblies remain separate future work. Lot issues/returns cannot produce negative
 quantities. Preserve prior configuration, identity and history. Cross-organization
 movement needs source and target authorization, must clear or explicitly remap
 local directory refs; do not move external or secret records with the asset.
@@ -63,7 +63,7 @@ and history; (3) stock movements and lot accounting; (4) typed links to Runbooks
 Vault, MirvMon and TMS; (5) REST/MCP, import/export and browser/upgrade tests.
 No inventory routes or schema will ship from the prototype alone.
 
-Initial implementation: see [Inventory API and lifecycle](../inventory.md). Detach clears live directory references while preserving the previous scope in private history; assignment never grants destination members source-only historical snapshots. Direct movement between two active organizations is a separate pending transaction.
+Initial implementation: see [Inventory API and lifecycle](../inventory.md). Detach clears live directory references while preserving the previous scope in private history; assignment never grants destination members source-only historical snapshots. Direct movement of individual assets between two active organizations is a separate pending transaction.
 
 
 Migration 026: one self-referencing parent identity and deferred scope integrity
@@ -78,4 +78,21 @@ catalog history and does not imply accounting write-off or archive. Disposed
 and installed individual assets are excluded from the standalone stock view.
 Organization detach preserves composition inside the private pool; assigning
 the host assigns its attached components atomically, and destination history
-starts with assignment. No direct inter-organization movement in this slice.
+starts with assignment. No direct inter-organization movement of individual assets in this slice.
+
+Migration 028: quantitative stock items and lots are independent of asset cards.
+Amounts use PostgreSQL numeric(15,3) and decimal strings at the API boundary;
+pieces and packs require whole quantities. Each operation records an event,
+the item version, actor, date and allocation details. FIFO defaults to oldest
+received lot; a particular lot can be selected. Move preserves lot provenance,
+and cross-organization movement requires an existing matching destination item
+and write permission and current versions on both sides. No negative balance.
+Return requires an original consumption event and is bounded by the quantity
+consumed less previous returns. Adjustment sets an actual lot balance and
+requires a reason. Extraction converts exactly one piece to a unique component
+and can attach it to a device atomically, recording the source lot in history.
+Archive requires a zero item balance. Zero-balance lots remain viewable for
+recount. Minimum stock is optional; the overview shows current low stock.
+No accounting documents are introduced. Organization purge supports both
+private detach and permanent delete, and destination users do not inherit
+previous scope events. Stock events and lots are included in backup tests.

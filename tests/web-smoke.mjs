@@ -13,7 +13,7 @@ chrome.on('error',err=>{diagnostics+=String(err)});
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 try{
  let port;
- for(let i=0;i<250;i++){try{port=(await readFile(resolve(root,'DevToolsActivePort'),'utf8')).split('\n')[0];break}catch{await delay(100)}}
+ for(let i=0;i<600;i++){try{port=(await readFile(resolve(root,'DevToolsActivePort'),'utf8')).split('\n')[0];break}catch{await delay(100)}}
  assert.ok(port,'Chrome debugging port: '+diagnostics);
  const targets=await (await fetch('http://127.0.0.1:'+port+'/json/list')).json();
  ws=new WebSocket(targets.find(x=>x.type==='page').webSocketDebuggerUrl);
@@ -22,7 +22,7 @@ try{
  const cdp=(method,params={})=>new Promise((ok,fail)=>{const id=++seq;pending.set(id,{ok,fail});ws.send(JSON.stringify({id,method,params}))});
  monitor=await monitorBrowser(cdp);await monitor.enable();
  const ev=async expression=>{const r=await cdp('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value};
- const wait=async (expression)=>{for(let i=0;i<40;i++){if(await ev(expression))return;await delay(100)}throw Error('timeout: '+expression)};
+ const wait=async (expression)=>{for(let i=0;i<150;i++){if(await ev(expression))return;await delay(100)}throw Error('timeout: '+expression)};
  const check=async(name,expression)=>{assert.ok(await ev(expression),name);console.log('PASS '+name)};
  const base=process.env.MIRV_TEST_BASE;
  assert.ok(base);

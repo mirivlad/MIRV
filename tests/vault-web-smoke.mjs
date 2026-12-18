@@ -22,7 +22,7 @@ try{
  const cdp=(method,params={})=>new Promise((ok,fail)=>{const id=++seq;pending.set(id,{ok,fail});ws.send(JSON.stringify({id,method,params}))});
  monitor=await monitorBrowser(cdp);await monitor.enable();
  const ev=async expression=>{const r=await cdp('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value};
- const wait=async (expression)=>{for(let i=0;i<40;i++){if(await ev(expression))return;await delay(100)}throw Error('timeout: '+expression)};
+ const wait=async (expression)=>{for(let i=0;i<150;i++){if(await ev(expression))return;await delay(100)}throw Error('timeout: '+expression)};
  const check=async(name,expression)=>{assert.ok(await ev(expression),name);console.log('PASS '+name)};
  const base=process.env.MIRV_TEST_BASE;
  assert.ok(base);

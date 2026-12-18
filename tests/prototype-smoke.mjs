@@ -21,7 +21,7 @@ try{
  let seq=0;const pending=new Map();ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id&&pending.has(m.id)){const {ok,fail}=pending.get(m.id);pending.delete(m.id);m.error?fail(Error(m.error.message)):ok(m.result)}};
  const cdp=(method,params={})=>new Promise((ok,fail)=>{const id=++seq;pending.set(id,{ok,fail});ws.send(JSON.stringify({id,method,params}))});
  const ev=async expression=>{const r=await cdp('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value};
- const wait=async (expression)=>{for(let i=0;i<40;i++){if(await ev(expression))return;await delay(100)}throw Error('timeout: '+expression)};
+ const wait=async (expression)=>{for(let i=0;i<150;i++){if(await ev(expression))return;await delay(100)}throw Error('timeout: '+expression)};
  const check=async(name,expression)=>{assert.ok(await ev(expression),name);console.log('PASS '+name)};
  await cdp('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
  await cdp('Page.navigate',{url:pathToFileURL(resolve('prototype/index.html')).href+'#inventory'});

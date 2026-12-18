@@ -4,7 +4,7 @@
 Free, self-hosted infrastructure memory for administrators of multiple organizations.
 Not an ITSM, RMM or monitoring replacement.
 
-**Status:** 0.4.0-rc.1 is published as the latest development release; see the [0.4.0-rc.1 release notes](docs/release-0.4.0-rc.1.md). The `inventory-0.4` branch contains additional post-rc.1 test coverage and documentation for the final 0.4.0 preparation, but no final 0.4.0 tag or release exists yet. This is early-stage software, not a production-ready release.
+**Status:** 0.4.0-rc.2 is published as the latest development release; see the [0.4.0-rc.2 release notes](docs/release-0.4.0-rc.2.md). The post-rc.1 test coverage and documentation updates are merged into `main`, but no final 0.4.0 tag or release exists yet. This is early-stage software, not a production-ready release.
 
 - Inventory: assets, components, lifecycle, software and licenses, quantitative stock/lots, cross-organization transfers, portable CSV/XLSX exchange and typed links.
 - Runbooks: Markdown documentation, visual editor, attachments, revisions, templates, search and portable ZIP bundles.

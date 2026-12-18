@@ -1,13 +1,17 @@
 # M.I.R.V. 0.4 — Inventory (0.4.0-rc.2 release notes)
 
-Status: `v0.4.0-rc.2` is the development release candidate published for
-practical acceptance. It is built from `main` by the Release workflow;
-the running image reports its exact version, commit and build time through
-`/api/v1/build` and the UI footer. Published images:
-`ghcr.io/mirivlad/mirv:v0.4.0-rc.2` and the `latest` alias, both resolving to
-the same manifest digest for the corresponding platforms. No final `0.4.0`
-tag or release exists yet; the final release requires green final CI,
-practical acceptance and explicit owner approval.
+Status: `v0.4.0-rc.2` is published as the development release candidate for
+practical acceptance from commit
+`9d5c892ab2be45e199539871266e309245d574b2` (tag `v0.4.0-rc.2`). Published
+images: `ghcr.io/mirivlad/mirv:v0.4.0-rc.2` and the `latest` alias, both
+resolving to the manifest digest
+`sha256:3f854e9318f780f611ed627b4f83c2c366c059f202d933469832f895e7145a1a`
+(linux/amd64 manifest
+`sha256:209a95d5f4a758cd4d034403f24c14231ffbfcbfced331377534f8739c0be888`).
+The image reports its exact version, commit and build time through
+`/api/v1/build` and the UI footer. No final `0.4.0` tag or release exists
+yet; the final release requires green final CI, practical acceptance and
+explicit owner approval.
 
 ## Changes since 0.4.0-rc.1
 

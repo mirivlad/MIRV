@@ -1,9 +1,11 @@
-# Inventory — development slice (migrations 025–027)
+# Inventory — 0.4 implementation (migrations 025–034)
 
-The first live service covers individually identifiable assets only. It uses the
-existing Go service, PostgreSQL, organization membership, session authentication
-and audit. No additional services, users, dependencies or agent are required.
-The actual application now uses these endpoints in its Assets and Stock sections; the static prototype is retained for design history.
+The live Inventory service covers individually identifiable assets, physical
+composition, quantitative stock and software licenses. It uses the existing Go
+service, PostgreSQL, organization membership, session authentication and audit.
+No additional services, users, dependencies or agent are required. The actual
+application uses these endpoints in its Assets and Stock sections; the static
+prototype is retained for design history.
 
 ## Card and lifecycle
 
@@ -73,14 +75,21 @@ directories and Runbooks.
   to read the current card. No implicit access applies to the source organization.
 - A custodian cannot be disabled while holding private assets.
 
-## Acceptance and next work
+## Acceptance and verification
 
-Migration 025 has been exercised on an independent PostgreSQL 17/Compose
-stack: schema access checks, replay, stale revisions, directory reference
-validation, archived references, cross-tenant direct-read denial, archive and
-restore, purge in both modes, reassignment, history isolation, database restore
-of a nonempty card and its history, and update from published 0.3.0. No production
-deployment. See tests/inventory_smoke.py.
+Migrations 025–034 are exercised on independent PostgreSQL 17/Compose stacks by
+the CI smoke suite and local isolated runs: schema access checks, replay, stale
+revisions, directory reference validation, archived references, cross-tenant
+direct-read denial, archive and restore, purge in both modes, reassignment,
+history isolation, component/disposition lifecycle, stock/lots and transfers,
+software/license expiry, CSV/XLSX import/export, typed links, database restore
+of nonempty cards/history/links/stock/attachments, and update from published
+0.3.0. No production deployment. See `tests/inventory_smoke.py`,
+`tests/inventory_composition_smoke.py`, `tests/inventory_software_smoke.py`,
+`tests/inventory_exchange_smoke.py`, `tests/inventory_transfer_smoke.py`,
+`tests/inventory_links_smoke.py`, `tests/stock_smoke.py`,
+`tests/stock_transfer_smoke.py`, `tests/mcp-smoke.py`, the matching
+`web/*-smoke.mjs` suites, and `tests/compose-smoke.sh`.
 
 ## Component composition and disposition (026–027)
 
@@ -167,8 +176,10 @@ the purge and backup contracts, not bypass them.
   purge follow the existing lifecycle contract. Minimum balance alerts appear
   on Overview and the low-stock filter is accessible from the warehouse.
 
-Tests: tests/stock_smoke.py, web/stock-smoke.mjs, tests/stock-prototype-smoke.mjs,
-plus migration, purge and restore regressions in the Compose smoke suite.
+Tests: tests/stock_smoke.py, tests/stock_transfer_smoke.py (cross-organization
+quantity transfer and auto-created destination item), web/stock-smoke.mjs,
+tests/stock-prototype-smoke.mjs, web/inventory-transfer-smoke.mjs, plus
+migration, purge and restore regressions in the Compose smoke suite.
 
 
 ## Direct organization transfer of assets (030)

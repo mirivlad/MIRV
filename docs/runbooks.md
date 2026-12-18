@@ -1,4 +1,4 @@
-# Runbooks — first vertical slice (unreleased)
+# Runbooks — 0.4 implementation
 
 ## Model and authorization
 
@@ -50,14 +50,19 @@ an active organization where the custodian has owner/admin rights. Assignment
 moves the collection and its documents as a unit without inheriting former ACLs.
 Delete explicitly removes local revisions, documents and collections before
 removing the organization. Unknown module foreign keys still block purge.
-No external objects or users are deleted. Document attachments follow their document lifecycle. Cross-module links are not yet implemented; integrate their cleanup and impact counts before those modules ship.
+No external objects or users are deleted. Document attachments follow their document lifecycle. Inventory asset cards can link to Runbook documents across the same organization or an authorized standalone collection (migration 034); links are metadata-only, require live ACL on both sides, are hidden when the target is out of scope, and are removed only when either object is permanently deleted. The Runbook UI does not yet display the reverse list of linked assets on a document.
 
 ## Current UI and next work
 
 Responsive collection/document/editor panels, search, source/split/preview,
-Markdown toolbar, starter runbook template, revision viewer, restore-as-new
-revision, single-file Markdown export, RU/EN and themes. Visual editor, document attachments and on-demand Mermaid diagrams are now included. Collection/document archive, restoration, moves and four starter templates are included. MCP, bulk export/import, per-document ACL, user-managed templates and cross-module
-links remain unfinished. Do not publish this partial implementation as 0.2.
+Markdown toolbar, starter runbook templates, revision viewer, restore-as-new
+revision, single-file Markdown export, RU/EN and themes. Visual editor, document
+attachments, on-demand Mermaid diagrams, collection/document archive, restoration
+and moves, four built-in starter templates, reusable document templates,
+per-document ACL, collection scopes, MCP tools (including Inventory links) and
+portable ZIP bundle export/import are included. User-managed template libraries
+outside reusable document marking, collection bulk export, password-change UI/MFA
+and the Runbook-side reverse list for Inventory links remain pending.
 
 ## Visual editing and diagrams
 
@@ -80,8 +85,7 @@ editor/diagram layout and blob images, not inline scripts or external origins.
 
 ## Attachments
 
-For the initial 0.2 implementation attachments are bounded immutable blobs
-stored in PostgreSQL. This deliberately differs from the original separate
+Attachments are bounded immutable blobs stored in PostgreSQL. This deliberately differs from the original separate
 filesystem-storage proposal: transactionality, tenant lifecycle and a single
 consistent database backup take precedence for small files. The existing
 attachment volume remains reserved for future storage backends. Limits:
@@ -93,9 +97,11 @@ the document's ACL. Uploads require same-origin CSRF and a request key.
 Attachments survive document revisions and detached collections; permanent
 organization deletion removes owned attachment rows via the document FK.
 Unknown module dependencies still block purge. Historical Markdown can refer
-to the same immutable attachment UUID. Individual removal is not yet provided
-because it must not break revision references. The single Markdown export is
-not an offline attachment bundle; full export/import remains pending.
+to the same immutable attachment UUID. Individual removal is still not
+provided because it must not break revision references. The single Markdown
+export is not an offline attachment bundle; the portable ZIP bundle below
+includes the document's own current attachments, while revision history,
+ACLs and collection bulk export are not included.
 
 GET /api/v1/runbooks/attachments?id=DOCUMENT_UUID — list metadata.
 POST /api/v1/runbooks/attachments?id=DOCUMENT_UUID&name=FILENAME — binary body,
@@ -142,8 +148,10 @@ collections, documents, revisions and attachments.
 
 Four localized built-in templates can be inserted as editable Markdown:
 operational runbook, incident analysis, service record, and backup recovery.
-They contain sections, not fictitious client data. User-managed templates,
-per-document ACL and import/export bundles are still pending.
+They contain sections, not fictitious client data. Reusable templates marked
+from existing documents and per-document ACL are implemented below; bundle
+export/import is described in the portable document bundle section. A separate
+user-managed template library and collection bulk export remain pending.
 
 ## Local accounts and finer access control
 
@@ -215,7 +223,7 @@ The API never accepts a destination collection: cloning is confined to the
 source collection. All operations require a session, CSRF on writes, and
 current authorization. The new document is editable like any other document.
 
-## Password rotation groundwork (not exposed in 0.2)
+## Password rotation groundwork (not exposed in 0.4)
 
 The implemented but unregistered local identity handlers are intended for POST /api/v1/auth/password for self-service
 rotation and POST /api/v1/accounts/{id}/password for instance-admin reset
@@ -227,7 +235,7 @@ credential again under the lifecycle lock before issuing a new session, so
 a concurrent password change invalidates a stale login attempt. A successful
 self-change clears the current browser cookie. Password values must never be
 written to logs, command histories or audit events. MFA, recovery and the
-password-change UI remain pending. The two routes are deliberately not registered in 0.2: dedicated integration tests have not been completed. Do not call them until a later verified release exposes them.
+password-change UI remain pending. The two routes are deliberately not registered in 0.4: dedicated integration tests have not been completed. Do not call them until a later verified release exposes them.
 
 ## Portable document bundle (version 1)
 

@@ -1,8 +1,13 @@
-# M.I.R.V. 0.4 — Inventory (release candidate notes, draft)
+# M.I.R.V. 0.4 — Inventory (0.4.0-rc.1 release notes)
 
-Candidate branch: inventory-0.4. No tag or published image is implied by
-this document. The actual build version, commit and build time come from the
-release pipeline.
+Status: `v0.4.0-rc.1` is published as the latest development release from
+commit `525bbc9d99934fe1d77c0ff273c972f9dffdd1b1` (tag `v0.4.0-rc.1`).
+Published images: `ghcr.io/mirivlad/mirv:v0.4.0-rc.1` and the `latest` alias
+created at publication. The `inventory-0.4` branch contains post-rc.1 test
+coverage (`tests/stock_transfer_smoke.py` and normal package resolution for
+Playwright in the prototype tests) and documentation updates that are not in
+the rc.1 image. No final `v0.4.0` tag or release exists yet; the final release
+requires green final CI, practical acceptance and explicit owner approval.
 
 ## New capabilities
 
@@ -41,19 +46,40 @@ credentials if Inventory access is not intended. No Vault-value access is added.
 
 Before updating, retain a PostgreSQL dump and a separate protected Vault
 root-key backup, following [deployment](deployment.md) and [Vault](vault.md).
-Use the published versioned image once the candidate is released. Run the
-one-shot migration service before application startup; migrations are
-transactional/checksummed. Inventory migrations 025–034 are additive; do
-not start an older binary on a newer schema. To roll back, restore the
-matching pre-upgrade database and Vault key with the old image, rather
-than attempting to downgrade the schema in place.
+Use the published versioned image `ghcr.io/mirivlad/mirv:v0.4.0-rc.1` (or the
+final versioned tag once released). Run the one-shot migration service before
+application startup; migrations are transactional/checksummed. Inventory
+migrations 025–034 are additive; do not start an older binary on a newer
+schema. To roll back, restore the matching pre-upgrade database and Vault key
+with the old image, rather than attempting to downgrade the schema in place.
 
-## Candidate gates
+## Verification and final CI
 
-- Actual upgrade from v0.3.0; fresh deploy and repeated migration.
-- Go tests/vet, browser builds, isolated Compose smoke (Chrome & Firefox),
-  RU/EN, dark/light and mobile checks, CSP, ACL, type and row validation.
-- PostgreSQL restore with nonempty asset, linked component, typed link and
-  stock lot; Vault recovery with a nonempty linked record.
-- Verify CI and published image metadata/tag before announcing a release;
-  practical user acceptance on a separate deployment before 0.4.0 final.
+Automated coverage includes Go tests/vet, race and `govulncheck`, frontend
+build/audit, isolated Vault database integration, Compose smoke with
+Chromium/Firefox UX checks, upgrade tests from published releases (including
+v0.3.0), PostgreSQL dump/restore with nonempty asset, linked component, typed
+link, stock lot and attachment data, database outage/recovery, and independent
+Vault database/key restore with offline root rotation. The final CI run must
+be green on the exact final commit before tagging; the release workflow
+requires a successful CI push run for that commit and only runs manually via
+`workflow_dispatch` on `refs/heads/main`.
+
+## Remaining manual acceptance before 0.4.0 final
+
+- MCP: verify real external clients (ChatGPT/LM Studio or equivalent Bearer
+  client), write/ACL/revocation behavior and the HTTPS reverse proxy path
+  (`/mcp`, `/oauth/`, `/.well-known/`), including credentials and redirects.
+- CSP: confirm the deployed image in a clean browser profile has no CSP
+  violations; local strict-script/font and Firefox smoke checks are green, but
+  the original user-visible inline SHA-256 report still needs confirmation on
+  the deployed build.
+- Portainer: validate a Portainer-only first-run (including bootstrap) and
+  update/redeploy workflow with the migration service; the automated Compose
+  tests do not replace this check.
+- UX: accept desktop and mobile layouts, light/dark themes, keyboard and
+  accessibility behavior, RU/EN languages and empty/error/loading states on a
+  separate deployment, including upgrade from v0.3.0.
+- Recovery and security: restore nonempty linked database and Vault data on
+  an isolated stack, verify the independent Vault key backup/rotation, and
+  complete independent security review.

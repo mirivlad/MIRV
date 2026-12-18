@@ -100,6 +100,8 @@ from inventory_composition_smoke import exercise_composition
 exercise_composition(req, root, editor, viewer)
 from stock_smoke import exercise_stock
 exercise_stock(req, root, editor, viewer)
+from stock_transfer_smoke import exercise_stock_transfer
+exercise_stock_transfer(req, root, editor, viewer)
 from inventory_transfer_smoke import exercise_transfer
 exercise_transfer(req, root, editor, viewer)
 from inventory_software_smoke import exercise_software

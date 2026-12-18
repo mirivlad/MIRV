@@ -1,4 +1,4 @@
-# MCP integration — 0.3.0-rc.2
+# MCP integration — 0.4
 
 The official Go MCP SDK v1.9.1 provides a stateless Streamable HTTP endpoint
 at the exact configured public origin plus /mcp. JSON responses and the
@@ -13,9 +13,9 @@ Settings → MCP → Personal tokens allows read or read/write access. Choose 0 
 
 Every request intersects the token scope with the current account, membership role and collection/document ACL. All/exclude scopes can automatically cover newly accessible organizations; include limits the grant to the selected IDs. Revoked or disabled credentials cannot be used. Legacy single-organization credentials retain the existing revocation behavior. A token cannot become a browser session or elevate account rights.
 
-Available tools (read): list_collections, search_documents, get_document, list_revisions, get_revision, list_organizations, list_directory.
+Available base tools (read): list_collections, search_documents, get_document, list_revisions, get_revision, list_organizations, list_directory. Inventory read tools are listed below.
 
-Additional write tools: create_collection, create_document, update_document, create_organization, rename_organization, create_directory_record, update_directory_record. Creation of organizations requires an instance administrator and all/exclude scope; rename requires current management permission and expected_name. Directory updates require current version, and writes require an idempotency request_key. Collection creation explicitly selects an organization or shared/restricted standalone scope. Detached collections are excluded. List/search enforce scope before pagination. No deletion, account management, ACL change or Vault values through MCP. Successful calls are audited without document text or credential material.
+Additional base write tools: create_collection, create_document, update_document, create_organization, rename_organization, create_directory_record, update_directory_record. Creation of organizations requires an instance administrator and all/exclude scope; rename requires current management permission and expected_name. Directory updates require current version, and writes require an idempotency request_key. Collection creation explicitly selects an organization or shared/restricted standalone scope. Detached collections are excluded. List/search enforce scope before pagination. No deletion, account management, ACL change or Vault values through MCP. Successful calls are audited without document text or credential material.
 
 The database adapter creates a synthetic session only inside the same
 transaction to reuse the existing Runbooks ACL checks; it is never returned
@@ -58,8 +58,10 @@ Scopes: runbooks:read and runbooks:write (write includes read).
 Both authentication paths use the same MCP tools, ACL checks and audit.
 The initial implementation is a local authorization server, not an OIDC
 provider: no CIMD, ID tokens, confidential client authentication, SSO or MFA
-yet. Test against real ChatGPT and LM Studio after deployment; a synthetic
-OAuth client test does not establish actual host interoperability.
+yet. Practical acceptance with real external clients (ChatGPT, LM Studio or
+equivalent Bearer client), write/ACL/revocation behavior and the HTTPS reverse
+proxy path remains required before final 0.4.0; a synthetic OAuth client test
+does not establish actual host interoperability.
 
 References:
 - https://developers.openai.com/plugins/build/auth
@@ -89,4 +91,4 @@ org_id and id plus version, target_id, target_version (for software/device),
 kind asset/runbook, action add/remove, and request_key for mutation. Both source
 and target scope must allow access; standalone Runbooks require outside scope.
 Vault links (even labels) are deliberately excluded from MCP. The tool catalog
-now has 14 read tools and 25 tools with a writable credential.
+has 14 read tools and 25 tools with a writable credential.

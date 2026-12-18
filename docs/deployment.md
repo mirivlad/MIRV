@@ -4,7 +4,7 @@ Required: app + PostgreSQL, plus a short-lived migration service using the same 
 
 CI embeds version, full commit and UTC build time; footer links to official repo and commit. Document migration compatibility, backup before upgrades and rollback constraints.
 
-Backup consistent checkpoint of database, attachments, instance config and manifest. Restore into isolated stack and verify. Open export Markdown/JSON/CSV plus original files and UUID manifest; no vault secret values. Keep the Vault root key backup separate from database backups; see vault.md.
+Backup requires a consistent PostgreSQL dump plus a separate protected Vault root-key backup; attachments and module data live in PostgreSQL. Restore into an isolated stack and verify nonempty records, attachments, links, stock and Vault reveal; see vault.md. The portable Runbook ZIP bundle and Inventory CSV/XLSX exchange are not full backups and contain no Vault secret values. Keep the Vault root key backup separate from database backups.
 
 ## Foundation database bootstrap
 
@@ -16,7 +16,7 @@ For a fresh dedicated PostgreSQL instance, set two distinct strong random passwo
 
 The migrate job exits on success; the application starts only after it succeeds. The job must run again for each schema upgrade. Readiness fails for unknown or modified migrations and unsafe runtime privileges. Database traffic stays on the private Compose network; external PostgreSQL requires a separately designed TLS configuration and dedicated credentials. Do not share this role across instances.
 
-The published 0.1 alpha.1 and alpha.2 are supported migration sources for 0.2; pre-migration experimental volumes have no supported upgrade path. Do not delete existing data to change roles or passwords. Backup and plan any actual migration separately. Portainer has been used for the Foundation preview; validate the upgrade in an isolated stack before using production data.
+The existing release workflow tests direct upgrades to the current schema (migrations 001–034) from the published v0.1.0-alpha.1, v0.1.0-alpha.2, v0.2.1, v0.2.2, v0.3.0-rc.1 and v0.3.0 images on a disposable stack. Pre-migration experimental volumes have no supported upgrade path. Do not delete existing data to change roles or passwords. Backup and plan any actual migration separately. Portainer has been used for the Foundation preview; validate the upgrade in an isolated stack before using production data.
 
 ## Local administrator and public origin
 
@@ -37,6 +37,10 @@ While M.I.R.V. is in active development, use `ghcr.io/mirivlad/mirv:latest` in B
 
 Migration 004 enables explicit permanent deletion from the archive. It does not delete organizations during upgrade. Keep backups before upgrading; purged organizations cannot be restored through the UI.
 
+## Upgrading from 0.3.0 to 0.4
+
+Before updating from v0.3.0, take a PostgreSQL dump and a separate protected Vault root-key backup (see vault.md). Inventory migrations 025–034 are additive and run through the same one-shot migration service; do not start an older binary on the newer schema. To roll back, restore the pre-upgrade database and matching Vault key with the old image; do not downgrade in place. Existing general MCP organization-scoped credentials keep their scopes and gain access to the new Inventory tools within those rights; review or revoke them if that access is unintended. Legacy OAuth scope names are retained. No Vault-value access is added.
+
 ## Reverse proxy for Runbooks and MCP
 
 Keep the original public HTTPS origin and forward the /mcp, /oauth/ and
@@ -50,9 +54,28 @@ access log using only the HTTP method, path without query, status and duration
 is preferable for OAuth routes. No proxy cache for API, MCP or OAuth endpoints.
 
 Test /healthz and /readyz after the update. Both the Bearer and OAuth
-integration flows have automated local coverage; testing real external AI
-clients is a post-release acceptance item. See mcp.md for client requirements.
+integration flows have automated local coverage. Real external AI clients
+(ChatGPT, LM Studio or equivalent) and the HTTPS reverse-proxy path remain
+manual acceptance checks before final 0.4.0; see mcp.md for client requirements.
 
-## RC2 Vault upgrade
+## Manual acceptance before 0.4.0 final
 
-Update the Compose definition (not just the image) to include vault-key:/var/lib/mirv/vault-key and MIRV_VAULT_MANAGED_DIR. Preserve existing external key mounts and configuration. Initialize only a previously empty Vault explicitly in Settings. Keep the key volume separate from database backups. Never use down -v for an existing installation. See vault.md for root rotation and restore requirements.
+Automated isolated checks cover local checks, Compose smoke, upgrades from
+published releases, PostgreSQL restore and Vault database/key recovery. Before
+tagging or announcing 0.4.0, complete on a separate deployment:
+
+- MCP: real external clients (ChatGPT/LM Studio or equivalent Bearer), write,
+  ACL denial and revocation, and the HTTPS reverse proxy routing for `/mcp`,
+  `/oauth/` and `/.well-known/`.
+- CSP: clean-profile browser verification on the deployed image with no CSP
+  violations; confirm the previously reported user-visible inline source.
+- Portainer: Portainer-only first-run including bootstrap and update/redeploy
+  with the migration service, using published GHCR images and persistent volumes.
+- UX: desktop and mobile layouts, light/dark themes, keyboard and accessibility,
+  RU/EN, and empty/error/loading states.
+- Recovery and security: nonempty database and Vault restore on an isolated
+  stack, independent root-key backup verification, and independent security review.
+
+## Vault key volume and restore (0.3.0+)
+
+Update the Compose definition (not just the image) to include vault-key:/var/lib/mirv/vault-key and MIRV_VAULT_MANAGED_DIR. Preserve existing external key mounts and configuration. Initialize only a previously empty Vault explicitly in Settings. Keep the key volume separate from database backups. Never use down -v for an existing installation. See vault.md for root rotation and restore requirements. The isolated tests/vault-managed-smoke.sh check covers a nonempty database restored with a separate key backup, rejection of missing/corrupted/wrong keys, and authenticated offline root rotation without changing ciphertext.

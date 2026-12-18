@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {chromium,firefox} from '../web/node_modules/playwright/index.mjs';
+import {chromium,firefox} from 'playwright';
 const url=pathToFileURL(resolve('prototype/inventory/index.html')).href;
 const isFirefox=process.env.MIRV_PROTOTYPE_FIREFOX==='1';
 const browser=await (isFirefox?firefox:chromium).launch({headless:true,...(!isFirefox?{executablePath:process.env.CHROME_BIN||'/usr/bin/google-chrome'}:{})});

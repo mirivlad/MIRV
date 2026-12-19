@@ -366,9 +366,11 @@ try{
  await ev("document.querySelector('dialog[open] input[value=detach]').click()");
  await check('mode alone cannot purge',"document.querySelector('dialog[open] button.primary').disabled");
  await ev("document.querySelector('dialog[open] input[type=checkbox]').click()");
+ await wait("!document.querySelector('dialog[open] button.primary').disabled");
  await ev("document.querySelector('dialog[open] input[value=delete]').click()");
  await check('changing mode invalidates confirmation',"document.querySelector('dialog[open] button.primary').disabled");
  await ev("document.querySelector('dialog[open] input[type=checkbox]').click()");
+ await wait("!document.querySelector('dialog[open] button.primary').disabled");
  await ev("document.querySelector('dialog[open] button.primary').click()");
  await wait("!document.querySelector('dialog[open]') && !document.querySelector('tbody')");
  await ev("document.querySelectorAll('.org-tabs button')[0].click()");

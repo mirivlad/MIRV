@@ -1,0 +1,137 @@
+{
+  "schema_version": 1,
+  "sample_id": "c9f2e5d3-7a8b-4c4d-8e3f-1b2c3d4e5f60",
+  "source": "offline",
+  "agent_id": null,
+  "collected_at": "2026-12-19T09:30:00Z",
+  "agent_version": "1.0.0",
+  "collector_version": "1.0.0",
+  "host": {
+    "hostname": "clinic-pc-07",
+    "domain": null,
+    "fqdn": null,
+    "timezone": null
+  },
+  "sections": {
+    "system": {
+      "hostname": "clinic-pc-07",
+      "domain": null,
+      "arch": "amd64",
+      "boot_time": "2026-12-19T07:00:00Z",
+      "firmware_mode": "legacy",
+      "tpm": {"present": false, "version": null},
+      "vendor": "Example PC",
+      "model": "Office 300",
+      "version": null
+    },
+    "smbios": {
+      "manufacturer": "Example PC",
+      "product_name": "Office 300",
+      "uuid": null,
+      "serial_number": "OFF-PC-0007",
+      "sku": null,
+      "asset_tag": null,
+      "family": null
+    },
+    "bios": {"vendor": "Example Firmware", "version": "1.0", "release_date": null},
+    "baseboard": null,
+    "chassis": null,
+    "cpu": {
+      "sockets": [
+        {
+          "socket": "CPU0",
+          "model": "Example Core 5",
+          "vendor": "ExampleCPU",
+          "cores": 6,
+          "threads": 12,
+          "frequency_mhz": 2500,
+          "serial_number": null,
+          "asset_tag": null
+        }
+      ],
+      "total_cores": 6,
+      "total_threads": 12
+    },
+    "memory": {
+      "total_bytes": null,
+      "modules": []
+    },
+    "disks": [
+      {
+        "model": "Example SSD 512",
+        "serial_number": "OFF-DISK-0007",
+        "asset_tag": null,
+        "size_bytes": 512110190592,
+        "media_type": "ssd",
+        "interface": "SATA",
+        "firmware": null,
+        "volumes": []
+      }
+    ],
+    "gpus": null,
+    "nics": [
+      {
+        "name": "Ethernet",
+        "mac": "02:00:00:00:00:77",
+        "permanent_mac": null,
+        "type": "ethernet",
+        "virtual": null,
+        "ips": []
+      }
+    ],
+    "monitors": null,
+    "os": {
+      "name": "Windows 11 Pro",
+      "version": "10.0.26100",
+      "build": "26100",
+      "arch": "amd64",
+      "installation_id": "win-install-example-007",
+      "machine_id": null,
+      "installed_at": null
+    },
+    "software": {
+      "packages": [
+        {
+          "name": "MIRV Agent offline",
+          "version": "1.0.0",
+          "publisher": "MIRV",
+          "installed_at": null,
+          "architecture": "x64",
+          "source": "registry",
+          "product_code": null
+        }
+      ],
+      "total": 1,
+      "truncated": true
+    },
+    "peripherals": null,
+    "virtualization": {
+      "hypervisor": null,
+      "virtualization_type": "physical",
+      "instance_id": null,
+      "provider": null
+    }
+  },
+  "warnings": [
+    {
+      "code": "collector.unavailable",
+      "message": "DMI baseboard/chassis collector unavailable without elevation",
+      "collector": "dmi",
+      "occurred_at": "2026-12-19T09:29:59Z"
+    },
+    {
+      "code": "collector.limited",
+      "message": "Memory module details not available without elevation",
+      "collector": "memory",
+      "occurred_at": "2026-12-19T09:29:59Z"
+    }
+  ],
+  "errors": [
+    {
+      "code": "collector.failed",
+      "message": "EDID monitor collector failed: no display devices",
+      "collector": "monitor_edid",
+      "occurred_at": "2026-12-19T09:29:59Z"
+    }
+  ]
+}

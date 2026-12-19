@@ -10,12 +10,12 @@ Not an ITSM, RMM or monitoring replacement.
 - Runbooks: Markdown documentation, visual editor, attachments, revisions, templates, search and portable ZIP bundles.
 - Vault: integrated encrypted secrets with record-level permissions and references.
 - Identity: local accounts and a local OAuth authorization server for MCP (not an OIDC provider).
-- Planned and not part of 0.4: MirvMon/TMS integration, BackupHub, ChimePort and automatic discovery.
+- Planned and not part of 0.4: TMS integration, BackupHub, ChimePort and automatic discovery by the independent MIRV Agent design ([ADR 0021](docs/adr/0021-mirv-agent.md), [docs/agent.md](docs/agent.md)). MirvMon integration and remote activation are excluded; MirvMon is only a source-code donor.
 
 See [architecture](docs/architecture.md), [deployment](docs/deployment.md), [decisions](docs/adr/README.md), [design system](docs/design.md), [roadmap](docs/roadmap.md) and [AGENTS.md](AGENTS.md).
 
-Open `prototype/index.html` locally to explore synthetic demonstration data. No backend, authentication or real inventory in the prototype.
+Open `prototype/index.html` locally to explore synthetic demonstration data. No backend, authentication or real inventory in the prototype. The MIRV Agent UX prototype is `prototype/agent/index.html` (synthetic data only; design stage).
 
-Server/UI: AGPL-3.0-or-later. Shared MirvMon agent remains in its existing repository and license.
+Server/UI: AGPL-3.0-or-later. MIRV Agent is an independent product in this repository and retains MIT notices for code adapted from MirvMon. The existing MirvMon agent remains in its own repository and license; no runtime or remote-activation integration exists.
 
-See [releases](https://github.com/mirivlad/MIRV/releases), [Inventory](docs/inventory.md), [Runbooks](docs/runbooks.md), [MCP](docs/mcp.md) and [Foundation status and local checks](docs/foundation.md). Published containers: `ghcr.io/mirivlad/mirv`. Use the matching release Compose assets; do not deploy main as a release.
+See [releases](https://github.com/mirivlad/MIRV/releases), [Inventory](docs/inventory.md), [Runbooks](docs/runbooks.md), [MIRV Agent](docs/agent.md), [MCP](docs/mcp.md) and [Foundation status and local checks](docs/foundation.md). Published containers: `ghcr.io/mirivlad/mirv`. Use the matching release Compose assets; do not deploy main as a release.

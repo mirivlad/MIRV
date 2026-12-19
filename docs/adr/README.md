@@ -11,7 +11,7 @@ Approved architecture direction 2026-12-15; specific dependencies remain subject
 | 0006 | Stable instance/type/object identity and single typed edge |
 | 0007 | REST/MCP shared service authorization, OAuth/DCR/CIMD evaluation |
 | 0008 | Independent lifecycle dimensions, optional component accounting |
-| 0009 | Existing MirvMon agent, independent modes, remote opt-in |
+| 0009 | Existing MirvMon agent, independent modes, remote opt-in — superseded by 0021 |
 | 0010 | UX-first, local assets, CI metadata footer |
 | 0011 | AGPL-3.0-or-later application; optional Apache-2.0 SDK |
 | 0012 | Compose/Portainer and GHCR first |
@@ -22,5 +22,7 @@ Approved architecture direction 2026-12-15; specific dependencies remain subject
 | 0017 | [Vault and Identity integration boundaries](0017-vault-identity-boundaries.md) — superseded by 0018 |
 | 0018 | [Integrated Vault and Identity](0018-integrated-vault-oidc.md) |
 | 0019 | [Standalone Runbooks collection scope](0019-standalone-runbooks.md) — implementation pending |
+| 0020 | [Inventory and stock lifecycle](0020-inventory-lifecycle.md) |
+| 0021 | [Independent MIRV Agent, protocol v1 and data ownership](0021-mirv-agent.md) — design for owner approval; supersedes 0009 |
 
 See architecture/deployment/design documents for rationale and consequences. Future changes get numbered ADRs with context, options, decision, consequences, verification.

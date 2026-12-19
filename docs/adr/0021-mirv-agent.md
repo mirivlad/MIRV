@@ -8,8 +8,12 @@ activation and MirvMon integration direction. Related tasks: #213, #215, #216.
 ## Owner decisions recorded
 
 1. Windows legacy build is mandatory; compatibility must be no worse than
-   MirvMon v0.10.2. Actual target OS versions and toolchains must be verified
-   before implementation.
+   MirvMon v0.10.2. The audited MirvMon v0.10.2 baseline (Windows 7 SP1,
+   8, 8.1, Server 2008 R2 SP1, 2012, 2012 R2; legacy Go 1.20.14 pinned
+   toolchain; x64 `GOAMD64=v1`; CI matrix details) is recorded in
+   [docs/agent.md §1.1](../agent.md#11-verified-mirvmon-v0102-donor-baseline-sources-and-ci).
+   MIRV's own toolchain and target-OS runtime checks must still be verified
+   before implementation/release.
 2. Linux amd64 and arm64; installers are DEB, RPM and a universal shell
    script.
 3. Newly discovered devices are candidates by default. Auto-create is an

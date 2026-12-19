@@ -14,7 +14,7 @@ or an older direction conflicts, this document and ADR 0021 take precedence.
 
 | Area | Required decision |
 |---|---|
-| Windows | Legacy Windows build is mandatory; compatibility must be no worse than MirvMon v0.10.2. Verify actual target OS versions and toolchains before implementation. |
+| Windows | Modern Windows x64 (Windows 10/11, Server 2016/2019/2022/2025) and legacy Windows x64 (Windows 7 SP1, 8, 8.1, Server 2008 R2 SP1, 2012, 2012 R2) are both mandatory deliverables; compatibility must be no worse than MirvMon v0.10.2 (verified baseline in section 1.1). MIRV's own toolchain and target-OS runtime checks must still be verified before implementation/release. |
 | Linux | amd64 and arm64; DEB, RPM and universal shell installer. |
 | Discovery | Newly detected devices are candidates by default; auto-create is optional per organization and off by default. |
 | Scheduling | Simple schedule (interval or time of day) plus CRON; retention default 365 days and configurable. |
@@ -22,6 +22,33 @@ or an older direction conflicts, this document and ADR 0021 take precedence.
 | MCP | Agent management is in v1 with ACL and audit; no secret values or credentials through MCP. |
 | Updates | Ed25519-signed updates only, verified before install, with rollback. |
 | MirvMon | Remote activation through MirvMon and every MirvMon integration are excluded. MirvMon is only a source-code donor; its runtime, server, agent and APIs are not used. |
+
+### 1.1 Verified MirvMon v0.10.2 donor baseline (sources and CI)
+
+Baseline audited from MirvMon tag `v0.10.2` (commit
+`d75d33038e1d6d9f43c79eeb11ec448d367603f1`) without modifying or using
+MirvMon. Sources: tag files `docs/agent.md`, `docs/faq.md`,
+`docs/releases/v0.5.3.md`, `agent/internal/wininstall/windows_version.go`,
+`agent/internal/wininstall/windows_version_test.go`, `agent/go.mod`,
+`.github/workflows/ci.yml` and `docker/Dockerfile`.
+
+| Platform class | Supported Windows targets (all x64/amd64) | Artifact | Toolchain and build flags | Source/CI evidence |
+|---|---|---|---|---|
+| Legacy Windows | Windows 7 SP1; Windows 8; Windows 8.1; Windows Server 2008 R2 SP1; Windows Server 2012; Windows Server 2012 R2 | `mirvmon-agent-windows-legacy-amd64.exe` (`windows-legacy-amd64`) | `golang:1.20.14-bookworm` (Go 1.20.14, pinned by image digest; `agent/go.mod` declares `go 1.20`); `CGO_ENABLED=0 GOOS=windows GOARCH=amd64 GOAMD64=v1`, `-trimpath -buildvcs=false` | `docs/agent.md` supported systems; `docs/faq.md`; `docs/releases/v0.5.3.md`; `docker/Dockerfile` stage `agent-legacy`; `.github/workflows/ci.yml` Go `1.20.14` matrix entry |
+| Modern Windows | Windows 10; Windows 11; Windows Server 2016; Windows Server 2019; Windows Server 2022; Windows Server 2025 | `mirvmon-agent-windows-amd64.exe` (`windows-amd64`) | `golang:1.26.6-bookworm` (Go 1.26.6, pinned by image digest); `CGO_ENABLED=0 GOOS=windows GOARCH=amd64 GOAMD64=v1`, `-trimpath -buildvcs=false` | `docs/agent.md` supported systems; `docker/Dockerfile` stage `agent-modern`; `.github/workflows/ci.yml` Go `1.26.6` matrix entry |
+| Unsupported | Windows Server 2008 without R2; any 32-bit/x86 Windows; Windows 7 without SP1 | none | — | `windows_version.go` rejects kernel 6.0 and 6.1 without SP1; `windows_version_test.go`; `docs/agent.md`; `docs/faq.md` |
+
+The CI matrix runs both Go versions with `go test ./...`,
+`go test -race ./...` and static Windows cross-compilation
+(`GOOS=windows GOARCH=amd64 CGO_ENABLED=0`, with `GOAMD64=v1` for the
+artifact build). The `agent-legacy` stage is explicitly pinned to Go 1.20.14
+because Go 1.20 is the last release line supporting Windows 7/8 and Server
+2008 R2/2012; NSIS is installed in CI and the release image for Windows
+installer generation. The CI does not boot Windows 7/8/8.1 or Server
+2008 R2/2012/2012 R2 VMs: it verifies compilation/tests, not legacy runtime
+behavior. MIRV therefore adopts this as the minimum compatibility baseline
+and must add its own legacy toolchain pin plus target-OS/VM install, service
+and update/rollback tests before release.
 
 ## 2. Product boundary and non-overlap
 
@@ -34,7 +61,7 @@ withdrawn.
 
 | Area | MirvMon donor | MIRV Agent |
 |---|---|---|
-| Binary/artifacts | `mirvmon-agent`, `mirvmon-agent-*` | `mirv-agent`, `mirv-agent-linux-amd64`, `mirv-agent-linux-arm64`, `mirv-agent-windows-amd64.exe`, optional legacy Windows artifact; DEB/RPM/MSI/EXE installers |
+| Binary/artifacts | `mirvmon-agent`, `mirvmon-agent-*` | `mirv-agent`, `mirv-agent-linux-amd64`, `mirv-agent-linux-arm64`, `mirv-agent-windows-amd64.exe`, mandatory `mirv-agent-windows-legacy-amd64.exe`; DEB/RPM/MSI/EXE installers (including legacy Windows installer) |
 | Go module | `github.com/mirivlad/mirvmon/agent` | `github.com/mirivlad/MIRV/agent` |
 | Linux paths | `/opt/mirvmon-agent`, `/etc/mirvmon-agent`, `/var/lib/mirvmon-agent`; user/unit `mirvmon-agent` | `/opt/mirv-agent`, `/etc/mirv-agent`, `/var/lib/mirv-agent`; user/group `mirv-agent`; `mirv-agent.service`, `mirv-agent-update.path/.service`, SysV fallback; package `mirv-agent` |
 | Windows paths | `%ProgramFiles%\MirvMon\Agent`, `%ProgramData%\MirvMon\Agent`, service `MirvMonAgent` | `%ProgramFiles%\MIRV\Agent`, `%ProgramData%\MIRV\Agent`, service `MirvAgent`, product `MIRV Agent` |

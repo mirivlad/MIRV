@@ -1,0 +1,158 @@
+{
+  "schema_version": 1,
+  "sample_id": "b8e1d4c2-6f7a-4b3c-9d2e-0a1b2c3d4e5f",
+  "source": "agent",
+  "agent_id": "3c7e9d5f-2a4b-4d6c-8f1e-7a9b0c2d4e6f",
+  "collected_at": "2026-12-19T09:20:00Z",
+  "agent_version": "1.0.0",
+  "collector_version": "1.0.0",
+  "host": {
+    "hostname": "lab-node",
+    "domain": null,
+    "fqdn": "lab-node",
+    "timezone": "UTC"
+  },
+  "sections": {
+    "system": {
+      "hostname": "lab-node",
+      "domain": null,
+      "arch": "arm64",
+      "boot_time": "2026-12-18T22:10:05Z",
+      "firmware_mode": "uefi",
+      "tpm": {"present": true, "version": "2.0"},
+      "vendor": "Example ARM",
+      "model": "LabBox 64",
+      "version": "B1"
+    },
+    "smbios": {
+      "manufacturer": "Example ARM",
+      "product_name": "LabBox 64",
+      "uuid": "5a0c3b2d-4e6f-4a8b-9c0d-1e2f3a4b5c6d",
+      "serial_number": "ARM-LAB-0001",
+      "sku": "LB64",
+      "asset_tag": "LAB-01",
+      "family": "LabBox"
+    },
+    "bios": {
+      "vendor": "Example Firmware",
+      "version": "1.4.0",
+      "release_date": "2026-03-20"
+    },
+    "baseboard": {
+      "manufacturer": "Example ARM",
+      "product": "LB64-MB",
+      "version": "1.0",
+      "serial_number": "ARM-BB-0001",
+      "asset_tag": null
+    },
+    "chassis": {
+      "manufacturer": "Example ARM",
+      "type": "Desktop",
+      "serial_number": "ARM-CH-0001",
+      "asset_tag": null
+    },
+    "cpu": {
+      "sockets": [
+        {
+          "socket": "CPU0",
+          "model": "Example ARMv8 8-core",
+          "vendor": "ExampleARM",
+          "cores": 8,
+          "threads": 8,
+          "frequency_mhz": 2400,
+          "serial_number": null,
+          "asset_tag": null
+        }
+      ],
+      "total_cores": 8,
+      "total_threads": 8
+    },
+    "memory": {
+      "total_bytes": 17179869184,
+      "modules": [
+        {
+          "locator": "DIMM0",
+          "bank": null,
+          "size_bytes": 17179869184,
+          "type": "LPDDR5",
+          "speed_mts": 6400,
+          "manufacturer": "ExampleMemory",
+          "part_number": "EM-LPDDR5-16G",
+          "serial_number": "ARM-DIMM-0001",
+          "asset_tag": null
+        }
+      ]
+    },
+    "disks": [
+      {
+        "model": "Example NVMe 1T",
+        "serial_number": "ARM-DISK-0001",
+        "asset_tag": "LAB-01-DK1",
+        "size_bytes": 1000204886016,
+        "media_type": "nvme",
+        "interface": "NVMe",
+        "firmware": "NV1.0",
+        "volumes": [
+          {"name": "/", "file_system": "ext4", "capacity_bytes": 999000000000}
+        ]
+      }
+    ],
+    "gpus": null,
+    "nics": [
+      {
+        "name": "eth0",
+        "mac": "02:00:00:00:00:22",
+        "permanent_mac": "02:00:00:00:00:22",
+        "type": "ethernet",
+        "virtual": false,
+        "ips": [
+          {"address": "10.20.30.40", "observed_at": "2026-12-19T09:19:58Z"},
+          {"address": "fd00::40", "observed_at": "2026-12-19T09:19:58Z"}
+        ]
+      }
+    ],
+    "monitors": [],
+    "os": {
+      "name": "Debian GNU/Linux",
+      "version": "12",
+      "build": null,
+      "arch": "arm64",
+      "installation_id": "deb-install-example-001",
+      "machine_id": "deb-machine-example-001",
+      "installed_at": "2026-06-01"
+    },
+    "software": {
+      "packages": [
+        {
+          "name": "openssh-server",
+          "version": "1:9.2p1-2+deb12u3",
+          "publisher": "Debian",
+          "installed_at": "2026-06-01",
+          "architecture": "arm64",
+          "source": "dpkg",
+          "product_code": null
+        },
+        {
+          "name": "mirv-agent",
+          "version": "1.0.0",
+          "publisher": "MIRV",
+          "installed_at": "2026-12-18",
+          "architecture": "arm64",
+          "source": "dpkg",
+          "product_code": null
+        }
+      ],
+      "total": 2,
+      "truncated": false
+    },
+    "peripherals": [],
+    "virtualization": {
+      "hypervisor": null,
+      "virtualization_type": "physical",
+      "instance_id": null,
+      "provider": null
+    }
+  },
+  "warnings": [],
+  "errors": []
+}

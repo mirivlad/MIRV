@@ -1,0 +1,221 @@
+# ADR 0021 — Independent MIRV Agent, protocol v1 and data ownership
+
+Status: proposed for owner approval as stage 1 of TMS #216. Design only: no
+agent code, migrations, API routes, release or production change is included.
+Supersedes the Agent direction in ADR 0009, including the former remote
+activation and MirvMon integration direction. Related tasks: #213, #215, #216.
+
+## Owner decisions recorded
+
+1. Windows legacy build is mandatory; compatibility must be no worse than
+   MirvMon v0.10.2. Actual target OS versions and toolchains must be verified
+   before implementation.
+2. Linux amd64 and arm64; installers are DEB, RPM and a universal shell
+   script.
+3. Newly discovered devices are candidates by default. Auto-create is an
+   explicit optional organization policy only.
+4. Scheduling supports a simple form (interval or time of day) plus CRON.
+   Retention defaults to 365 days and is configurable.
+5. Registration keys exist at instance and organization scope. Agent
+   credentials are individual.
+6. MCP agent management is part of v1 with ACL and audit, and never exposes
+   secret values or credentials.
+7. Updates are signed only with Ed25519, verified before installation, and
+   support rollback.
+8. Remote activation through MirvMon and any integration with MirvMon are
+   completely excluded. MirvMon is only a source-code donor; its runtime,
+   server, agent and API are not used or shared.
+
+## Context
+
+MIRV needs an autonomous inventory agent for Windows and Linux without adding
+services, a broker, a search server or a MirvMon dependency. The existing
+MirvMon Go agent is a useful implementation donor (outgoing HTTPS polling,
+local queue, atomic configuration, service/installer patterns and self-update
+structure), but its monitoring and management scope is deliberately not part
+of M.I.R.V.
+
+The former ADR 0009 direction (existing shared MirvMon agent with monitoring
+modes and remote activation) is withdrawn. Existing MirvMon installations
+remain independent, and both agents may be installed on the same host only as
+separate products with disjoint names, packages, services, directories,
+keys and network namespaces.
+
+## Decision
+
+### Product and repository boundary
+
+- MIRV Agent is an independent product in this repository under `agent/`, a
+  separate Go module `github.com/mirivlad/MIRV/agent`, binary `mirv-agent`,
+  and its own license/notice file. Code copied or adapted from MirvMon keeps
+  the MIT copyright and permission notices.
+- MirvMon runtime/server/agent code is not linked, imported as a runtime
+  dependency, called through a broker, or integrated by API. No remote
+  activation, paired-instance enrollment from MirvMon, shared configuration
+  channel or shared update channel exists.
+- Every name is disjoint from MirvMon: `/opt/mirv-agent`, `/etc/mirv-agent`,
+  `/var/lib/mirv-agent`, `mirv-agent` service/user/package, Windows
+  `ProgramFiles\MIRV\Agent`, `ProgramData\MIRV\Agent`, service `MirvAgent`.
+  No inbound port or local listener is opened; only outgoing HTTPS is used
+  (loopback HTTP is allowed only for explicit development).
+- The agent has no continuous monitoring, metrics, probes, website checks,
+  service/process management or arbitrary shell capability. Its capability
+  list is explicit and versioned.
+
+### API namespace and trust boundaries
+
+Three route groups are reserved and must not overlap MirvMon or existing MIRV
+routes:
+
+- `/api/v1/mirv-agent/*` — agent-facing API, authenticated only by an
+  individual agent Bearer credential (`mirva_...`). Cookies, browser
+  sessions, CSRF headers and MCP/OAuth tokens are rejected there. The
+  middleware accepts an agent credential only on this prefix and only for the
+  agent's own registration, commands, snapshots, diagnostics and update
+  downloads.
+- `/api/v1/agents/*` — browser administrator API with the ordinary session,
+  exact Origin and `X-MIRV-CSRF` checks, organization ACL, `request_key`
+  idempotency and revision checks. Roles: owner/admin/editor write; viewer
+  reads; instance administration alone grants no access to another
+  organization's assets or agents.
+- `/api/v1/mirv-agent/artifacts/*` — read-only signed installer/package
+  downloads and generic installer scripts/manifest. Generated install
+  commands embed the server URL and a one-time registration key only in the
+  authenticated key-creation response, never in a server GET URL or log.
+
+The complete endpoint, payload and error contract is in
+[docs/agent.md](../agent.md). The agent API never reaches
+`/api/v1/inventory/*`, `/api/v1/vault/*`, `/api/v1/runbooks/*`, `/mcp`,
+`/oauth/*` or `/.well-known/*`. MirvMon `/api/v1/agent/*`, `/agent/*`,
+`/api/v1/management/*`, `/mcp` and OAuth namespaces are never reused.
+
+### Protocol and snapshot v1
+
+- Enrollment exchanges a registration key for an individual credential and
+  fixes the agent's organization. The organization cannot be changed in
+  place; re-enrollment is required.
+- The agent polls `/api/v1/mirv-agent/config` with default 60-second jittered
+  intervals. The response carries configuration revision, effective schedule,
+  leased commands, server time, limits and allowed capabilities.
+- Commands are a fixed set (`inventory`, `config`, `diagnostics`, `update`)
+  with cancellable leases, expiry, delivery/ack/status/result transitions and
+  idempotent result delivery. There is no shell or arbitrary path/flag
+  execution.
+- Snapshots use versioned JSON Schema v1 with `schema_version: 1`, UUIDv4
+  `sample_id`, `source` (`agent` or `offline`), timestamps, collector/agent
+  versions, sections, warnings and errors. Unknown facts are null or absent,
+  never zero or false. Unknown future fields do not break v1; known fields
+  are strictly validated. Server limits, redaction, gzip compression and
+  configurable retention (default 365 days) apply.
+- Offline collection uses the same binary and collectors, requires no
+  server URL, key, service, configuration or queue, and produces the same v1
+  JSON with `source: offline`. Import validates and previews the file and
+  feeds the same observation pipeline; it does not create an agent or an
+  asset automatically.
+- The canonical schema is
+  [docs/schemas/mirv-agent-snapshot-v1.schema.json](../schemas/mirv-agent-snapshot-v1.schema.json);
+  golden fixtures live in `tests/fixtures/mirv-agent/`.
+
+### Data ownership: `mirv_agent` schema
+
+- PostgreSQL is the only new persistence; no new service, broker or search
+  engine. Migrations begin at 035, leave 001–034 untouched, are forward-only
+  and are tested as an upgrade from v0.4.0-rc.2.
+- Proposed schema `mirv_agent` owns registration keys, agent registrations,
+  credentials, groups, schedules, commands/events, snapshots, normalized
+  observations/identifiers, observation-to-asset matches, discrepancies,
+  stock suggestions, import/request idempotency and agent audit.
+- Accounting remains in `mirv_inv.assets` and stock remains in Inventory.
+  Snapshots create observations and candidates only. Missing observed hardware
+  creates a discrepancy/history event, never disposal or movement. Auto-create
+  is off by default and, when enabled per organization, creates only an
+  `unrecorded` Inventory card transactionally with an advisory lock and a
+  repeat strong-identifier check.
+- Matching uses normalized strong hardware identifiers (SMBIOS UUID, system,
+  board, chassis, disk, DIMM, GPU, NIC and monitor serials). MAC, machine-id,
+  installation id, hostname and IP are weak signals and never a sole match.
+  Ambiguous or conflicting strong identifiers require an explicit user
+  decision. Placeholder serial/UUID/MAC values are filtered.
+- Stock suggestions require explicit confirmation and reuse the existing
+  Inventory lifecycle transaction with version and request key.
+- Runtime access is through `SECURITY DEFINER` functions in `mirv_agent`
+  with fixed `search_path=pg_catalog`, no direct grants to `mirv_runtime`,
+  forced RLS with explicit transaction-local identity context and append-only
+  audit. Organization archive blocks agent API and enrollment and resumes
+  after restore. Purge revokes keys/credentials and follows ADR 0014 with
+  both detach and delete tested; minimal audit remains. External systems are
+  never cascaded or deleted.
+
+### Keys, credentials and inheritance
+
+- Registration keys are either `instance` (created by an instance
+  administrator, must carry or resolve an explicit active organization on
+  enrollment) or `org` (bound to one organization, created by its
+  owner/admin). They support label, optional department/location binding,
+  absolute expiry or no expiry, use limit or unlimited, revocation, last use
+  and use count. The secret is displayed once; only a digest is stored.
+- Individual credentials are 256-bit random secrets prefixed `mirva_`, stored
+  only as digests in the server and protected with owner-only file ACLs on the
+  agent. Rotation supports a bounded overlap window; revocation, archive or
+  deletion of the agent invalidates old credentials immediately.
+- Schedule precedence is `individual > group > org > global`; each agent
+  belongs to at most one group in v1. A disabled rule is an explicit
+  override that suppresses scheduled runs for its scope; deleting it restores
+  inheritance. Jitter is applied server-side when commands materialize.
+- A goroutine in the existing MIRV process materializes scheduled commands
+  using a PostgreSQL advisory lock, with unique `(agent, schedule, due time)`
+  keys to prevent duplicates or storms on restart. No new scheduler service
+  is introduced.
+
+### Updates
+
+Only signed updates are accepted. CI/offline custody signs a manifest with
+Ed25519; the agent embeds only public keys, verifies the manifest signature,
+artifact SHA-256 and size (<= 128 MiB), checks version/min-version and
+reports through command status. Installation is atomic, keeps `.previous`,
+restarts via the service manager, confirms the running version and rolls
+back automatically on failure. A separate privileged helper revalidates the
+command/manifest before applying it. Signing private keys never enter the
+image, database, logs or agent. Key rotation is supported. MirvMon is not an
+update source.
+
+### MCP and UX
+
+- MCP in v1 shares the authorized service layer, explicit organization scope,
+  idempotency, optimistic versions and audit. Read and permitted management
+  tools for agents/schedules/groups/commands/discovered devices do not expose
+  registration secrets, individual credentials or secret values. Creation or
+  rotation of a secret through MCP is not allowed.
+- The UX prototype in `prototype/agent/` covers agents, registration keys,
+  installation, agent card, schedules, command queue, discovered devices and
+  offline JSON import. It is verified before feature implementation on
+  desktop/mobile, light/dark, keyboard/a11y, empty/loading/error states,
+  RU/EN, local per-module organization filters defaulting to all accessible
+  organizations, no global organization selector and no duplicate
+  breadcrumbs.
+
+## Threat model summary
+
+The full model is in [docs/agent.md](../agent.md). Primary mitigations:
+individual least-privilege credentials and hashed storage; separate agent
+API middleware; TLS with verified same-origin redirect limits; signed
+Ed25519 updates with rollback; bounded fixed collectors and redaction; size,
+rate, queue and retention limits; explicit org scope plus RLS/SECURITY DEFINER;
+append-only audit; no secrets in snapshots, logs, diagnostics, MCP or offline
+JSON; no arbitrary command execution or host listeners. Residual risks include
+a compromised server reading inventory metadata (not Vault secrets), a
+compromised host with agent credential until revocation, and loss of local
+unsent data if the host disk is destroyed; backups and restore are required.
+
+## Consequences and gates
+
+- ADR 0009 is superseded; architecture, roadmap and README must not describe a
+  shared MirvMon agent, remote activation or MirvMon integration.
+- Implementation is split into separately approved tasks (server schema/API,
+  agent module, collectors/import, commands/schedules, signed updates,
+  installers/e2e). No code or migration may ship from this design alone.
+- Before implementation the owner approves ADR 0021, `docs/agent.md`, the
+  JSON Schema/fixtures and the UX prototype. Before release, tests must cover
+  migration upgrade/restore, ACL/cross-tenant negatives, offline queue,
+  matching/conflicts, signed update/rollback, joint installation with
+  MirvMon, and browser UX checks in both themes/locales.

@@ -1,0 +1,791 @@
+# MIRV Agent — stage 1 design contract (protocol v1)
+
+Status: proposed design for owner approval (TMS #216). No agent code,
+database migration, HTTP route or release is implemented by this document.
+The decision record is [ADR 0021](adr/0021-mirv-agent.md); TMS #213 is the
+parent task and #215 is the technical project.
+
+This document is the single implementation contract for namespace, HTTP API,
+database schema, keys/credentials/ACL, schedules, commands, snapshots,
+offline import, updates, threat model and verification. Where another file
+or an older direction conflicts, this document and ADR 0021 take precedence.
+
+## 1. Fixed owner decisions
+
+| Area | Required decision |
+|---|---|
+| Windows | Legacy Windows build is mandatory; compatibility must be no worse than MirvMon v0.10.2. Verify actual target OS versions and toolchains before implementation. |
+| Linux | amd64 and arm64; DEB, RPM and universal shell installer. |
+| Discovery | Newly detected devices are candidates by default; auto-create is optional per organization and off by default. |
+| Scheduling | Simple schedule (interval or time of day) plus CRON; retention default 365 days and configurable. |
+| Keys | Registration keys at instance scope and organization scope; individual credentials per agent. |
+| MCP | Agent management is in v1 with ACL and audit; no secret values or credentials through MCP. |
+| Updates | Ed25519-signed updates only, verified before install, with rollback. |
+| MirvMon | Remote activation through MirvMon and every MirvMon integration are excluded. MirvMon is only a source-code donor; its runtime, server, agent and APIs are not used. |
+
+## 2. Product boundary and non-overlap
+
+MIRV Agent is an independent product in `agent/` (module
+`github.com/mirivlad/MIRV/agent`, binary `mirv-agent`) in this repository.
+Source code copied or adapted from MirvMon keeps its MIT notices. MIRV Agent
+has no monitoring/metrics/probe/service-management features and no arbitrary
+shell execution. The former shared-agent/remote-activation direction is
+withdrawn.
+
+| Area | MirvMon donor | MIRV Agent |
+|---|---|---|
+| Binary/artifacts | `mirvmon-agent`, `mirvmon-agent-*` | `mirv-agent`, `mirv-agent-linux-amd64`, `mirv-agent-linux-arm64`, `mirv-agent-windows-amd64.exe`, optional legacy Windows artifact; DEB/RPM/MSI/EXE installers |
+| Go module | `github.com/mirivlad/mirvmon/agent` | `github.com/mirivlad/MIRV/agent` |
+| Linux paths | `/opt/mirvmon-agent`, `/etc/mirvmon-agent`, `/var/lib/mirvmon-agent`; user/unit `mirvmon-agent` | `/opt/mirv-agent`, `/etc/mirv-agent`, `/var/lib/mirv-agent`; user/group `mirv-agent`; `mirv-agent.service`, `mirv-agent-update.path/.service`, SysV fallback; package `mirv-agent` |
+| Windows paths | `%ProgramFiles%\MirvMon\Agent`, `%ProgramData%\MirvMon\Agent`, service `MirvMonAgent` | `%ProgramFiles%\MIRV\Agent`, `%ProgramData%\MIRV\Agent`, service `MirvAgent`, product `MIRV Agent` |
+| Config/state | `config.json`, queue/health/update-state | `config.json` (`server_url`, enrollment context, `agent_id`, credential, `queue_path`, schedule cache, `verify_tls`, `enabled`, `queue_limit`, log level); state/queue/health/update-state; no monitor/probe fields |
+| Network | outbound HTTPS only | outbound HTTPS only; no local listeners/inbound ports; loopback HTTP only for explicit development |
+| API | `/api/v1/agent/*`, `/agent/*`, `/api/v1/management/*`, `/mcp`, `/oauth/*` | `/api/v1/mirv-agent/*`, `/api/v1/agents/*`, `/api/v1/mirv-agent/artifacts/*`; never reuse `/mcp`, `/oauth/*`, `/.well-known/*` for agent auth |
+
+Joint installation with MirvMon must be verified as a separate test: disjoint
+binaries, packages, services, directories, users, keys, ports and API
+routes; neither product depends on the other.
+
+## 3. HTTP conventions
+
+All routes use the configured exact public origin over HTTPS (loopback HTTP
+only in development). JSON requests use `Content-Type: application/json`,
+strict decoding (unknown fields rejected where the contract says strict),
+and fixed body limits. Responses are `Cache-Control: no-store`,
+`X-Content-Type-Options: nosniff`. Errors are `{"error":"code"}` with HTTP
+400/401/403/404/409/410/413/422/429/503 as applicable; successful mutations
+return the resulting object/version and an idempotent replay returns the
+original result.
+
+Pagination is `offset` (page size 100, maximum offset 100000). Lists filter
+by scope **before** pagination. Browser admin calls require the existing
+session cookie, exact `Origin` and `X-MIRV-CSRF: 1`; mutations require
+`request_key` (pattern `[A-Za-z0-9_.:-]{1,128}`) and expected `version` where
+a record version exists. Reusing a request key with another payload is a
+409 conflict. Agent Bearer calls never accept cookies, CSRF headers,
+integration tokens or OAuth tokens.
+
+All list endpoints omit inaccessible organizations by default; the default
+module filter is all accessible organizations. No global organization
+selector exists: each module filters locally and creation dialogs select the
+organization explicitly.
+
+## 4. Agent API — `/api/v1/mirv-agent/*`
+
+Authentication is `Authorization: Bearer mirva_<base64url-256-bit>` using an
+individual agent credential. The server stores only SHA-256 of the secret;
+lookup is by digest. The agent API accepts only this header on this prefix.
+For all endpoints below, an archived organization returns `403
+organization_archived`, a revoked/unknown agent or credential returns `401`,
+and a credential belonging to another agent/organization is `404` (never
+revealed).
+
+### 4.1 Enrollment
+
+`POST /api/v1/mirv-agent/enroll` (no Bearer credential; rate limited by IP
+and registration-key digest; TLS required).
+
+Request (strict JSON, <= 16 KiB):
+```json
+{
+  "schema_version": 1,
+  "registration_key": "mirvk_...",
+  "binding": {
+    "org_id": "uuid or omitted for org key",
+    "department_id": "uuid or null",
+    "location_id": "uuid or null"
+  },
+  "hostname": "backup-01",
+  "os": "windows-server-2022",
+  "arch": "amd64",
+  "agent_version": "1.0.0",
+  "capabilities": ["snapshot_v1", "offline_collect", "self_update_v1"],
+  "nonce": "base64url 128-bit random"
+}
+```
+Validation: key exists, is active, not expired/revoked, use limit not
+exhausted, scope matches binding (org key cannot target another org; instance
+key requires an active target org), optional department/location belong to
+that organization and directory kind, and rate limits pass. A successful
+response `201`:
+```json
+{
+  "agent_id": "uuid",
+  "org_id": "uuid",
+  "credential": "mirva_...",
+  "credential_id": "uuid",
+  "config_revision": 1,
+  "server_time": "2026-12-19T10:00:00Z",
+  "schedule": { "scope_type": "global", "kind": "time", "time_of_day": "03:00", "timezone": "UTC", "jitter_seconds": 300 },
+  "limits": { "poll_seconds": 60, "snapshot_bytes": 4194304, "command_result_bytes": 65536 },
+  "capabilities": ["snapshot_v1", "offline_collect", "self_update_v1"]
+}
+```
+The credential is shown/returned only here and stored by the agent with
+owner-only ACL; enrollment bootstrap parameters are deleted after success.
+The server stores the key digest, increments use count, records agent
+registration/history and audit, and queues the immediate primary `inventory`
+command with reason `enroll`. Repeating enroll with the same key creates a
+new agent and is controlled by key limits/rate limit/audit; an agent cannot
+enroll a second credential without rotation.
+
+### 4.2 Configuration and command poll
+
+`GET /api/v1/mirv-agent/config` (Bearer). Default poll 60 seconds with
+server-directed jitter (0–15%) and backoff; the agent sends its current
+version/capabilities in `User-Agent: mirv-agent/<version>` and optional query
+`?since=<config_revision>` (response may be `304` when unchanged). Timeout is
+bounded; response <= 256 KiB.
+
+Response `200`:
+```json
+{
+  "config_revision": 4,
+  "server_time": "2026-12-19T10:01:00Z",
+  "schedule": { "scope_type": "org", "kind": "cron", "cron": "0 3 * * *", "timezone": "Europe/Moscow", "jitter_seconds": 300 },
+  "commands": [
+    {
+      "command_id": "uuid",
+      "kind": "inventory",
+      "reason": "manual",
+      "lease_token": "random opaque token",
+      "lease_expires_at": "2026-12-19T10:06:00Z",
+      "expires_at": "2026-12-19T12:00:00Z",
+      "payload": {}
+    }
+  ],
+  "update": null,
+  "limits": { "snapshot_bytes": 4194304, "queue_bytes": 67108864, "result_bytes": 65536 }
+}
+```
+The schedule is the resolved effective schedule cached locally as fallback.
+`commands` contains only this agent's queued/expired-lease work; delivery
+stores a lease token and advances `queued -> delivered`. A canceled/expired
+command is not delivered or is delivered as canceled status. `update` is
+only a signed manifest reference delivered through an `update` command, not
+an unsigned URL.
+
+### 4.3 Command lifecycle
+
+States: `queued -> delivered -> accepted -> running -> succeeded|failed|canceled|expired|superseded`.
+The server permits only forward transitions; invalid transitions return 409.
+A lease expires without ack and may be redelivered with a new lease token
+for the same `command_id` (bounded attempts). The agent keeps a local journal
+of recent command IDs and results; a duplicate delivery is acknowledged
+without re-execution. `lease_token` is required on all calls below.
+
+- `POST /api/v1/mirv-agent/commands/{command_id}/ack` — `{lease_token,
+  accepted, reason?}` -> `200 {state}`; `running`/`succeeded` requires prior
+  ack. If canceled/expired/stale lease -> `409` or `410`, and the agent marks
+  it canceled without starting.
+- `POST /api/v1/mirv-agent/commands/{command_id}/status` — `{lease_token,
+  state, progress?}` for `accepted`, `running`, `succeeded`, `failed` or
+  `canceled`; `progress` is a bounded fixed object (no arbitrary text).
+- `POST /api/v1/mirv-agent/commands/{command_id}/result` — final
+  `{lease_token, state: succeeded|failed|canceled, result: object|null,
+  error_code?, error_message?}`. Result <= 64 KiB; retry of the same final
+  result is idempotent `200`; a different result is 409. Successful result
+  payloads per kind:
+  - `inventory`: `{sample_id, snapshot_status: accepted|duplicate}` (the
+    snapshot itself is uploaded separately);
+  - `config`: `{config_revision}`;
+  - `diagnostics`: only the fixed safe fields of section 4.6;
+  - `update`: `{version, outcome: succeeded|rolled_back|failed, detail_code?}`.
+
+Command bodies are fixed and validated: `inventory` reason
+`enroll|schedule|manual|bulk`; `config` empty; `diagnostics` fixed checks
+`version|config_hash|server_reachable|queue_size|last_errors`; `update`
+manifest fields `version`, `artifact`, `os`, `arch`, `sha256`, `size`,
+`min_version`, `key_id`, `signature`. No arbitrary shell, path, environment
+or flag is accepted.
+
+### 4.4 Snapshot upload
+
+`POST /api/v1/mirv-agent/snapshots` (Bearer, `Content-Type:
+application/json`; optional `Content-Encoding: gzip`; canonical JSON <= 4 MiB
+uncompressed, gzip <= 8 MiB compressed). The body is a v1 snapshot described
+in section 7 and must have `source: "agent"` and the authenticated
+`agent_id` (server rejects a mismatched id). The server validates JSON Schema
+strictly, checks size/collector limits and redaction, stores compressed
+payload plus summary, and records observations/matches/discrepancies in one
+transaction.
+
+Responses:
+- `201 {"sample_id":"uuid","status":"accepted","received_at":"..."}`;
+- `200 {"sample_id":"uuid","status":"duplicate","received_at":"..."}` for
+  the same agent/org/sample_id with identical `content_sha256`;
+- `409` for the same sample_id with different content hash;
+- `413` for size limits, `422` for schema/redaction/limit errors, `403/401`
+  for archived org or invalid credential.
+
+`GET /api/v1/mirv-agent/snapshots/{sample_id}` returns only this agent's
+receipt/status metadata, never another agent's snapshot or observation.
+
+### 4.5 Updates download
+
+`GET /api/v1/mirv-agent/updates/{command_id}/{artifact}` (Bearer). The server
+checks that `command_id` is an active `update` command for this agent,
+artifact/version matches the signed manifest, size <= 128 MiB and serves the
+immutable artifact bytes with `Content-Length`, `ETag`/`sha256` and
+`Cache-Control: no-store`. The agent verifies SHA-256, Ed25519 signature and
+artifact version before installation. There is no MirvMon update endpoint.
+
+### 4.6 Diagnostics and health
+
+`POST /api/v1/mirv-agent/diagnostics` (Bearer) accepts the fixed safe report
+`{agent_version, config_hash, server_reachable, queue_size, last_errors:
+[{at, code, message_redacted}]}` and returns `202`. It never accepts files,
+environment dumps, command lines, credentials or arbitrary script output.
+Local `health.json` contains only state/version/queue counts/last error code;
+it contains no credential, no secret-bearing URL and no tokens. The agent
+does not expose a local listener.
+
+## 5. Admin API — `/api/v1/agents/*`
+
+Session cookie + exact Origin + `X-MIRV-CSRF: 1`; organization membership is
+checked on every call; roles owner/admin/editor write and viewer read.
+Instance oldest role/instance-admin rules apply only to instance registration
+keys and global schedules; instance administration grants no organization
+asset/agent access. Every mutation checks `request_key`, versions where
+present, records audit/history and is transactional. Lists use local
+organization filter default all accessible organizations.
+
+### 5.1 Agents
+
+- `GET /api/v1/agents?org_id=&status=&os=&group_id=&q=&offset=` — visible
+  agents; each row: id, org_id/org_name, hostname, group, status
+  `online|degraded|offline|never_seen`, agent_version, os, arch,
+  last_seen_at, last_inventory_at, next_inventory_at, queue_size, version.
+  Status thresholds derive from poll interval (online <= 2 intervals,
+  degraded <= 10, else offline; never enrolled/seen = never_seen).
+- `GET /api/v1/agents/{id}` — detail, capabilities, last/next inventory,
+  effective schedule with source scope, pending commands, latest snapshot
+  summary, update/version history and role.
+- `GET /api/v1/agents/{id}/history?offset=` — agent/command/version/snapshot
+  history (bounded/redacted).
+- `GET /api/v1/agents/{id}/snapshots?offset=` and
+  `GET /api/v1/agents/{id}/snapshots/{sample_id}` — authorized summaries and
+  schema-validated payload view (compressed storage is decompressed on read;
+  ACL enforced server-side).
+- `POST /api/v1/agents/{id}/commands` — create one fixed command
+  (`inventory|config|diagnostics|update`) with `request_key`; `update`
+  requires a signed release for the agent's os/arch and active capability
+  `self_update_v1`.
+- `POST /api/v1/agents/{id}/revoke` — revoke active credentials and block
+  agent API (`request_key`); `POST /api/v1/agents/{id}/rotate-credential` —
+  issue a new individual credential (returned once) with optional bounded
+  overlap (`overlap_seconds` 0–86400); `POST /api/v1/agents/{id}/archive` and
+  `/restore` — archive/restore registration (archive stops API; restore does
+  not resurrect revoked credentials). Re-enrolling an organization change is
+  a new agent; no in-place org move exists.
+- `DELETE /api/v1/agents/{id}` is not exposed: archive/revoke is default;
+  permanent removal follows organization purge or an explicit administrator
+  cleanup with request key, audit and no cascade into Inventory assets.
+- `GET /api/v1/agents/overview` — counts by status/version and recent
+  problems for the UI; ACL-filtered before aggregation.
+
+### 5.2 Registration keys
+
+- `GET /api/v1/agents/registration-keys?org_id=&scope=&state=&offset=` —
+  metadata only: id, scope `instance|org`, org, label, binding
+  department/location labels, expires_at, max_uses, used_count,
+  last_used_at, revoked_at, created_by/at. Never returns secret/digest.
+- `POST /api/v1/agents/registration-keys` — `{scope:"org"|"instance",
+  org_id?, label, binding:{department_id?,location_id?}, expires_at?,
+  max_uses?}` with `request_key`. Org keys require owner/admin of that org;
+  instance keys require instance admin and, if org binding is omitted, the
+  enroll request must supply an active org. Response includes metadata,
+  `secret` (`mirvk_...`) **once**, and `install_commands` generated with the
+  server URL and this secret for shell/DEB/RPM/PowerShell/MSI/EXE; the secret
+  is not persisted or retrievable again.
+- `GET /api/v1/agents/registration-keys/{id}` — metadata only.
+- `POST /api/v1/agents/registration-keys/{id}/revoke` — set `revoked_at`,
+  audit; immediate block of new enrollments; existing agent credentials are
+  unaffected until separately revoked/archived.
+
+### 5.3 Groups, schedules and policies
+
+- `GET/POST /api/v1/agents/groups` and `GET /api/v1/agents/groups/{id}` —
+  organization-scoped agent group (name, description, version); members must
+  be same-org agents. v1 allows at most one group per agent. Write endpoints
+  use `request_key`/`version` and audit.
+- `GET /api/v1/agents/schedules?org_id=&scope_type=&scope_id=&offset=` —
+  rules visible in accessible organizations including global defaults
+  readable to all. Rule fields: id, scope_type `global|org|group|agent`,
+  scope_id, org_id, kind `interval|time|cron`, `interval_seconds` or
+  `time_of_day` or 5-field `cron`, `timezone` IANA, `jitter_seconds`
+  0..3600, `enabled`, version, created/updated. Scope identity is unambiguous:
+  global has `scope_id = NULL` and `org_id = NULL`; org has
+  `scope_id = org_id` (the target organization); group has
+  `scope_id = group_id` and the group's org; agent has
+  `scope_id = agent_id` and the agent's org.
+- `POST /api/v1/agents/schedules` (create) and
+  `POST /api/v1/agents/schedules/{id}/write` (`action: update|delete`;
+  version required) — one rule per scope target (`UNIQUE NULLS NOT DISTINCT
+  (scope_type, scope_id)`), global requires instance admin; org requires
+  owner/admin; group/agent requires owner/admin/editor of the agent/group's
+  organization. Effective resolution: individual > group > org > global; a
+  disabled rule is a deliberate override suppressing scheduled runs, removal
+  restores inheritance. Initial default: global `time` 03:00 UTC,
+  `jitter_seconds: 300`, enabled. Enrollment always queues the immediate
+  first inventory regardless of schedule. Cron is validated (5 fields,
+  minute/hour/day-of-month/month/day-of-week) and evaluated in the rule
+  timezone; DST is handled by the timezone library. Server materializes due
+  commands under advisory lock with unique `(agent_id, schedule_id,
+  scheduled_for)` and optional jitter; there is no duplicate materialization
+  after restart.
+- `GET/PUT /api/v1/agents/policies/{org_id}` — `{auto_create_unrecorded:
+  false|true, retention_days: 365}` defaults `false` and `365`; owner/admin
+  write, version/request key/audit. `retention_days` accepts an integer from
+  1 to 3650; 365 is default. Retention cleanup keeps the latest accepted
+  snapshot for each agent and removes older snapshots beyond the configured
+  days.
+
+### 5.4 Command queue
+
+- `GET /api/v1/agents/commands?org_id=&agent_id=&state=&kind=&offset=` —
+  ACL-filtered queue/history with lease/expiry/cancel/result metadata.
+- `POST /api/v1/agents/commands` — one command for an agent (as 5.1).
+- `POST /api/v1/agents/commands/bulk` — `{org_id, agent_ids[], kind,
+  reason:"bulk", payload?, jitter_seconds?, expires_at?, request_key}`;
+  validates all agents in the same org/permission scope, creates commands
+  atomically (or batch id), applies optional jitter per agent, rate/queue
+  limits and audit; returns `{batch_id, commands:[...]}`.
+- `POST /api/v1/agents/commands/{id}/cancel` —
+  `{request_key}`; allowed in queued/delivered/accepted/running; sets
+  `cancel_requested` and transitions to `canceled` when acknowledged/next
+  poll; server refuses start after cancel/expiry. Bulk cancel accepts exact
+  IDs in the same call with request key.
+- `GET /api/v1/agents/commands/{id}` — detail with transition history from
+  `command_events`; no secret values.
+
+### 5.5 Discovered devices, discrepancies, stock suggestions
+
+- `GET /api/v1/agents/discovered?org_id=&match_state=&q=&offset=` — normalized
+  observed systems/components; default candidates include unmatched and
+  ambiguous records; row: observation id, source agent/offline import,
+  hostname, strong identifiers summary, match state, candidate asset IDs
+  (only if accessible), last seen.
+- `GET /api/v1/agents/discovered/{id}` — identifiers with strength
+  `strong|weak`, normalized facts, source snapshot metadata, candidate
+  matches, discrepancies and stock suggestions.
+- `POST /api/v1/agents/discovered/{id}/match` — `{action:
+  "link_existing"|"create_asset"|"ignore"|"unlink", asset_id?,
+  request_key, version}`. `link_existing` requires an accessible active asset
+  in the same organization; `create_asset` creates an `unrecorded` Inventory
+  asset only when explicitly requested (or as the optional auto-create
+  policy, in which case only an `unrecorded` card is created transactionally
+  with advisory lock and strong-id recheck); `ignore` records manual
+  decision; `unlink` never deletes an asset. All decisions preserve history
+  and audit; ambiguous/conflicting strong identifiers are never auto-merged.
+- `GET /api/v1/agents/discrepancies?org_id=&status=&offset=` and
+  `POST /api/v1/agents/discrepancies/{id}/resolve` (`request_key`, version,
+  `action: acknowledge|ignore|open`) — missing/added/changed observations,
+  accounting mismatches; resolving records history, never disposes, moves or
+  writes off Inventory.
+- `GET /api/v1/agents/stock-suggestions?org_id=&status=&offset=` and
+  `POST /api/v1/agents/stock-suggestions/{id}/resolve` (`request_key`,
+  version, `action: confirm|reject`) — confirm reuses the existing Inventory
+  lifecycle transaction with version/request key; no automatic stock movement
+  or allocation happens without confirmation.
+- Media/snapshot evidence endpoints follow the same organization ACL and
+  return only authorized summaries; no cross-tenant asset names/IDs leak.
+
+### 5.6 Installation artifacts and offline import
+
+Artifacts group (section 6):
+
+- `GET /api/v1/mirv-agent/artifacts/manifest.json` — signed immutable release
+  manifest (version, os, arch, artifact filename, sha256, size, min_version,
+  key_id, signature, published_at).
+- `GET /api/v1/mirv-agent/artifacts/install.sh` and `/install.ps1` — generic
+  bootstrap scripts that accept `--url/--key/--org/--department/--location`
+  (or PowerShell parameters) and verify the artifact checksum/signature;
+  they contain no embedded registration secret.
+- `GET /api/v1/mirv-agent/artifacts/{version}/{artifact}` — allowlisted
+  immutable installers/packages (DEB/RPM/MSI/EXE/binary) with `sha256`/size
+  checks; no directory traversal, no arbitrary file serving, rate limited.
+- Ready-to-use installers/commands are generated only in the authenticated
+  `POST /api/v1/agents/registration-keys` response (section 5.2), because the
+  secret is stored only as a digest and cannot be retrieved later. Generated
+  commands warn that the key is a secret and must not be logged or shared.
+  Generated scripts do not put the key in GET URLs, logs or world-readable
+  files; bootstrap parameters are mode 0600 (Windows ACL SYSTEM/Administrators)
+  and removed after enrollment.
+
+Offline import:
+
+- `POST /api/v1/agents/import/preview` — session+CSRF, `{org_id, snapshot}`
+  (JSON <= 4 MiB uncompressed) where the caller has write permission on the
+  active organization. Strict schema/size/redaction validation; returns
+  validation errors/warnings, `sample_id`, `content_sha256`,
+  duplicate/conflict state, candidate matches and affected counts. Preview
+  performs no writes.
+- `POST /api/v1/agents/import` — same body plus `request_key` and optional
+  `content_sha256`; commits idempotently through the same observation/matching
+  pipeline, creates a discovered observation/candidate and never creates an
+  agent or asset automatically (`auto-create` policy still applies only as
+  explicitly configured; import preview shows the result first). Duplicate
+  identical sample/content is `200 duplicate`; same sample different content
+  is `409`; invalid schema is `422`; size is `413`. Audit records the import,
+  organization, user and payload hash, never raw sensitive payload.
+
+### 5.7 MCP tools (v1)
+
+MCP shares the authorized service layer and audit, requires explicit
+`org_id`, intersects token organization scope with current membership role,
+uses request keys/versions and returns no secret values. v1 read tools:
+`list_agents`, `get_agent`, `list_agent_history`, `list_agent_commands`,
+`list_registration_keys` (metadata only), `list_schedules`, `list_discovered`,
+`list_discrepancies`, `list_stock_suggestions`, `get_agent_policy`.
+Permitted write tools: `write_schedule`, `write_group`, `create_agent_command`,
+`bulk_agent_command`, `cancel_agent_command`, `resolve_discovered_match`,
+`resolve_discrepancy`, `resolve_stock_suggestion` (only where the MCP
+credential has write scope and the user has write role), `write_agent_policy`.
+Explicitly excluded from MCP: creating or revealing registration-key secrets,
+rotating or revealing individual credentials, reading/exporting raw snapshot
+payloads outside authorized read tools if it could leak secrets (snapshots
+are metadata/redacted), reading Vault/Runbooks or any other module's secrets.
+Every tool checks live ACL and writes audit; a credential cannot become a
+browser session or agent credential. OAuth scope naming for agent tools is
+added explicitly before implementation and tested for existing tokens.
+
+## 6. Artifacts and signed updates
+
+- CI builds `agent/` as a separate module, packages Linux DEB/RPM/shell and
+  Windows EXE/MSI (including mandatory legacy Windows build), creates
+  `manifest.json` with per-artifact version/os/arch/sha256/size/min_version
+  and embeds immutable artifacts + public verification keys into the MIRV
+  image (or mounts a versioned volume; embedding is required for
+  reproducibility). No private signing key is in the image, database or
+  server.
+- The manifest is signed with Ed25519 in CI/offline custody. Signature
+  format and canonicalization are versioned and tested; public keys are
+  embedded by key_id and can be rotated with overlap. The same manifest
+  validates installer packages and agent updates.
+- Update command payload contains only signed manifest fields. The agent
+  downloads from the same origin over HTTPS with size/time limits, verifies
+  manifest signature, artifact SHA-256 and size, checks semantic version and
+  min_version, atomically installs, keeps `.previous`, restarts, confirms
+  the new version and rolls back to `.previous` on failure. Status transitions
+  are `pending -> accepted -> downloading -> installing -> awaiting_restart ->
+  succeeded|failed|rolled_back`; stale/superseded commands are not applied.
+  The privileged update helper (Linux systemd path/service, Windows service)
+  revalidates the signed command/manifest before applying. Wrong signature,
+  bad hash, oversize, old version and rollback failure are mandatory tests.
+
+## 7. Snapshot JSON Schema v1
+
+Canonical schema:
+`docs/schemas/mirv-agent-snapshot-v1.schema.json` (Draft 2020-12).
+Golden fixtures:
+`tests/fixtures/mirv-agent/snapshot-windows-agent.json`,
+`snapshot-linux-agent.json`, `snapshot-offline-partial.json`, plus invalid
+fixtures used by `tests/mirv-agent-schema-smoke.mjs`.
+
+Envelope fields:
+
+| Field | Meaning |
+|---|---|
+| `schema_version` | integer constant `1` |
+| `sample_id` | UUIDv4 generated once per collection and reused on retries |
+| `source` | `agent` (installed agent upload) or `offline` (portable collect); import normalizes database origin to `offline-import` |
+| `agent_id` | required UUID when `source=agent`; null/absent for offline |
+| `collected_at` | UTC RFC3339 timestamp |
+| `agent_version`, `collector_version` | semver strings |
+| `host` | `{hostname, domain?, fqdn?}` |
+| sections | `system`, `smbios`, `bios`, `baseboard`, `chassis`, `cpu`, `memory`, `disks`, `gpus`, `nics`, `monitors`, `os`, `software`, `peripherals`, `virtualization`; optional/nullable when a collector cannot run |
+| `warnings`, `errors` | bounded arrays of `{code, message, collector?, occurred_at?}`; partial collection is not deletion |
+
+Section facts:
+
+- `system`: hostname/domain/arch, boot time, UEFI/Legacy/unknown, TPM
+  presence/version, hardware vendor/model.
+- `smbios`, `bios`, `baseboard`, `chassis`: vendor/manufacturer, model,
+  version/date, system UUID, serial, SKU, asset tag; placeholder values
+  (`To be filled by O.E.M.`, `Default string`, `None`, zero/F UUIDs, empty
+  MACs) are filtered by collector/normalizer.
+- `cpu`: sockets with socket, model, vendor, cores, threads, frequency MHz,
+  optional serial/asset tag.
+- `memory`: total bytes and individual DIMMs (locator/bank, size, type,
+  speed, manufacturer, part/serial/asset tag).
+- `disks`: model, serial, asset tag, size, media type HDD/SSD/NVMe/RAID/
+  unknown, interface, firmware, optional volumes with capacity/filesystem
+  only (no arbitrary file contents).
+- `gpus`: model, vendor, PCI ID, optional serial/VBIOS.
+- `nics`: name, MAC and permanent MAC as **weak** identifiers, type, virtual
+  flag, observed IP addresses with UTC observation timestamps.
+- `monitors`: EDID manufacturer/model, serial, product code/week/year, size,
+  connector, EDID hash.
+- `os`: name/version/build/architecture, installation id and machine id as
+  weak identifiers, installed date.
+- `software`: packages/apps with name, version, publisher, installed_at,
+  architecture, source `registry|msi|dpkg|rpm|other`, product code; no
+  license keys, bounded count/truncation/deduplication.
+- `peripherals`: USB/Bluetooth/printers: kind, name, VID/PID, serial,
+  device class, connected.
+- `virtualization`: hypervisor, type physical/vm/container/unknown,
+  instance/provider id when present.
+
+Unknown facts must be `null` or absent, never `0`/`false`. Known fields are
+type/format/length/range validated; unknown future properties are tolerated
+in v1 and ignored by older servers; backward compatibility uses capability
+negotiation rather than breaking v1. Collectors never collect documents,
+browse history, passwords, license keys, process command lines or arbitrary
+files; each collector has timeouts, bounds and graceful degradation.
+Server validates schema, redacts disallowed values and enforces 4 MiB
+uncompressed JSON, array/string limits, gzip compression, quota and
+configurable retention (default 365 days; always keep latest snapshot).
+At-rest storage is compressed `bytea` payload plus bounded summary `jsonb`,
+not an executable/script store.
+
+## 8. Database schema `mirv_agent` (migrations 035+)
+
+Migrations 001–034 stay unchanged. Proposed additive split (implementation
+details may refine column names without changing contracts):
+
+- **035 `agent_core`**: schema `mirv_agent`; `registration_keys`,
+  `agents`, `agent_credentials`, `agent_events`, `agent_requests`,
+  `agent_audit_events`; enrollment/authentication functions; archive/purge
+  guards and handlers.
+- **036 `agent_schedules_commands`**: `groups`, `group_members`, `schedules`,
+  `commands`, `command_events`, effective-schedule function, scheduler
+  materialization/expiry functions.
+- **037 `agent_snapshots_observations`**: `snapshots`, `observations`,
+  `observation_identifiers`, `observation_assets`, `discrepancies`,
+  `stock_suggestions`, `agent_policies`, import/validation functions.
+- **038 `agent_artifacts_audit`**: `artifact_releases` metadata (from signed
+  manifest; public keys remain in application configuration), audit/retention
+  cleanup indexes/functions and MCP integration functions. No private keys in
+  DB.
+
+Core tables and invariants:
+
+- `registration_keys(id, key_kind 'instance|org', org_id, label, digest
+  bytea UNIQUE, binding_department_id, binding_location_id, expires_at,
+  max_uses, used_count, revoked_at, created_by, created_at, last_used_at)`:
+  `digest=sha256(secret)` only; `key_kind='instance'` permits `org_id NULL`,
+  `key_kind='org'` requires non-null org; binding references active
+  same-org directory record; counters/checks constraints.
+- `agents(id, org_id, created_by_key_id, hostname, os, arch, agent_version,
+  collector_version, capabilities jsonb, config_revision, last_seen_at,
+  enrolled_at, archived_at, revoked_at, version, timestamps)`:
+  org fixed at enrollment; composite `(org_id,id)` uniqueness for tenant
+  integrity; credentials/history reference `(org_id,agent_id)`.
+- `agent_credentials(id, org_id, agent_id, digest bytea UNIQUE, state
+  'active|rotating|revoked', created_at, rotated_at, revoked_at,
+  last_used_at, overlap_until)`: secret prefix `mirva_`; no plaintext;
+  bounded overlap; revoke/archive/deletion invalidates.
+- `agent_events` and `agent_audit_events` append-only: org_id, actor_type
+  user/agent/system/mcp, actor id nullable (agent id or user id), action,
+  object type/id, occurred_at, redacted details; no secret/credential/hash.
+  User-admin actions also append to existing `mirv.audit_events`; agent/system
+  events use `mirv_agent` audit because `mirv.audit_events.actor_id` is a
+  user FK. Minimal audit survives org purge; runtime has no UPDATE/DELETE
+  grant on audit/history tables.
+- `agent_requests(actor_type, actor_id, org_id, operation, request_key,
+  fingerprint bytea, result jsonb, created_at, PRIMARY KEY(actor_type,
+  actor_id, request_key))`; fingerprint includes operation/tenant/payload;
+  replay with same key returns original result, mismatch 409.
+- `groups(id, org_id, name, description, version, archived_at, timestamps,
+  UNIQUE(org_id,name))`; `group_members(org_id, group_id, agent_id PRIMARY
+  KEY, UNIQUE(agent_id))` enforces one group per agent in v1 and same-org
+  composite FKs.
+- `schedules(id, scope_type, scope_id, org_id, kind, interval_seconds,
+  time_of_day, cron_expr, timezone, jitter_seconds, enabled, version,
+  created_by, timestamps, UNIQUE NULLS NOT DISTINCT(scope_type,scope_id))`
+  with checks for kind-specific fields, timezone validity, jitter 0..3600
+  and scope/org consistency. Global rule is `(scope_type='global', scope_id
+  NULL, org_id NULL)`; org rule is `(scope_type='org', scope_id=org_id)`;
+  group/agent rules set `scope_id` to the group/agent id and `org_id` to its
+  owning org; references must match org via function checks.
+- `commands(id, org_id, agent_id, kind, reason, payload jsonb, state,
+  lease_token_digest bytea, lease_expires_at, expires_at, requested_by,
+  batch_id, schedule_id, scheduled_for, attempts, result jsonb, error_code,
+  error_message, created_at, updated_at, version)` and append-only
+  `command_events`; unique scheduled key `(agent_id, schedule_id,
+  scheduled_for)` when schedule_id is not null; indexes by org/state/time;
+  state check enum; result size bounded. `lease_token` is sent to agent and
+  only its digest is stored.
+- `snapshots(id, org_id, agent_id, source, sample_id uuid, schema_version,
+  content_sha256 bytea, payload bytea, payload_bytes, uncompressed_bytes,
+  collected_at, received_at, agent_version, collector_version, warnings
+  jsonb, errors jsonb, summary jsonb, imported_by, retention_until,
+  UNIQUE(org_id, sample_id))`; composite org/agent integrity; `source=agent`
+  requires agent_id, offline requires imported_by; payload gzip/canonical
+  JSON; checks size limits; retention job keeps latest per agent and deletes
+  expired.
+- `observations(id, org_id, agent_id, snapshot_id, entity_kind, facts jsonb,
+  match_state 'unmatched|matched|ambiguous|conflict|ignored', first_seen_at,
+  last_seen_at, last_snapshot_id, version)`; normalized facts only, no
+  automatic Inventory writes. `observation_identifiers(observation_id,
+  org_id, kind, value_normalized, strength 'strong|weak', source_key,
+  UNIQUE(observation_id,kind,value_normalized,strength))`;
+  `observation_assets(id, org_id, observation_id, asset_id, match_type
+  'auto_strong|manual', evidence jsonb, created_by, created_at, removed_at,
+  UNIQUE active match per observation)`; asset references validated live
+  in the same org.
+- `discrepancies(id, org_id, observation_id, asset_id, snapshot_id, kind,
+  severity, details jsonb, status 'open|acknowledged|ignored', version,
+  timestamps, resolved_by)` and `stock_suggestions(id, org_id,
+  observation_id, serial_normalized, candidate_asset_id/stock_item_id,
+  status 'suggested|confirmed|rejected|stale', version, timestamps,
+  resolved_by)`. Neither table has cascading deletes into Inventory.
+- `agent_policies(org_id PRIMARY KEY, auto_create_unrecorded boolean default
+  false, retention_days integer default 365 check 1..3650, version,
+  updated_by/at)`.
+- `artifact_releases(version, artifact, os, arch, sha256, size_bytes,
+  min_version, key_id, signature, manifest_sha256, published_at, PRIMARY KEY
+  (version, artifact))` loaded from verified embedded manifest; no private
+  key.
+
+Roles, RLS and SECURITY DEFINER:
+
+- `REVOKE ALL ON SCHEMA mirv_agent FROM PUBLIC`; grant USAGE only to
+  `mirv_runtime`; no direct table/sequence grants to `mirv_runtime`.
+- Every table has `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY`
+  with fail-closed organization/agent policies using transaction-local
+  context (`mirv.org_id()`, `mirv.actor_id()`, agent context set only by
+  verified functions/middleware); direct runtime SELECT/INSERT/UPDATE/DELETE
+  cannot bypass them. Application role is non-owner and non-BYPASSRLS.
+- All operations are `SECURITY DEFINER` functions owned by the migration
+  owner, `SET search_path=pg_catalog`, fully qualified names, `REVOKE ALL
+  FROM PUBLIC`, `GRANT EXECUTE` only to `mirv_runtime`. Functions validate
+  session/credential identity, active org/agent/key, role, versions,
+  request keys and all payload fields; `pg_advisory_xact_lock(736420111)` is
+  shared with organization lifecycle where applicable. Scheduler uses its own
+  fixed advisory lock and idempotent inserts.
+- Audit before or atomically with delivery of secrets/mutations; persist
+  digest only; never log secret values or full payloads. Backups contain
+  hashed keys/credentials and compressed snapshots, not plaintext agent
+  credentials; restore/upgrade tests verify nonempty agent data.
+
+Organization lifecycle:
+
+- Archive: block enrollments and agent API with `organization_archived`,
+  stop materializing schedules and cancel/reject commands; existing
+  credentials/keys stay for possible restore, no data deleted. Restore
+  resumes after revalidation.
+- Purge (archive first; exact confirmation and owner check per ADR 0014):
+  revoke all registration keys/credentials, remove operational agent rows
+  transactionally. Detach and delete both apply the agent module handler;
+  agent registrations/observations are not detachable accounting cards and
+  cannot operate without their fixed organization, so their operational rows
+  (keys, credentials, agents, groups, schedules, commands, snapshots,
+  observations, matches, discrepancies, suggestions) are removed; Inventory
+  assets remain governed by their own detach/delete handler and are never
+  cascaded from agent rows. Minimal audit and request tombstones remain.
+  Delete additionally removes any residual private agent audit details while
+  preserving minimal audit. Both modes tested with non-empty data; external
+  MirvMon/TMS/BackupHub/Vault objects are untouched.
+
+## 9. ACL model
+
+- Agent credential: scoped to one `agent_id` + fixed `org_id`; only its own
+  enroll result, config/commands, snapshots, diagnostics and update downloads.
+  Cannot list other agents, assets, stock, Vault, Runbooks, MCP or OAuth.
+  Middleware binds the credential only on `/api/v1/mirv-agent/*`; cookie or
+  CSRF on that prefix is ignored/rejected and Bearer on admin/other prefixes
+  is rejected.
+- Admin browser session: existing membership roles. Owner/admin/editor write
+  organizations' agents/keys/groups/schedules/commands/discovered/import;
+  viewer read. Instance admin only creates/manages instance-scope keys and
+  global schedules, never gains org asset/agent access implicitly.
+- Key scopes: org key bound to one org and optional directory bindings;
+  instance key requires explicit active org on enrollment (or fixed org
+  binding) and is created only by instance admin. Key cannot enroll outside
+  its org/binding; revoked/expired/exhausted keys fail closed.
+- MCP: token organization scope ∩ live membership role; explicit `org_id` on
+  every call; no secret/credential values; no key creation/rotation; read
+  tools return metadata only; all calls audited. Existing MCP tokens cannot
+  become agent credentials or browser sessions.
+- Negative tests required: cross-tenant list/detail/snapshot/discovered,
+  wrong agent_id credential, revoked/expired key/credential, archived org,
+  removed membership, cookie/CSRF on agent API, Bearer on admin/MCP,
+  directory binding from another org, import into read-only org, and
+  auto-create transaction concurrency.
+
+## 10. Threat model
+
+| Threat | Assets at risk | Mitigations / verification |
+|---|---|---|
+| Stolen agent credential | own agent commands/snapshots, metadata | 256-bit secret stored only as SHA-256; owner-only file ACL (0600/Windows ACL); rotation/revocation, archive blocks API; agent cannot access Vault/Runbooks/other agents/orgs; TLS; no logging; negative tests. |
+| Leaked registration key | new enrollments into target org | Shown once, digest only, org/instance binding, expiry/max uses/revocation, directory/org validation, rate limit by IP/key, audit, secret not in GET URLs/logs. |
+| Replay/impostor enrollment or command result | agent identity, command state | TLS origin check, nonce in enroll, digest lookup, lease tokens + expiry, command state machine, idempotent sample_id/result hash, local command journal, audit. |
+| Compromised update channel / malicious binary | all hosts running agent | Ed25519 manifest signature with built-in public key, sha256/size/version checks, immutable embedded artifacts, no private key on server/agent, atomic install + `.previous` rollback, privileged helper revalidates, key rotation/revocation; tests bad signature/hash/version/rollback. |
+| Cross-tenant or ACL bypass | other org data/assets/keys | Separate middleware prefixes, explicit org scope, composite integrity checks, RLS forced, SECURITY DEFINER fixed search_path, no direct runtime grants, live membership checks, MCP scope ∩ role, negative API/DB tests. |
+| Host privilege escalation / arbitrary execution | host, data | Fixed command set/no shell, bounded collectors/timeouts, daemon runs unprivileged except narrow update helper which verifies signature/command; no local listener; diagnostics fixed safe fields; no arbitrary paths. |
+| Sensitive data leakage in snapshots/logs | secrets, documents, license keys, PII | Allowlisted collectors, explicit exclusion list, redaction, strict schema/size limits, gzip retention, no license keys/process command lines/arbitrary files; logs/config never contain credential; snapshots not in MCP secret surfaces; backup access controlled. |
+| Availability abuse / queue flooding | server, agent disk, DB | Rate limits enroll/poll/snapshot/import, fixed payload/queue/size limits, command TTL/cancel/supersede, scheduler advisory lock/idempotent unique keys, jitter, bounded backoff <= 5 min, quarantine corrupt local queue, retention cleanup. |
+| Compromised MIRV server | inventory metadata, integration keys | Agent has no Vault/Runbooks access and stores no update signing key; signed updates limit code injection; fixed commands limit host action; server DB secrets hashed; root/backups protected. Residual: server can read snapshots/commands for its org scope. |
+| MirvMon/namespace collision | joint host operation | Distinct names/paths/services/packages/ports/API/schema/keys; no runtime or remote activation; joint-install test required. |
+| Offline queue loss/corruption | pending snapshots | Durable atomic FIFO on disk with fsync/rename, 0600, size/item cap, quarantine corrupt entries, idempotent retry with persistent sample_id; health file no secrets; test server outage/recovery without duplicates. |
+| Resource exhaustion via large/weird snapshots | server/DB | Server-side schema/size/string/array limits, 4 MiB JSON cap, compression bomb checks (uncompressed/gzip limits), gzip safe, rate limit, 413/422, bounded recursion, SQL parameterization. |
+
+Residual risks documented: server compromise can read inventory observations
+for its permitted organizations; host compromise can read its own snapshot
+queue/credential until revoked; hardware loss loses unsent local queue;
+offline validation of revoked credentials is not possible, so revoked
+credentials fail on next server contact. No claim of zero-knowledge or
+hardware attestation.
+
+## 11. UX prototype gate
+
+`prototype/agent/` is a standalone synthetic-data prototype opened locally;
+it never calls the server or persists. It covers:
+
+- Agents list with local organization filter defaulting to All accessible
+  organizations, status/OS/group/search filters, empty/loading/error states,
+  agent card with status, history, snapshots, schedule inheritance,
+  manual inventory, diagnostics, rotate/revoke.
+- Registration keys: instance/org scope, label, bindings, expiry/never,
+  max uses, create dialog, one-time secret + generated install commands,
+  revoke confirmation, metadata-only list.
+- Installation: Linux shell/DEB/RPM and Windows EXE/MSI/PowerShell command
+  templates with URL/key/org bindings, secret warning, copy affordance.
+- Agent card, schedules (global/org/group/individual, inheritance and
+  override, simple interval/time and CRON, timezone, jitter, enabled),
+  command queue (bulk run, cancel/expiry/status, history), discovered
+  devices (candidate/ambiguous/manual match, create explicit asset, ignore,
+  discrepancies, stock suggestions, optional auto-create policy/retention),
+  offline JSON import (organization write scope, preview, validation
+  warnings/errors, duplicate detection, candidate matches, commit/idempotent
+  result).
+- Desktop/mobile, light/dark, keyboard focus/Escape/modal semantics, WCAG AA
+  targets, non-color-only statuses, RU/EN, one heading and at most one back
+  control/breadcrumb, no global organization selector, empty/loading/error
+  states verified before feature implementation.
+
+Run checks from the repository root:
+```sh
+node --check prototype/agent/agent.js
+node tests/mirv-agent-schema-smoke.mjs
+node tests/agent-prototype-smoke.mjs
+```
+
+## 12. Verification plan before implementation/release
+
+- Go unit: strict config/atomic write/ACL; enrollment validation/expiry/
+  revocation/binding/rate limit; TLS/redirect/timeout/proxy/User-Agent;
+  durable queue/corruption/backoff/idempotency; command lease/cancel/expiry/
+  dedup after restart; collectors on synthetic fixtures (SMBIOS/DIMM/disk/
+  GPU/NIC/EDID/software/virtualization/placeholders/redaction); schema v1/
+  golden/limits; offline collect/import; Ed25519/sha256/size/rollback.
+- PostgreSQL integration (isolated PostgreSQL 17/Compose): migrations 035+
+  upgrade from v0.4.0-rc.2, checksum/replay, RLS/SECURITY DEFINER grants,
+  cross-tenant/wrong agent/expired/revoked/cookie/CSRF negatives, archive/
+  purge detach and delete, commands/schedules/jitter/idempotency and storm
+  prevention with injected clock, snapshot compression/retention, matching
+  strong/weak/conflict/reinstall/duplicates/races, no automatic Inventory
+  changes, backup/restore with non-empty agent data.
+- System/e2e: Linux DEB/RPM/shell install-upgrade-uninstall in isolated
+  VM/container; Windows MSI/EXE silent install/service/update/rollback (CI/VM
+  including legacy build); joint install with MirvMon Agent on one host;
+  server outage queue recovery without duplicates; first snapshot after
+  enroll; bulk command/cancel/expiry; rotate/revoke; signed update good/bad/
+  rollback; offline JSON import; matching/manual resolve/stock suggestions;
+  browser prototype checks in both themes/locales/mobile/keyboard.
+- Documentation/release: install/operations/restore docs, examples, threat
+  model review, explicit owner approval; no release or production change
+  without owner permission; preview release workflow is manual
+  (`workflow_dispatch`) and branch pushes do not publish releases.

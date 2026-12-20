@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http/httptest"
 	"os"
@@ -160,6 +161,47 @@ func TestAgentSnapshotParseAndRedaction(t *testing.T) {
 	}
 	if _, err := parseAgentSnapshot(marshalFixture(t, linux), "agent", "00000000-0000-4000-8000-000000000000"); err == nil {
 		t.Fatal("foreign agent_id snapshot accepted")
+	}
+}
+
+func TestAgentSnapshotObservationLimit(t *testing.T) {
+	linux := agentFixture(t, "snapshot-linux-agent.json")
+	agentID := linux["agent_id"].(string)
+	observations, strong, err := snapshotObservations(linux)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := snapshotObservationsLimit(linux, len(observations)); err != nil || !bytes.Equal(got, observations) || len(strong) == 0 {
+		t.Fatalf("observations rejected at exact limit: %v", err)
+	}
+	if _, _, err := snapshotObservationsLimit(linux, len(observations)-1); err == nil || !strings.Contains(err.Error(), "snapshot observations exceed") {
+		t.Fatalf("observations accepted below encoded size: %v", err)
+	}
+
+	filler := strings.Repeat("x", 512)
+	disks := make([]any, 900)
+	for i := range disks {
+		disks[i] = map[string]any{
+			"model":         filler,
+			"serial_number": filler,
+			"asset_tag":     filler,
+			"interface":     filler,
+			"firmware":      filler,
+		}
+	}
+	large := map[string]any{"sections": map[string]any{"disks": disks}}
+	encoded, _, err := snapshotObservationsLimit(large, 16<<20)
+	if err != nil || len(encoded) <= snapshotObservationsMaxBytes {
+		t.Fatalf("test data does not exceed the observation limit: len=%d err=%v", len(encoded), err)
+	}
+	if encoded, _, err := snapshotObservations(large); err == nil || len(encoded) != 0 || !strings.Contains(err.Error(), "snapshot observations exceed") {
+		t.Fatalf("oversized observations accepted: %v", err)
+	}
+
+	_, err = parseAgentSnapshotLimit(marshalFixture(t, linux), "agent", agentID, len(observations)-1)
+	var typedErr *agentSnapshotError
+	if !errors.As(err, &typedErr) || typedErr.status != 422 || typedErr.code != "invalid_snapshot" {
+		t.Fatalf("unexpected caller error mapping: %v", err)
 	}
 }
 

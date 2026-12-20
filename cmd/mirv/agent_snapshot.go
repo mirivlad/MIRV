@@ -157,6 +157,10 @@ func sanitizeSnapshotValue(v any, depth int) (any, bool, error) {
 }
 
 func parseAgentSnapshot(body []byte, expectedSource, expectedAgentID string) (*parsedAgentSnapshot, error) {
+	return parseAgentSnapshotLimit(body, expectedSource, expectedAgentID, snapshotObservationsMaxBytes)
+}
+
+func parseAgentSnapshotLimit(body []byte, expectedSource, expectedAgentID string, observationLimit int) (*parsedAgentSnapshot, error) {
 	if len(body) == 0 {
 		return nil, snapshotErr(400, "invalid_input")
 	}
@@ -235,7 +239,7 @@ func parseAgentSnapshot(body []byte, expectedSource, expectedAgentID string) (*p
 	if err != nil {
 		return nil, snapshotErr(422, "invalid_snapshot")
 	}
-	observations, strong, err := snapshotObservations(data)
+	observations, strong, err := snapshotObservationsLimit(data, observationLimit)
 	if err != nil {
 		return nil, snapshotErr(422, "invalid_snapshot")
 	}

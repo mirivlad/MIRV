@@ -3,8 +3,11 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 )
+
+const snapshotObservationsMaxBytes = 3 << 20
 
 type snapshotIdentifier struct {
 	Kind      string `json:"kind"`
@@ -239,13 +242,20 @@ func buildSnapshotObservations(data map[string]any) ([]snapshotObservation, []st
 }
 
 func snapshotObservations(data map[string]any) (json.RawMessage, []string, error) {
+	return snapshotObservationsLimit(data, snapshotObservationsMaxBytes)
+}
+
+func snapshotObservationsLimit(data map[string]any, limit int) (json.RawMessage, []string, error) {
 	obs, strong, err := buildSnapshotObservations(data)
 	if err != nil {
 		return nil, nil, err
 	}
 	encoded, err := json.Marshal(obs)
-	if err != nil || len(encoded) > 3<<20 {
+	if err != nil {
 		return nil, nil, err
+	}
+	if len(encoded) > limit {
+		return nil, nil, fmt.Errorf("snapshot observations exceed %d bytes", limit)
 	}
 	return encoded, strong, nil
 }

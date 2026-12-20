@@ -1,0 +1,414 @@
+package transport
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/mirivlad/MIRV/agent/internal/config"
+	"github.com/mirivlad/MIRV/agent/internal/protocol"
+)
+
+const (
+	testAgentID    = "11111111-1111-4111-8111-111111111111"
+	testOrgID      = "22222222-2222-4222-8222-222222222222"
+	testCommandID  = "44444444-4444-4444-8444-444444444444"
+	testSampleID   = "55555555-5555-4555-8555-555555555555"
+	testCredential = "mirva_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+)
+
+func testConfig(serverURL string) config.Config {
+	return config.Config{
+		ServerURL: serverURL, AgentID: testAgentID, OrgID: testOrgID,
+		Credential: testCredential, QueuePath: filepath.Join("/tmp", "queue.json"),
+		ConfigRevision: 1, VerifyTLS: true, Enabled: true,
+		QueueLimit: config.DefaultQueueLimit, LogLevel: config.DefaultLogLevel,
+	}
+}
+
+func validRemoteConfigJSON() string {
+	return `{"config_revision":1,"server_time":"2026-12-20T00:00:00Z","schedule":null,"commands":[],"update":null,` +
+		`"limits":{"poll_seconds":60,"snapshot_bytes":4194304,"queue_bytes":67108864,"result_bytes":65536}}`
+}
+
+func TestTLSVerificationIsEnforced(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, validRemoteConfigJSON())
+	}))
+	defer server.Close()
+
+	untrusted := New(testConfig(server.URL), "0.5.0")
+	_, _, err := untrusted.PullConfig(context.Background(), 0)
+	if err == nil {
+		t.Fatal("default client trusted an untrusted test certificate")
+	}
+	var unknownAuthority interface{ Error() string }
+	if !strings.Contains(strings.ToLower(err.Error()), "certificate") && !strings.Contains(strings.ToLower(err.Error()), "x509") {
+		t.Logf("TLS error: %v", err)
+	}
+	_ = unknownAuthority
+
+	trustedTransport := server.Client().Transport.(*http.Transport).Clone()
+	trustedTransport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: server.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs}
+	trusted := New(testConfig(server.URL), "0.5.0", WithRoundTripper(trustedTransport))
+	if _, changed, err := trusted.PullConfig(context.Background(), 0); err != nil || !changed {
+		t.Fatalf("trusted TLS request failed: changed=%v err=%v", changed, err)
+	}
+}
+
+func TestNewRejectsInsecureRemoteConfiguration(t *testing.T) {
+	configuration := testConfig("https://mirv.example.test")
+	configuration.VerifyTLS = false
+	client := New(configuration, "0.5.0")
+	if _, _, err := client.PullConfig(context.Background(), 0); !errors.Is(err, ErrInvalidTLSConfiguration) {
+		t.Fatalf("error = %v, want ErrInvalidTLSConfiguration", err)
+	}
+}
+
+func TestPullConfigRequestShapeAndStrictResponse(t *testing.T) {
+	var receivedPath, receivedQuery, receivedAuth, receivedAgent string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedPath = r.URL.Path
+		receivedQuery = r.URL.RawQuery
+		receivedAuth = r.Header.Get("Authorization")
+		receivedAgent = r.Header.Get("User-Agent")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, validRemoteConfigJSON())
+	}))
+	defer server.Close()
+	client := New(testConfig(server.URL), "0.5.0")
+	remote, changed, err := client.PullConfig(context.Background(), 4)
+	if err != nil || !changed || remote.ConfigRevision != 1 {
+		t.Fatalf("PullConfig = %+v, %v, %v", remote, changed, err)
+	}
+	if receivedPath != "/api/v1/mirv-agent/config" || receivedQuery != "since=4" {
+		t.Fatalf("path/query = %q %q", receivedPath, receivedQuery)
+	}
+	if receivedAuth != "Bearer "+testCredential {
+		t.Fatalf("Authorization header = %q", receivedAuth)
+	}
+	if receivedAgent != "mirv-agent/0.5.0" {
+		t.Fatalf("User-Agent = %q", receivedAgent)
+	}
+}
+
+func TestPullConfigNotModifiedAndInvalidResponses(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/mirv-agent/config":
+			switch r.URL.Query().Get("since") {
+			case "1":
+				w.WriteHeader(http.StatusNotModified)
+			case "2":
+				_, _ = io.WriteString(w, `{"config_revision":1,"unknown":true}`)
+			case "3":
+				_, _ = io.WriteString(w, strings.Repeat("x", maxResponseBytes+10))
+			case "4":
+				w.WriteHeader(http.StatusInternalServerError)
+			}
+		}
+	}))
+	defer server.Close()
+	client := New(testConfig(server.URL), "0.5.0")
+	if _, changed, err := client.PullConfig(context.Background(), 1); err != nil || changed {
+		t.Fatalf("304 response: changed=%v err=%v", changed, err)
+	}
+	if _, _, err := client.PullConfig(context.Background(), 2); !errors.Is(err, ErrInvalidRemoteConfig) {
+		t.Fatalf("unknown field error = %v", err)
+	}
+	if _, _, err := client.PullConfig(context.Background(), 3); !errors.Is(err, ErrResponseTooLarge) {
+		t.Fatalf("oversized response error = %v", err)
+	}
+	if _, _, err := client.PullConfig(context.Background(), 4); !errors.Is(err, ErrUnexpectedResponse) {
+		t.Fatalf("500 response error = %v", err)
+	}
+}
+
+func TestPullConfigAuthenticationAndForbiddenClassification(t *testing.T) {
+	status := http.StatusUnauthorized
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, `{"error":"denied"}`)
+	}))
+	defer server.Close()
+	client := New(testConfig(server.URL), "0.5.0")
+	_, _, err := client.PullConfig(context.Background(), 0)
+	if !errors.Is(err, ErrAuthentication) {
+		t.Fatalf("401 error = %v, want ErrAuthentication", err)
+	}
+	status = http.StatusForbidden
+	_, _, err = client.PullConfig(context.Background(), 0)
+	if !errors.Is(err, ErrForbidden) {
+		t.Fatalf("403 error = %v, want ErrForbidden", err)
+	}
+}
+
+func TestRedirectsStaySameOriginAndBounded(t *testing.T) {
+	var targetAuthorization string
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetAuthorization = r.Header.Get("Authorization")
+		_, _ = io.WriteString(w, validRemoteConfigJSON())
+	}))
+	defer target.Close()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/mirv-agent/config":
+			http.Redirect(w, r, "/moved", http.StatusFound)
+		case "/moved":
+			_, _ = io.WriteString(w, validRemoteConfigJSON())
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client := New(testConfig(server.URL), "0.5.0")
+	if _, changed, err := client.PullConfig(context.Background(), 0); err != nil || !changed {
+		t.Fatalf("same-origin redirect failed: changed=%v err=%v", changed, err)
+	}
+
+	crossOrigin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusFound)
+	}))
+	defer crossOrigin.Close()
+	client = New(testConfig(crossOrigin.URL), "0.5.0")
+	if _, _, err := client.PullConfig(context.Background(), 0); !errors.Is(err, ErrCrossOriginRedirect) {
+		t.Fatalf("cross-origin redirect error = %v, want ErrCrossOriginRedirect", err)
+	}
+	if targetAuthorization != "" {
+		t.Fatal("credential was forwarded to another origin")
+	}
+
+	var redirects atomic.Int32
+	loop := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirects.Add(1)
+		http.Redirect(w, r, "/api/v1/mirv-agent/config?again="+r.URL.Query().Get("again")+"x", http.StatusFound)
+	}))
+	defer loop.Close()
+	client = New(testConfig(loop.URL), "0.5.0")
+	if _, _, err := client.PullConfig(context.Background(), 0); !errors.Is(err, ErrTooManyRedirects) {
+		t.Fatalf("redirect loop error = %v, want ErrTooManyRedirects", err)
+	}
+	if redirects.Load() > maxRedirects+2 {
+		t.Fatalf("too many redirect requests: %d", redirects.Load())
+	}
+}
+
+func TestRequestTimeoutIsBounded(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+	}))
+	defer func() {
+		close(release)
+		server.Close()
+	}()
+	client := New(testConfig(server.URL), "0.5.0", WithTimeout(50*time.Millisecond))
+	_, _, err := client.PullConfig(context.Background(), 0)
+	if err == nil {
+		t.Fatal("request did not time out")
+	}
+	var netErr interface{ Timeout() bool }
+	if errors.As(err, &netErr) && !netErr.Timeout() {
+		t.Logf("timeout error: %v", err)
+	}
+}
+
+func TestRetryDelayExponentialAndCapped(t *testing.T) {
+	cases := map[int]time.Duration{
+		-1: time.Second, 0: time.Second, 1: 2 * time.Second, 2: 4 * time.Second,
+		8: 256 * time.Second, 9: 5 * time.Minute, 100: 5 * time.Minute,
+	}
+	for attempt, want := range cases {
+		if got := RetryDelay(attempt); got != want {
+			t.Errorf("RetryDelay(%d) = %s, want %s", attempt, got, want)
+		}
+	}
+}
+
+func TestUploadSnapshotStatusClassification(t *testing.T) {
+	status := http.StatusCreated
+	body := `{"sample_id":"` + testSampleID + `","status":"accepted","snapshot_id":"` + testAgentID + `"}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/mirv-agent/snapshots" || r.Method != http.MethodPost {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		if r.Header.Get("Content-Type") != "application/json" {
+			t.Errorf("Content-Type = %q", r.Header.Get("Content-Type"))
+		}
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}))
+	defer server.Close()
+	client := New(testConfig(server.URL), "0.5.0")
+
+	receipt, outcome, err := client.UploadSnapshot(context.Background(), []byte(`{"sample_id":"x"}`))
+	if err != nil || outcome != Accepted || receipt.Status != "accepted" {
+		t.Fatalf("201 accepted: receipt=%+v outcome=%v err=%v", receipt, outcome, err)
+	}
+	status, body = http.StatusOK, `{"sample_id":"`+testSampleID+`","status":"duplicate","bytes":1}`
+	receipt, outcome, err = client.UploadSnapshot(context.Background(), []byte(`{"sample_id":"x"}`))
+	if err != nil || outcome != Accepted || receipt.Status != "duplicate" {
+		t.Fatalf("200 duplicate: receipt=%+v outcome=%v err=%v", receipt, outcome, err)
+	}
+	status, body = http.StatusCreated, `{"sample_id":"`+testSampleID+`","status":"duplicate"}`
+	if _, outcome, _ := client.UploadSnapshot(context.Background(), []byte(`{"sample_id":"x"}`)); outcome != Retry {
+		t.Fatalf("201 duplicate outcome = %v, want Retry", outcome)
+	}
+	status, body = http.StatusUnauthorized, `{"error":"invalid_credential"}`
+	if _, outcome, err := client.UploadSnapshot(context.Background(), []byte(`{"sample_id":"x"}`)); outcome != Authentication || !errors.Is(err, ErrAuthentication) {
+		t.Fatalf("401: outcome=%v err=%v", outcome, err)
+	}
+	status, body = http.StatusForbidden, `{"error":"organization_archived"}`
+	if _, outcome, err := client.UploadSnapshot(context.Background(), []byte(`{"sample_id":"x"}`)); outcome != Authentication || !errors.Is(err, ErrForbidden) {
+		t.Fatalf("403: outcome=%v err=%v", outcome, err)
+	}
+	for _, code := range []int{http.StatusBadRequest, http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity} {
+		status, body = code, `{"error":"rejected"}`
+		if _, outcome, _ := client.UploadSnapshot(context.Background(), []byte(`{"sample_id":"x"}`)); outcome != Permanent {
+			t.Fatalf("HTTP %d outcome = %v, want Permanent", code, outcome)
+		}
+	}
+	for _, code := range []int{http.StatusTooManyRequests, http.StatusRequestTimeout, http.StatusInternalServerError, http.StatusServiceUnavailable} {
+		status, body = code, `{"error":"retry"}`
+		if _, outcome, _ := client.UploadSnapshot(context.Background(), []byte(`{"sample_id":"x"}`)); outcome != Retry {
+			t.Fatalf("HTTP %d outcome = %v, want Retry", code, outcome)
+		}
+	}
+	if _, outcome, err := client.UploadSnapshot(context.Background(), nil); outcome != Permanent || !errors.Is(err, protocol.ErrInvalidSnapshot) {
+		t.Fatalf("empty snapshot: outcome=%v err=%v", outcome, err)
+	}
+}
+
+func TestCommandAndDiagnosticsRequests(t *testing.T) {
+	status := http.StatusOK
+	var lastPath, lastBody string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lastPath = r.URL.Path
+		raw, _ := io.ReadAll(r.Body)
+		lastBody = string(raw)
+		if r.Header.Get("Authorization") != "Bearer "+testCredential {
+			t.Errorf("missing bearer auth on %s", r.URL.Path)
+		}
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer server.Close()
+	client := New(testConfig(server.URL), "0.5.0")
+	ctx := context.Background()
+	if err := client.AckCommand(ctx, testCommandID, "lease", true, ""); err != nil {
+		t.Fatal(err)
+	}
+	if lastPath != "/api/v1/mirv-agent/commands/"+testCommandID+"/ack" || !strings.Contains(lastBody, `"accepted":true`) {
+		t.Fatalf("ack request path=%q body=%q", lastPath, lastBody)
+	}
+	if err := client.CommandStatus(ctx, testCommandID, "lease", "running", nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(lastBody, `"state":"running"`) {
+		t.Fatalf("status body = %q", lastBody)
+	}
+	if err := client.CommandResult(ctx, testCommandID, "lease", "succeeded", json.RawMessage(`{"config_revision":1}`), "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if lastPath != "/api/v1/mirv-agent/commands/"+testCommandID+"/result" || !strings.Contains(lastBody, `"config_revision":1`) {
+		t.Fatalf("result path=%q body=%q", lastPath, lastBody)
+	}
+	report := protocol.DiagnosticReport{AgentVersion: "0.5.0", ConfigHash: strings.Repeat("a", 64), ServerReachable: true, QueueSize: 0, LastErrors: []protocol.DiagnosticError{}}
+	status = http.StatusAccepted
+	if err := client.SendDiagnostics(ctx, report); err != nil {
+		t.Fatal(err)
+	}
+	status = http.StatusUnprocessableEntity
+	if err := client.SendDiagnostics(ctx, report); !errors.Is(err, ErrUnexpectedResponse) {
+		t.Fatalf("422 diagnostics error = %v", err)
+	}
+
+	status = http.StatusUnauthorized
+	if err := client.AckCommand(ctx, testCommandID, "lease", true, ""); !errors.Is(err, ErrAuthentication) {
+		t.Fatalf("401 ack error = %v", err)
+	}
+	status = http.StatusConflict
+	if err := client.CommandResult(ctx, testCommandID, "lease", "succeeded", nil, "", ""); !errors.Is(err, ErrCommandConflict) {
+		t.Fatalf("409 result error = %v", err)
+	}
+	if err := client.AckCommand(ctx, testCommandID, "lease", true, ""); !errors.Is(err, ErrCommandUnavailable) {
+		t.Fatalf("409 ack error = %v", err)
+	}
+	status = http.StatusGone
+	if err := client.CommandStatus(ctx, testCommandID, "lease", "running", nil); !errors.Is(err, ErrCommandUnavailable) {
+		t.Fatalf("410 status error = %v", err)
+	}
+	if err := client.AckCommand(ctx, "not-a-uuid", "lease", true, ""); !errors.Is(err, protocol.ErrInvalidCommand) {
+		t.Fatalf("invalid command id error = %v", err)
+	}
+}
+
+func TestDownloadUpdateBoundedAndAuthenticated(t *testing.T) {
+	payload := []byte("artifact-bytes")
+	status := http.StatusOK
+	contentLength := len(payload)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/mirv-agent/updates/"+testCommandID+"/linux-amd64" {
+			t.Errorf("unexpected path %q", r.URL.Path)
+		}
+		if r.Header.Get("Authorization") != "Bearer "+testCredential {
+			t.Errorf("missing bearer auth")
+		}
+		w.Header().Set("Content-Length", itoa(contentLength))
+		w.WriteHeader(status)
+		if status == http.StatusOK {
+			_, _ = w.Write(payload)
+		}
+	}))
+	defer server.Close()
+	client := New(testConfig(server.URL), "0.5.0")
+	var buffer bytes.Buffer
+	if err := client.DownloadUpdate(context.Background(), testCommandID, "linux-amd64", int64(len(payload)), &buffer); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(buffer.Bytes(), payload) {
+		t.Fatalf("download = %q", buffer.Bytes())
+	}
+	contentLength = len(payload) + 1
+	buffer.Reset()
+	if err := client.DownloadUpdate(context.Background(), testCommandID, "linux-amd64", int64(len(payload)), &buffer); !errors.Is(err, ErrUpdateDownload) {
+		t.Fatalf("content-length mismatch error = %v", err)
+	}
+	status = http.StatusUnauthorized
+	if err := client.DownloadUpdate(context.Background(), testCommandID, "linux-amd64", int64(len(payload)), &buffer); !errors.Is(err, ErrAuthentication) {
+		t.Fatalf("401 download error = %v", err)
+	}
+	status = http.StatusNotFound
+	if err := client.DownloadUpdate(context.Background(), testCommandID, "linux-amd64", int64(len(payload)), &buffer); !errors.Is(err, ErrUpdateDownload) {
+		t.Fatalf("404 download error = %v", err)
+	}
+	if err := client.DownloadUpdate(context.Background(), "bad", "linux-amd64", 1, &buffer); !errors.Is(err, ErrUpdateDownload) {
+		t.Fatalf("invalid command error = %v", err)
+	}
+}
+
+func itoa(value int) string {
+	if value == 0 {
+		return "0"
+	}
+	var digits [20]byte
+	index := len(digits)
+	for value > 0 {
+		index--
+		digits[index] = byte('0' + value%10)
+		value /= 10
+	}
+	return string(digits[index:])
+}

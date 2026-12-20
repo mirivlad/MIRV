@@ -1,0 +1,128 @@
+# MIRV Agent (`agent/`)
+
+Native outbound-only inventory agent for MIRV. It is an independent Go module
+(`github.com/mirivlad/MIRV/agent`) and binary (`mirv-agent`), adapted from the
+MirvMon v0.10.2 Go agent as a source-code donor. MIT notices are preserved in
+[`LICENSE-MIT`](LICENSE-MIT) and [`NOTICE`](NOTICE). There is no runtime
+dependency on MirvMon, no shared services, paths, keys, queues or API routes,
+and no remote activation through MirvMon.
+
+The authoritative protocol, API, schema, ACL, update and verification contract
+is [`docs/agent.md`](../docs/agent.md) with [ADR 0021](../docs/adr/0021-mirv-agent.md).
+This stage implements the stage-3 scaffold; later stages own full host
+inventory collectors, commands/schedules/credentials, signed updates and
+installers.
+
+## Stage 3 scope
+
+Implemented:
+
+- Strict JSON configuration (`0600` on Unix; protected SYSTEM/Administrators
+  DACL on Windows), atomic durable config writes, remote schedule/revision
+  application and loopback-only HTTP development exception.
+- Outbound HTTPS transport to `/api/v1/mirv-agent/*`: bearer credential,
+  system + embedded Mozilla roots, TLS 1.2+, proxy support, same-origin-only
+  bounded redirects, bounded responses, per-request timeouts and deterministic
+  exponential backoff capped at 5 minutes.
+- Enrollment exchange from a protected one-time bootstrap file, atomic config
+  write and bootstrap deletion only after durable configuration.
+- Durable bounded FIFO snapshot queue with idempotent enqueue, atomic
+  persistence, corrupt-file preservation, permanent-rejection quarantine with
+  secret redaction, and command journal with duplicate replay.
+- Minimal schema-valid snapshot v1 collection (`agent` and `offline` sources);
+  full collectors and offline import belong to stage #219.
+- Configuration/command polling, fixed command handling (`inventory`,
+  `config`, `diagnostics`, `update` scaffold), ack/status/result lifecycle and
+  authentication pause on 401/403.
+- Self-update scaffold: state machine, bounded authenticated download with
+  size and SHA-256 verification, semantic version checks and fail-closed
+  signature boundary. Signed Ed25519 trust, privileged replacement and
+  rollback belong to stage #221; `apply-update` fails closed in this stage.
+- Secret-safe health state and diagnostics redaction.
+- CLI: `run`, `check`, `once`, `enroll`, `collect`, `apply-update`, `version`.
+- Linux service templates: `packaging/linux/mirv-agent.service` (systemd) and
+  `packaging/linux/mirv-agent.init` (SysV `/etc/init.d/mirv-agent`). Windows
+  service hosting uses SCM service name `MirvAgent`.
+
+Explicitly absent: monitoring, metrics, website probes, service/process
+management, arbitrary shell execution, inbound listeners/ports, and MirvMon
+runtime integration.
+
+## Paths and names
+
+| Item | Value |
+|---|---|
+| Binary / package | `mirv-agent` |
+| Linux install/config/state | `/opt/mirv-agent`, `/etc/mirv-agent`, `/var/lib/mirv-agent` |
+| Linux service | `mirv-agent.service`, `/etc/init.d/mirv-agent` |
+| Windows install/state | `%ProgramFiles%\MIRV\Agent`, `%ProgramData%\MIRV\Agent` |
+| Windows service | `MirvAgent` |
+| API namespace | `/api/v1/mirv-agent/*` |
+| State files | `queue.json`, `quarantine.json`, `command-journal.json`, `health.json`, `update-state.json` beside `queue_path` |
+
+## Target OS and toolchain baseline
+
+Compatibility is no worse than MirvMon v0.10.2 (commit
+`d75d33038e1d6d9f43c79eeb11ec448d367603f1`), recorded in
+[`docs/agent.md` §1.1](../docs/agent.md#11-verified-mirvmon-v0102-donor-baseline-sources-and-ci):
+
+- **Modern Windows x64:** Windows 10/11 and Server 2016/2019/2022/2025, built
+  with Go 1.26.6 (`golang:1.26.6-bookworm` pinned by digest),
+  `CGO_ENABLED=0 GOOS=windows GOARCH=amd64 GOAMD64=v1`.
+- **Legacy Windows x64:** Windows 7 SP1, 8, 8.1, Server 2008 R2 SP1, 2012 and
+  2012 R2, built with Go 1.20.14 (`golang:1.20.14-bookworm` pinned by digest,
+  the last Go release line supporting these systems), same `GOAMD64=v1` flags.
+- **Linux:** amd64 and arm64, built with Go 1.26.6, `CGO_ENABLED=0`.
+- **Module:** declares `go 1.20`; local scaffold verification used Ubuntu
+  24.04.5 and Go 1.26.12, plus the pinned CI images above.
+
+CI cross-compiles the Windows targets and compiles the Windows-specific tests,
+but does not boot legacy Windows VMs. Target-OS install, service, update and
+rollback runtime checks remain a release gate in stage #225.
+
+## Build, test and artifacts
+
+The module is self-contained under `agent/`:
+
+```sh
+cd agent
+go test ./...
+go vet ./...
+go test -race ./...
+```
+
+Reproducible CI builds (`-trimpath -buildvcs=false`, deterministic ldflags)
+produce distinct artifacts with SHA-256 sidecars:
+
+- `mirv-agent-linux-amd64`
+- `mirv-agent-linux-arm64`
+- `mirv-agent-windows-amd64.exe`
+- `mirv-agent-windows-legacy-amd64.exe`
+
+The workflow job `agent-build` builds each artifact twice and compares them
+byte-for-byte before uploading. `.github/workflows/preview-release.yml` remains
+manual (`workflow_dispatch`) and is not triggered by branch pushes.
+
+## Tests
+
+Unit tests cover config permissions (`0600`) and Windows ACL compilation,
+strict JSON decoding, atomic replacement, queue bounds/idempotency/corruption/
+quarantine redaction, command journal replay, health/diagnostic redaction,
+transport TLS enforcement, same-origin redirect limits, timeout, backoff,
+response limits, 401/403 negative paths, snapshot status classification,
+enrollment success/failure, collector output, update state/download/version/
+fail-closed manager behavior, runner command/queue/auth flows, and CLI exit
+codes. The Windows ACL test (`internal/config/config_windows_test.go`) is
+build-tagged `windows` and compiled for the Windows targets in CI; runtime
+execution requires a real Windows host.
+
+## Configuration
+
+`config.json` is strict JSON with no unknown fields and contains no
+monitoring/probe settings. Required fields include `server_url` (HTTPS origin,
+or loopback HTTP only for development), `agent_id`, `org_id`, `credential`
+(`mirva_` credential), `queue_path`, `config_revision`, `verify_tls` and
+`enabled`. Optional fields: `department_id`, `location_id`, cached `schedule`,
+`queue_limit` (default 1000) and `log_level` (`debug|info|warn|error`).
+On Unix the file must be owner-only (`0600`); on Windows the protected DACL
+allows only SYSTEM and Administrators.

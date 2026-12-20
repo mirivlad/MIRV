@@ -1,0 +1,11 @@
+MIRV Agent is part of M.I.R.V. and is distributed under the repository's
+AGPL-3.0-or-later license.
+
+Portions of the agent scaffold are adapted from the MirvMon Go agent
+(github.com/mirivlad/mirvmon/agent) at tag v0.10.2, commit
+d75d33038e1d6d9f43c79eeb11ec448d367603f1. Those portions remain subject to the
+MIT license in LICENSE-MIT and retain the original copyright notice.
+
+MirvMon is used only as a source-code donor. MIRV Agent has no runtime
+dependency on MirvMon, does not share its services, paths, keys, queues or API
+namespaces, and does not support remote activation through MirvMon.

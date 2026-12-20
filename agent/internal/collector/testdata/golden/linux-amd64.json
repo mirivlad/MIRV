@@ -1,0 +1,237 @@
+{
+  "schema_version": 1,
+  "sample_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "source": "offline",
+  "agent_id": null,
+  "collected_at": "2026-12-19T09:19:58Z",
+  "agent_version": "0.6.0",
+  "collector_version": "1.0.0",
+  "host": {
+    "hostname": "lab-node",
+    "domain": "lab.example.test",
+    "fqdn": "lab-node.lab.example.test",
+    "timezone": "Europe/Moscow"
+  },
+  "sections": {
+    "system": {
+      "hostname": "lab-node",
+      "domain": "lab.example.test",
+      "arch": "amd64",
+      "boot_time": "2026-12-18T22:10:05Z",
+      "firmware_mode": "uefi",
+      "tpm": {
+        "present": true,
+        "version": "2.0"
+      },
+      "vendor": "Example Systems",
+      "model": "LabBox 64",
+      "version": "B1"
+    },
+    "smbios": {
+      "manufacturer": "Example Systems",
+      "product_name": "LabBox 64",
+      "uuid": "4f9d2a7c-3b1e-4d8a-a6c5-2e7b9d0f1a3c",
+      "serial_number": "ARM-LAB-0001",
+      "sku": "LB64",
+      "family": "LabBox"
+    },
+    "bios": {
+      "vendor": "Example BIOS Vendor",
+      "version": "1.2.3",
+      "release_date": "2025-04-15"
+    },
+    "baseboard": {
+      "manufacturer": "Example Boards",
+      "product": "LB-MB",
+      "version": "A1",
+      "serial_number": "MB-SN-0001"
+    },
+    "chassis": {
+      "manufacturer": "Example Systems",
+      "type": "Rack Mount Chassis",
+      "serial_number": "CHASSIS-SN-0001",
+      "asset_tag": "LAB-01"
+    },
+    "cpu": {
+      "sockets": [
+        {
+          "socket": "CPU0",
+          "model": "Example Xeon 8-core",
+          "vendor": "ExampleCPU",
+          "cores": 4,
+          "threads": 8,
+          "frequency_mhz": 2500,
+          "serial_number": "CPU-SN-0001"
+        }
+      ],
+      "total_cores": 4,
+      "total_threads": 8
+    },
+    "memory": {
+      "total_bytes": 17179869184,
+      "modules": [
+        {
+          "locator": "DIMM0",
+          "bank": "BANK 0",
+          "size_bytes": 17179869184,
+          "type": "DDR5",
+          "speed_mts": 6400,
+          "manufacturer": "ExampleMemory",
+          "part_number": "EM-LPDDR5-16G",
+          "serial_number": "ARM-DIMM-0001",
+          "asset_tag": "DIMM-ASSET-1"
+        }
+      ]
+    },
+    "disks": [
+      {
+        "model": "Example NVMe 1T",
+        "serial_number": "ARM-DISK-0001",
+        "asset_tag": "LAB-01-DK1",
+        "size_bytes": 1000204886016,
+        "media_type": "nvme",
+        "interface": "NVMe",
+        "firmware": "NV1.0",
+        "volumes": [
+          {
+            "name": "/",
+            "file_system": "ext4",
+            "capacity_bytes": 998400000000
+          }
+        ]
+      },
+      {
+        "model": "Example SSD 512",
+        "serial_number": "SATA-SN-0001",
+        "size_bytes": 512110190592,
+        "media_type": "ssd",
+        "interface": "SCSI",
+        "firmware": "FW1",
+        "volumes": [
+          {
+            "name": "/data",
+            "file_system": "xfs",
+            "capacity_bytes": 510976000000
+          }
+        ]
+      }
+    ],
+    "gpus": [
+      {
+        "model": "Example GPU 1",
+        "vendor": "NVIDIA",
+        "pci_id": "10de:2684",
+        "vbios_version": "1.0"
+      },
+      {
+        "model": "Example GPU 2",
+        "vendor": "Intel",
+        "pci_id": "8086:46a6"
+      }
+    ],
+    "nics": [
+      {
+        "name": "docker0",
+        "mac": "02:42:ac:11:00:01",
+        "type": "ethernet",
+        "virtual": true,
+        "ips": [
+          {
+            "address": "172.17.0.1",
+            "observed_at": "2026-12-19T09:19:58Z"
+          }
+        ]
+      },
+      {
+        "name": "eth0",
+        "mac": "02:00:00:00:00:22",
+        "permanent_mac": "02:00:00:00:00:22",
+        "type": "ethernet",
+        "virtual": false,
+        "ips": [
+          {
+            "address": "10.20.30.40",
+            "observed_at": "2026-12-19T09:19:58Z"
+          },
+          {
+            "address": "fd00::40",
+            "observed_at": "2026-12-19T09:19:58Z"
+          }
+        ]
+      }
+    ],
+    "monitors": [
+      {
+        "manufacturer": "Dell",
+        "model": "ED240",
+        "serial_number": "11223344",
+        "product_code": "240A",
+        "week": 10,
+        "year": 2025,
+        "diagonal_cm": 60,
+        "connector": "DisplayPort",
+        "edid_hash": "sha256:ec7a3222c5a22b4a27ac098bf330535926af779353997f497f83d2d93c1e271a"
+      }
+    ],
+    "os": {
+      "name": "Debian GNU/Linux",
+      "version": "12",
+      "build": "testbuild",
+      "arch": "amd64",
+      "installation_id": "deb-install-example-001",
+      "machine_id": "deb-machine-example-001"
+    },
+    "software": {
+      "packages": [
+        {
+          "name": "mirv-agent",
+          "version": "1.0.0",
+          "publisher": "MIRV",
+          "installed_at": "2026-12-18",
+          "architecture": "amd64",
+          "source": "dpkg"
+        },
+        {
+          "name": "openssh-server",
+          "version": "1:9.2p1-2+deb12u3",
+          "publisher": "Debian",
+          "installed_at": "2026-06-01",
+          "architecture": "amd64",
+          "source": "dpkg"
+        }
+      ],
+      "total": 2,
+      "truncated": false
+    },
+    "peripherals": [
+      {
+        "kind": "usb",
+        "name": "Example Keyboard",
+        "vendor_id": "046d",
+        "product_id": "c31c",
+        "serial_number": "KB-SN-0001",
+        "device_class": "HID",
+        "connected": true
+      },
+      {
+        "kind": "bluetooth",
+        "name": "Example Earbuds",
+        "vendor_id": "0001",
+        "product_id": "0002",
+        "device_class": "0x240404",
+        "connected": true
+      },
+      {
+        "kind": "printer",
+        "name": "ExamplePrinter",
+        "device_class": "printer",
+        "connected": true
+      }
+    ],
+    "virtualization": {
+      "virtualization_type": "physical"
+    }
+  },
+  "warnings": [],
+  "errors": []
+}

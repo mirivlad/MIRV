@@ -9,11 +9,11 @@ and no remote activation through MirvMon.
 
 The authoritative protocol, API, schema, ACL, update and verification contract
 is [`docs/agent.md`](../docs/agent.md) with [ADR 0021](../docs/adr/0021-mirv-agent.md).
-This stage implements the stage-3 scaffold; later stages own full host
-inventory collectors, commands/schedules/credentials, signed updates and
-installers.
+The module implements the stage-3 scaffold plus the stage-4 full host
+inventory collectors and snapshot v1 format; later stages own
+commands/schedules/credentials, signed updates and installers.
 
-## Stage 3 scope
+## Stage 3 and 4 scope
 
 Implemented:
 
@@ -29,8 +29,20 @@ Implemented:
 - Durable bounded FIFO snapshot queue with idempotent enqueue, atomic
   persistence, corrupt-file preservation, permanent-rejection quarantine with
   secret redaction, and command journal with duplicate replay.
-- Minimal schema-valid snapshot v1 collection (`agent` and `offline` sources);
-  full collectors and offline import belong to stage #219.
+- Bounded, redacted snapshot v1 collectors for Linux (amd64/arm64) and Windows
+  (modern and legacy amd64): system/SMBIOS/BIOS/baseboard/chassis, CPU, DIMM,
+  disks/volumes, GPUs, NICs, EDID monitors, OS, software, USB/Bluetooth/printer
+  peripherals and virtualization. Placeholder values are filtered; unknown
+  facts stay absent/null; documents, history, passwords, license keys, command
+  lines and arbitrary files are never collected.
+- Offline `mirv-agent collect --output` requires no URL or credential, writes
+  only the requested `0600` output file and emits `source=offline`.
+- Golden snapshot fixtures for Linux and Windows collector output
+  (`internal/collector/testdata/golden/`: Linux amd64/arm64 and Windows
+  modern/legacy amd64) validated against the canonical v1 JSON Schema by
+  `tests/mirv-agent-schema-smoke.mjs`; server upload/import
+  preview, idempotency, conflict, gzip storage and retention are covered by
+  the existing API and smoke tests.
 - Configuration/command polling, fixed command handling (`inventory`,
   `config`, `diagnostics`, `update` scaffold), ack/status/result lifecycle and
   authentication pause on 401/403.
@@ -73,8 +85,9 @@ Compatibility is no worse than MirvMon v0.10.2 (commit
   2012 R2, built with Go 1.20.14 (`golang:1.20.14-bookworm` pinned by digest,
   the last Go release line supporting these systems), same `GOAMD64=v1` flags.
 - **Linux:** amd64 and arm64, built with Go 1.26.6, `CGO_ENABLED=0`.
-- **Module:** declares `go 1.20`; local scaffold verification used Ubuntu
-  24.04.5 and Go 1.26.12, plus the pinned CI images above.
+- **Module:** declares `go 1.20`; collector tests and cross-builds are verified
+  with both the Go 1.26 toolchain and Go 1.20.14 for the legacy Windows target,
+  plus the pinned CI images above.
 
 CI cross-compiles the Windows targets and compiles the Windows-specific tests,
 but does not boot legacy Windows VMs. Target-OS install, service, update and

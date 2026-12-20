@@ -1,0 +1,219 @@
+{
+  "schema_version": 1,
+  "sample_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+  "source": "offline",
+  "agent_id": null,
+  "collected_at": "2026-12-19T09:15:40Z",
+  "agent_version": "0.6.0",
+  "collector_version": "1.0.0",
+  "host": {
+    "hostname": "win-test",
+    "domain": "corp.example.test",
+    "fqdn": "win-test.corp.example.test",
+    "timezone": "Europe/Moscow"
+  },
+  "sections": {
+    "system": {
+      "hostname": "win-test",
+      "domain": "corp.example.test",
+      "arch": "amd64",
+      "boot_time": "2026-12-15T03:02:11Z",
+      "firmware_mode": "legacy",
+      "tpm": {
+        "present": true,
+        "version": "2.0"
+      },
+      "vendor": "Example Systems",
+      "model": "RackStore R240",
+      "version": "1.2"
+    },
+    "smbios": {
+      "manufacturer": "Example Systems",
+      "product_name": "RackStore R240",
+      "uuid": "4f9d2a7c-3b1e-4d8a-a6c5-2e7b9d0f1a3c",
+      "serial_number": "EX-SRV-0001",
+      "sku": "RS-R240-01",
+      "asset_tag": "IT-001",
+      "family": "RackStore"
+    },
+    "bios": {
+      "vendor": "Example BIOS",
+      "version": "1.2.3",
+      "release_date": "2026-01-01"
+    },
+    "baseboard": {
+      "manufacturer": "Example Boards",
+      "product": "LB-MB",
+      "version": "A1",
+      "serial_number": "MB-SN-0001"
+    },
+    "chassis": {
+      "manufacturer": "Example Systems",
+      "type": "Rack Mount Chassis",
+      "serial_number": "EX-SRV-0001",
+      "asset_tag": "IT-001"
+    },
+    "cpu": {
+      "sockets": [
+        {
+          "socket": "CPU0",
+          "model": "Example Xeon 4310",
+          "vendor": "ExampleCPU",
+          "cores": 12,
+          "threads": 24,
+          "frequency_mhz": 2100,
+          "serial_number": "EX-CPU-0001"
+        }
+      ],
+      "total_cores": 12,
+      "total_threads": 24
+    },
+    "memory": {
+      "total_bytes": 68719476736,
+      "modules": [
+        {
+          "locator": "DIMM_A1",
+          "bank": "BANK 0",
+          "size_bytes": 34359738368,
+          "type": "DDR4",
+          "speed_mts": 3200,
+          "manufacturer": "ExampleMemory",
+          "part_number": "EM-DDR4-32G",
+          "serial_number": "EX-DIMM-0001",
+          "asset_tag": "IT-001-D1"
+        },
+        {
+          "locator": "DIMM_B1",
+          "bank": "BANK 1",
+          "size_bytes": 34359738368,
+          "type": "DDR4",
+          "speed_mts": 3200,
+          "manufacturer": "ExampleMemory",
+          "part_number": "EM-DDR4-32G",
+          "serial_number": "EX-DIMM-0002"
+        }
+      ]
+    },
+    "disks": [
+      {
+        "model": "Example SSD 960",
+        "serial_number": "EX-DISK-0001",
+        "size_bytes": 960197124096,
+        "media_type": "nvme",
+        "interface": "NVMe",
+        "firmware": "FW1.2",
+        "volumes": [
+          {
+            "name": "C:",
+            "file_system": "NTFS",
+            "capacity_bytes": 959000000000
+          }
+        ]
+      },
+      {
+        "model": "Example HDD 4T",
+        "serial_number": "EX-DISK-0002",
+        "size_bytes": 4000787030016,
+        "interface": "SATA",
+        "firmware": "FW3.1",
+        "volumes": [
+          {
+            "name": "D:",
+            "file_system": "NTFS",
+            "capacity_bytes": 4000000000000
+          }
+        ]
+      }
+    ],
+    "gpus": [
+      {
+        "model": "Example Matrox G200",
+        "vendor": "ExampleGPU",
+        "pci_id": "1234:5678"
+      }
+    ],
+    "nics": [
+      {
+        "name": "Ethernet 1",
+        "mac": "02:00:00:00:00:11",
+        "permanent_mac": "02:00:00:00:00:11",
+        "type": "ethernet",
+        "virtual": false,
+        "ips": [
+          {
+            "address": "192.168.50.11",
+            "observed_at": "2026-12-19T09:15:40Z"
+          }
+        ]
+      }
+    ],
+    "monitors": [
+      {
+        "manufacturer": "Dell",
+        "model": "ED240",
+        "serial_number": "11223344",
+        "product_code": "240A",
+        "week": 10,
+        "year": 2025,
+        "diagonal_cm": 60,
+        "edid_hash": "sha256:ec7a3222c5a22b4a27ac098bf330535926af779353997f497f83d2d93c1e271a"
+      }
+    ],
+    "os": {
+      "name": "Windows Server 2022 Standard",
+      "version": "10.0.20348",
+      "build": "20348",
+      "arch": "amd64",
+      "installation_id": "win-install-example-001",
+      "machine_id": "win-machine-guid-example-001",
+      "installed_at": "2026-01-10"
+    },
+    "software": {
+      "packages": [
+        {
+          "name": "7-Zip",
+          "version": "24.09",
+          "publisher": "Igor Pavlov",
+          "installed_at": "2026-02-01",
+          "architecture": "x64",
+          "source": "msi",
+          "product_code": "{23170F69-40C1-2702-2409-000001000000}"
+        },
+        {
+          "name": "MIRV Agent",
+          "version": "1.0.0",
+          "publisher": "MIRV",
+          "installed_at": "2026-12-15",
+          "architecture": "x64",
+          "source": "registry"
+        }
+      ],
+      "total": 2,
+      "truncated": false
+    },
+    "peripherals": [
+      {
+        "kind": "bluetooth",
+        "name": "Example Headset"
+      },
+      {
+        "kind": "printer",
+        "name": "Example Printer",
+        "device_class": "printer"
+      },
+      {
+        "kind": "usb",
+        "name": "Example Keyboard",
+        "vendor_id": "046d",
+        "product_id": "c31c",
+        "serial_number": "KB-SERIAL-001",
+        "device_class": "HID"
+      }
+    ],
+    "virtualization": {
+      "virtualization_type": "physical"
+    }
+  },
+  "warnings": [],
+  "errors": []
+}

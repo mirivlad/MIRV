@@ -18,6 +18,7 @@ func testCollector() Collector {
 		Hostname: func() (string, error) { return "host-1", nil },
 		SampleID: func() (string, error) { return "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", nil },
 		GOOS:     "linux", GOARCH: "arm64",
+		source: newFixtureSource(),
 	}
 }
 

@@ -510,8 +510,11 @@ Canonical schema:
 `docs/schemas/mirv-agent-snapshot-v1.schema.json` (Draft 2020-12).
 Golden fixtures:
 `tests/fixtures/mirv-agent/snapshot-windows-agent.json`,
-`snapshot-linux-agent.json`, `snapshot-offline-partial.json`, plus invalid
-fixtures used by `tests/mirv-agent-schema-smoke.mjs`.
+`snapshot-linux-agent.json`, `snapshot-offline-partial.json`,
+`agent/internal/collector/testdata/golden/linux-amd64.json`,
+`linux-arm64.json`, `windows-amd64.json`, `windows-legacy-amd64.json`
+(collector fixture output), plus
+invalid fixtures used by `tests/mirv-agent-schema-smoke.mjs`.
 
 Envelope fields:
 

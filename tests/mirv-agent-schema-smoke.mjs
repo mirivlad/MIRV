@@ -9,7 +9,11 @@ const schema=JSON.parse(await readFile(resolve('docs/schemas/mirv-agent-snapshot
 const fixtures=[
  ['tests/fixtures/mirv-agent/snapshot-windows-agent.json',true],
  ['tests/fixtures/mirv-agent/snapshot-linux-agent.json',true],
- ['tests/fixtures/mirv-agent/snapshot-offline-partial.json',true]
+ ['tests/fixtures/mirv-agent/snapshot-offline-partial.json',true],
+ ['agent/internal/collector/testdata/golden/linux-amd64.json',true],
+ ['agent/internal/collector/testdata/golden/linux-arm64.json',true],
+ ['agent/internal/collector/testdata/golden/windows-amd64.json',true],
+ ['agent/internal/collector/testdata/golden/windows-legacy-amd64.json',true]
 ];
 
 function typeOf(v){

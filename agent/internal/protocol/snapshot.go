@@ -19,8 +19,7 @@ const (
 var forbiddenSnapshotKey = regexp.MustCompile(`(?i)(password|passwd|secret|token|credential|license|product_?key|command_?line|cmdline|private_?key)`)
 var sensitiveSnapshotValue = regexp.MustCompile(`(?i)(token|credential|authorization|password|passwd|secret|license|private_?key)(?:\s*(?:=|:)\s*|\s+)[^\s,;]+`)
 
-// Snapshot is the version 1 inventory envelope. Stage 4 extends Sections with
-// the full collector set; stage 3 emits a valid minimal scaffold envelope.
+// Snapshot is the version 1 inventory envelope for the full collector set.
 type Snapshot struct {
 	SchemaVersion    int          `json:"schema_version"`
 	SampleID         string       `json:"sample_id"`
@@ -43,27 +42,6 @@ type Host struct {
 	Timezone *string `json:"timezone,omitempty"`
 }
 
-// Sections contains snapshot collector sections. Unknown sections are omitted.
-type Sections struct {
-	System *SystemSection `json:"system,omitempty"`
-	OS     *OSSection     `json:"os,omitempty"`
-}
-
-// SystemSection is the minimal system facts scaffold.
-type SystemSection struct {
-	Hostname     *string `json:"hostname,omitempty"`
-	Arch         *string `json:"arch,omitempty"`
-	FirmwareMode *string `json:"firmware_mode,omitempty"`
-	BootTime     *string `json:"boot_time,omitempty"`
-}
-
-// OSSection is the minimal operating system facts scaffold.
-type OSSection struct {
-	Name    *string `json:"name,omitempty"`
-	Version *string `json:"version,omitempty"`
-	Arch    *string `json:"arch,omitempty"`
-}
-
 // Diagnostic is a bounded snapshot warning/error entry.
 type Diagnostic struct {
 	Code       string  `json:"code"`
@@ -72,8 +50,8 @@ type Diagnostic struct {
 	OccurredAt *string `json:"occurred_at,omitempty"`
 }
 
-// NewMinimalSnapshot builds a schema-valid scaffold snapshot from runtime
-// identity only. Full host collectors belong to stage 4.
+// NewMinimalSnapshot builds a schema-valid minimal snapshot for tests and
+// fallback callers that only have runtime identity.
 func NewMinimalSnapshot(source, agentID, hostname, agentVersion, collectorVersion, osName string, now time.Time, sampleID string) (Snapshot, error) {
 	if sampleID == "" {
 		var err error
@@ -150,7 +128,7 @@ func (snapshot Snapshot) Validate() error {
 	if !validText(snapshot.Host.Hostname, 255) {
 		return ErrInvalidSnapshot
 	}
-	if err := validateSectionStrings(snapshot); err != nil {
+	if err := validateSnapshotSections(snapshot); err != nil {
 		return err
 	}
 	if snapshot.Warnings == nil || snapshot.Errors == nil || len(snapshot.Warnings) > 100 || len(snapshot.Errors) > 100 {
@@ -176,35 +154,6 @@ func (snapshot Snapshot) Validate() error {
 	encoded, err := json.Marshal(snapshot)
 	if err != nil || len(encoded) > MaxSnapshotBytes {
 		return ErrInvalidSnapshot
-	}
-	return nil
-}
-
-func validateSectionStrings(snapshot Snapshot) error {
-	check := func(value *string, maximum int) bool {
-		if value == nil {
-			return true
-		}
-		return utf8.ValidString(*value) && len(*value) <= maximum && !strings.ContainsRune(*value, 0)
-	}
-	if snapshot.Sections.System != nil {
-		system := snapshot.Sections.System
-		if !check(system.Hostname, 255) || !check(system.Arch, 255) || !check(system.FirmwareMode, 32) || !check(system.BootTime, 64) {
-			return ErrInvalidSnapshot
-		}
-		if system.FirmwareMode != nil {
-			switch *system.FirmwareMode {
-			case "uefi", "legacy", "unknown":
-			default:
-				return ErrInvalidSnapshot
-			}
-		}
-	}
-	if snapshot.Sections.OS != nil {
-		osSection := snapshot.Sections.OS
-		if !check(osSection.Name, 255) || !check(osSection.Version, 255) || !check(osSection.Arch, 255) {
-			return ErrInvalidSnapshot
-		}
 	}
 	return nil
 }

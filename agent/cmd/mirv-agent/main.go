@@ -1,0 +1,228 @@
+// Command mirv-agent is the native MIRV Agent. It is a separate product from
+// MirvMon and contains no monitoring, metrics, website-probe or inbound
+// listener functionality.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"syscall"
+
+	"github.com/mirivlad/MIRV/agent/internal/atomicfile"
+	"github.com/mirivlad/MIRV/agent/internal/buildinfo"
+	"github.com/mirivlad/MIRV/agent/internal/collector"
+	"github.com/mirivlad/MIRV/agent/internal/config"
+	"github.com/mirivlad/MIRV/agent/internal/diagnostic"
+	"github.com/mirivlad/MIRV/agent/internal/enroll"
+	"github.com/mirivlad/MIRV/agent/internal/queue"
+	"github.com/mirivlad/MIRV/agent/internal/runner"
+	"github.com/mirivlad/MIRV/agent/internal/transport"
+	"github.com/mirivlad/MIRV/agent/internal/update"
+)
+
+const (
+	exitSuccess = 0
+	exitRuntime = 1
+	exitInvalid = 2
+	exitPending = 3
+)
+
+func main() {
+	os.Exit(execute(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func execute(arguments []string, stdout, stderr io.Writer) int {
+	if len(arguments) == 0 {
+		fmt.Fprintln(stderr, "usage: mirv-agent <run|check|once|enroll|collect|apply-update|version>")
+		return exitInvalid
+	}
+	switch arguments[0] {
+	case "version":
+		if len(arguments) != 1 {
+			fmt.Fprintln(stderr, "usage: mirv-agent version")
+			return exitInvalid
+		}
+		fmt.Fprintf(stdout, "%s %s %s %s/%s %s\n", buildinfo.Version, buildinfo.Commit, buildinfo.BuildTime, runtime.GOOS, runtime.GOARCH, buildinfo.Artifact)
+		return exitSuccess
+	case "enroll":
+		return executeEnroll(arguments[1:], stderr)
+	case "collect":
+		return executeCollect(arguments[1:], stdout, stderr)
+	case "run", "once", "check":
+		return executeConfigured(arguments, stderr)
+	case "apply-update":
+		return executeApplyUpdate(arguments[1:], stderr)
+	default:
+		fmt.Fprintln(stderr, "unknown command")
+		return exitInvalid
+	}
+}
+
+func executeEnroll(arguments []string, stderr io.Writer) int {
+	flags := flag.NewFlagSet("enroll", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	bootstrapPath := flags.String("config", "", "protected enrollment bootstrap")
+	outputConfig := flags.String("output-config", "", "native configuration output")
+	queuePath := flags.String("queue-path", "", "durable queue path override")
+	if err := flags.Parse(arguments); err != nil || *bootstrapPath == "" || flags.NArg() != 0 {
+		fmt.Fprintln(stderr, "invalid enrollment arguments")
+		return exitInvalid
+	}
+	if err := enroll.Activate(context.Background(), enroll.Request{
+		BootstrapPath: *bootstrapPath,
+		OutputConfig:  *outputConfig,
+		QueuePath:     *queuePath,
+		Version:       buildinfo.Version,
+	}); err != nil {
+		fmt.Fprintln(stderr, "agent enrollment failed")
+		return exitRuntime
+	}
+	return exitSuccess
+}
+
+func executeCollect(arguments []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("collect", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	outputPath := flags.String("output", "", "snapshot JSON output file")
+	if err := flags.Parse(arguments); err != nil || flags.NArg() != 0 {
+		fmt.Fprintln(stderr, "invalid collect arguments")
+		return exitInvalid
+	}
+	raw, err := collector.New(buildinfo.Version, buildinfo.CollectorVersion).CollectRaw(context.Background(), "offline", "")
+	if err != nil {
+		fmt.Fprintf(stderr, "collection failed (%s)\n", diagnostic.Classify(err))
+		return exitRuntime
+	}
+	if *outputPath == "" {
+		_, _ = stdout.Write(raw)
+		_, _ = stdout.Write([]byte("\n"))
+		return exitSuccess
+	}
+	if err := atomicfile.Write(filepath.Clean(*outputPath), append(raw, '\n'), 0600); err != nil {
+		fmt.Fprintln(stderr, "snapshot output failed")
+		return exitRuntime
+	}
+	return exitSuccess
+}
+
+func executeApplyUpdate(arguments []string, stderr io.Writer) int {
+	flags := flag.NewFlagSet("apply-update", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	configPath := flags.String("config", "", "configuration file")
+	requestPath := flags.String("request", "", "fixed update request")
+	installedPath := flags.String("installed", "", "installed executable")
+	parentPID := flags.Int("parent", 0, "service process to wait for")
+	if err := flags.Parse(arguments); err != nil || *configPath == "" || *requestPath == "" || *parentPID < 0 || flags.NArg() != 0 {
+		fmt.Fprintln(stderr, "invalid update arguments")
+		return exitInvalid
+	}
+	configuration, err := config.Load(*configPath)
+	if err != nil {
+		fmt.Fprintln(stderr, "invalid configuration")
+		return exitInvalid
+	}
+	if _, err := update.ReadHandoff(*requestPath); err != nil {
+		fmt.Fprintln(stderr, "invalid update request")
+		return exitInvalid
+	}
+	_ = configuration
+	_ = installedPath
+	// Stage 3 provides the bounded request/state/download scaffold. Trusted
+	// Ed25519 keys and privileged replacement/rollback are implemented in the
+	// signed-update stage; this command therefore fails closed.
+	fmt.Fprintln(stderr, "signed update apply is not enabled in this stage")
+	return exitPending
+}
+
+func executeConfigured(arguments []string, stderr io.Writer) int {
+	command := arguments[0]
+	flags := flag.NewFlagSet(command, flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	configPath := flags.String("config", "", "configuration file")
+	requireDelivery := flags.Bool("require-delivery", false, "require accepted delivery")
+	checkServer := flags.Bool("server", false, "check authenticated server configuration")
+	if err := flags.Parse(arguments[1:]); err != nil || *configPath == "" || flags.NArg() != 0 ||
+		(command != "once" && *requireDelivery) || (command != "check" && *checkServer) {
+		fmt.Fprintln(stderr, "invalid command arguments")
+		return exitInvalid
+	}
+	configuration, err := config.Load(*configPath)
+	if err != nil {
+		fmt.Fprintln(stderr, "invalid configuration")
+		return exitInvalid
+	}
+	if command == "check" {
+		if *checkServer {
+			api := transport.New(configuration, buildinfo.Version)
+			if _, _, err := api.PullConfig(context.Background(), configuration.ConfigRevision); err != nil {
+				fmt.Fprintf(stderr, "server check failed (%s): %s\n", diagnostic.Classify(err), diagnostic.SafeMessage(err))
+				return exitPending
+			}
+		}
+		return exitSuccess
+	}
+	persistentQueue, err := queue.Open(configuration.QueuePath, configuration.QueueLimit)
+	if err != nil {
+		fmt.Fprintln(stderr, "queue unavailable")
+		return exitRuntime
+	}
+	api := transport.New(configuration, buildinfo.Version)
+	manager := update.Manager{
+		Store:            update.NewStore(configuration.QueuePath),
+		Downloader:       update.Downloader{Client: api},
+		InstalledVersion: buildinfo.Version,
+		Artifact:         buildinfo.Artifact,
+		OS:               runtime.GOOS,
+		Arch:             runtime.GOARCH,
+	}
+	agentRunner, err := runner.New(runner.Dependencies{
+		Queue:      persistentQueue,
+		API:        api,
+		Collector:  collector.New(buildinfo.Version, buildinfo.CollectorVersion),
+		Config:     configuration,
+		ConfigPath: *configPath,
+		Version:    buildinfo.Version,
+		Commit:     buildinfo.Commit,
+		Artifact:   buildinfo.Artifact,
+		Updater:    manager,
+	})
+	if err != nil {
+		fmt.Fprintln(stderr, "agent initialization failed")
+		return exitRuntime
+	}
+	if command == "once" {
+		err = agentRunner.Once(context.Background(), *requireDelivery)
+	} else {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		err = runner.RunService(ctx, agentRunner)
+	}
+	if err == nil || errors.Is(err, context.Canceled) {
+		return exitSuccess
+	}
+	if errors.Is(err, runner.ErrDisabled) {
+		fmt.Fprintln(stderr, "agent disabled by server")
+		return exitPending
+	}
+	if errors.Is(err, runner.ErrAuthentication) {
+		fmt.Fprintf(stderr, "authentication failed (%s): %s\n", diagnostic.Classify(err), diagnostic.SafeMessage(err))
+		return exitPending
+	}
+	if errors.Is(err, runner.ErrDeliveryPending) {
+		fmt.Fprintf(stderr, "delivery pending (%s): %s\n", diagnostic.Classify(err), diagnostic.SafeMessage(err))
+		return exitPending
+	}
+	if diagnostic.IsDeliveryPending(err) {
+		fmt.Fprintf(stderr, "delivery pending (%s): %s\n", diagnostic.Classify(err), diagnostic.SafeMessage(err))
+		return exitPending
+	}
+	fmt.Fprintf(stderr, "agent runtime failed (%s): %s\n", diagnostic.Classify(err), diagnostic.SafeMessage(err))
+	return exitRuntime
+}

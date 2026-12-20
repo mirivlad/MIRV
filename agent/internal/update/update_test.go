@@ -1,0 +1,254 @@
+package update
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mirivlad/MIRV/agent/internal/protocol"
+)
+
+const testCommandID = "11111111-1111-4111-8111-111111111111"
+
+func testManifest(payload []byte) protocol.UpdateManifest {
+	digest := sha256.Sum256(payload)
+	return protocol.UpdateManifest{
+		Version: "0.6.0", Artifact: "linux-amd64", OS: "linux", Arch: "amd64",
+		SHA256: hex.EncodeToString(digest[:]), Size: int64(len(payload)),
+		MinVersion: "0.5.0", KeyID: "test-key", Signature: "test-signature",
+	}
+}
+
+type fakeArtifactClient struct {
+	payload []byte
+	err     error
+}
+
+func (client fakeArtifactClient) DownloadUpdate(_ context.Context, _ string, _ string, size int64, destination io.Writer) error {
+	if client.err != nil {
+		return client.err
+	}
+	if int64(len(client.payload)) > size {
+		return errors.New("too large")
+	}
+	_, err := destination.Write(client.payload)
+	return err
+}
+
+func TestVersionComparison(t *testing.T) {
+	if !IsUpgrade("0.5.0", "0.6.0") || IsUpgrade("0.6.0", "0.6.0") || IsUpgrade("0.7.0", "0.6.0") {
+		t.Fatal("basic upgrade comparison failed")
+	}
+	if !IsUpgrade("v0.5.0", "0.5.1") || !IsUpgrade("1.0.0-rc.1", "1.0.0") || IsUpgrade("1.0.0", "1.0.0-rc.1") {
+		t.Fatal("pre-release comparison failed")
+	}
+	if IsUpgrade("bad", "1.0.0") || IsUpgrade("1.0.0", "bad") {
+		t.Fatal("invalid version accepted")
+	}
+	if !SatisfiesMinimum("1.2.3", "1.0.0") || !SatisfiesMinimum("1.0.0", "1.0.0") || SatisfiesMinimum("0.9.0", "1.0.0") {
+		t.Fatal("minimum version comparison failed")
+	}
+}
+
+func TestStateStoreMachineAndReconcile(t *testing.T) {
+	store := NewStore(filepath.Join(t.TempDir(), "queue.json"))
+	manifest := testManifest([]byte("binary"))
+	now := time.Unix(0, 0).UTC()
+	record, created, err := store.Accept(testCommandID, manifest, now)
+	if err != nil || !created || record.State != StateAccepted {
+		t.Fatalf("Accept = %+v, %v, %v", record, created, err)
+	}
+	repeated, created, err := store.Accept(testCommandID, manifest, now)
+	if err != nil || created || repeated.State != StateAccepted {
+		t.Fatalf("idempotent Accept = %+v, %v, %v", repeated, created, err)
+	}
+	if _, _, err := store.Accept("22222222-2222-4222-8222-222222222222", manifest, now); !errors.Is(err, ErrUpdateInProgress) {
+		t.Fatalf("concurrent update error = %v", err)
+	}
+	for _, state := range []string{StateDownloading, StateInstalling, StateAwaitingRestart, StateSucceeded} {
+		if err := store.Advance(testCommandID, state, "", now); err != nil {
+			t.Fatalf("Advance(%s): %v", state, err)
+		}
+	}
+	if err := store.Advance(testCommandID, StateDownloading, "", now); !errors.Is(err, ErrInvalidTransition) {
+		t.Fatalf("invalid transition error = %v", err)
+	}
+	loaded, err := store.Read()
+	if err != nil || loaded.State != StateSucceeded {
+		t.Fatalf("Read = %+v, %v", loaded, err)
+	}
+
+	stale := NewStore(filepath.Join(t.TempDir(), "queue.json"))
+	if _, _, err := stale.Accept(testCommandID, manifest, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := stale.Advance(testCommandID, StateDownloading, "", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := stale.ReconcileInstalled("0.6.0", "linux-amd64", now); err != nil {
+		t.Fatal(err)
+	}
+	reconciled, err := stale.Read()
+	if err != nil || reconciled.State != StateSucceeded {
+		t.Fatalf("ReconcileInstalled = %+v, %v", reconciled, err)
+	}
+	if err := stale.Advance(testCommandID, StateFailed, "download_failed", now); !errors.Is(err, ErrInvalidTransition) {
+		t.Fatalf("failed from terminal error = %v", err)
+	}
+}
+
+func TestDownloaderVerifiesDigestAndCleansUp(t *testing.T) {
+	directory := t.TempDir()
+	destination := filepath.Join(directory, "update-staged")
+	manifest := testManifest([]byte("binary"))
+	downloader := Downloader{Client: fakeArtifactClient{payload: []byte("binary")}}
+	if err := downloader.Stage(context.Background(), testCommandID, manifest, destination); err != nil {
+		t.Fatal(err)
+	}
+	contents, err := os.ReadFile(destination)
+	if err != nil || string(contents) != "binary" {
+		t.Fatalf("staged contents = %q, %v", contents, err)
+	}
+	bad := Downloader{Client: fakeArtifactClient{payload: []byte("tamper")}}
+	if err := bad.Stage(context.Background(), testCommandID, manifest, filepath.Join(directory, "bad")); !errors.Is(err, ErrChecksumMismatch) {
+		t.Fatalf("tampered download error = %v", err)
+	}
+	matches, _ := filepath.Glob(filepath.Join(directory, ".mirv-agent-update-*"))
+	if len(matches) != 0 {
+		t.Fatalf("temporary staged files remain: %v", matches)
+	}
+	if _, err := os.Stat(filepath.Join(directory, "bad")); !os.IsNotExist(err) {
+		t.Fatal("tampered artifact was published")
+	}
+}
+
+func TestManagerFailsClosedWithoutVerifierAndRunsWithInjectedVerifier(t *testing.T) {
+	payload := []byte("binary")
+	manifest := testManifest(payload)
+	command := protocol.Command{
+		CommandID: testCommandID, Kind: "update", Reason: "manual", LeaseToken: "lease",
+		Payload: mustJSON(t, manifest),
+	}
+	directory := t.TempDir()
+	store := NewStore(filepath.Join(directory, "queue.json"))
+	now := func() time.Time { return time.Unix(0, 0).UTC() }
+	manager := Manager{
+		Store: store, Downloader: Downloader{Client: fakeArtifactClient{payload: payload}},
+		InstalledVersion: "0.5.0", Artifact: "linux-amd64", OS: "linux", Arch: "amd64", Now: now,
+	}
+	result, err := manager.Process(context.Background(), command)
+	if err != nil || result.Outcome != "failed" || result.DetailCode != "signature_verification_unavailable" {
+		t.Fatalf("unverified update result = %+v, err = %v", result, err)
+	}
+	if _, err := store.Read(); !os.IsNotExist(err) {
+		t.Fatal("update state created for rejected unverified update")
+	}
+
+	applied := false
+	manager.Verifier = VerifierFunc(func(protocol.UpdateManifest) error { return nil })
+	manager.Apply = func(_ context.Context, _ string, _ protocol.UpdateManifest, staged string) error {
+		applied = true
+		if _, err := os.Stat(staged); err != nil {
+			return err
+		}
+		return nil
+	}
+	result, err = manager.Process(context.Background(), command)
+	if err != nil || result.Outcome != "succeeded" || !applied {
+		t.Fatalf("verified update result = %+v, err = %v, applied = %v", result, err, applied)
+	}
+	replayed, err := manager.Process(context.Background(), command)
+	if err != nil || replayed.Outcome != "succeeded" {
+		t.Fatalf("replayed update result = %+v, err = %v", replayed, err)
+	}
+}
+
+func TestManagerRejectsPlatformArtifactVersionAndSignatureFailures(t *testing.T) {
+	payload := []byte("binary")
+	manifest := testManifest(payload)
+	command := protocol.Command{CommandID: testCommandID, Kind: "update", Reason: "manual", LeaseToken: "lease", Payload: mustJSON(t, manifest)}
+	base := Manager{
+		Store: NewStore(filepath.Join(t.TempDir(), "queue.json")), InstalledVersion: "0.5.0",
+		Artifact: "linux-amd64", OS: "linux", Arch: "amd64",
+		Verifier: VerifierFunc(func(protocol.UpdateManifest) error { return nil }),
+	}
+	cases := []struct {
+		name   string
+		mutate func(*Manager, *protocol.Command)
+		detail string
+	}{
+		{"platform", func(m *Manager, _ *protocol.Command) { m.OS = "windows" }, "platform_mismatch"},
+		{"artifact", func(m *Manager, _ *protocol.Command) { m.Artifact = "windows-amd64" }, "artifact_mismatch"},
+		{"downgrade", func(m *Manager, _ *protocol.Command) { m.InstalledVersion = "0.7.0" }, "downgrade_refused"},
+		{"min version", func(m *Manager, _ *protocol.Command) { m.InstalledVersion = "0.4.0" }, "min_version_not_met"},
+		{"signature", func(m *Manager, _ *protocol.Command) {
+			m.Verifier = VerifierFunc(func(protocol.UpdateManifest) error { return ErrSignatureInvalid })
+		}, "signature_invalid"},
+		{"invalid command", func(_ *Manager, c *protocol.Command) { c.Kind = "inventory" }, ""},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			manager := base
+			commandCopy := command
+			test.mutate(&manager, &commandCopy)
+			result, err := manager.Process(context.Background(), commandCopy)
+			if test.detail == "" {
+				if err == nil {
+					t.Fatal("invalid command accepted")
+				}
+				return
+			}
+			if err != nil || result.Outcome != "failed" || result.DetailCode != test.detail {
+				t.Fatalf("result = %+v, err = %v, want detail %q", result, err, test.detail)
+			}
+		})
+	}
+	already := base
+	already.InstalledVersion = "0.6.0"
+	result, err := already.Process(context.Background(), command)
+	if err != nil || result.Outcome != "succeeded" || result.DetailCode != "already_installed" {
+		t.Fatalf("already installed result = %+v, err = %v", result, err)
+	}
+}
+
+func TestReadHandoffStrict(t *testing.T) {
+	manifest := testManifest([]byte("binary"))
+	path := filepath.Join(t.TempDir(), "request.json")
+	raw := mustJSON(t, Handoff{CommandID: testCommandID, Manifest: manifest})
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	handoff, err := ReadHandoff(path)
+	if err != nil || handoff.CommandID != testCommandID {
+		t.Fatalf("ReadHandoff = %+v, %v", handoff, err)
+	}
+	if err := os.WriteFile(path, []byte(`{"command_id":"`+testCommandID+`","manifest":{},"extra":1}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadHandoff(path); !errors.Is(err, ErrInvalidCommand) {
+		t.Fatalf("unknown field error = %v", err)
+	}
+	if err := os.WriteFile(path, []byte(strings.Repeat("x", 20*1024)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadHandoff(path); !errors.Is(err, ErrInvalidCommand) {
+		t.Fatalf("oversized handoff error = %v", err)
+	}
+}
+
+func mustJSON(t *testing.T, value any) json.RawMessage {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}

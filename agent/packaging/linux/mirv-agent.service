@@ -1,0 +1,29 @@
+[Unit]
+Description=MIRV Agent
+Documentation=https://github.com/mirivlad/MIRV
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/mirv-agent/config.json
+
+[Service]
+Type=simple
+User=mirv-agent
+Group=mirv-agent
+ExecStart=/opt/mirv-agent/mirv-agent run --config /etc/mirv-agent/config.json
+Restart=on-failure
+RestartSec=10s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/mirv-agent /etc/mirv-agent
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
+MemoryDenyWriteExecute=true
+
+[Install]
+WantedBy=multi-user.target

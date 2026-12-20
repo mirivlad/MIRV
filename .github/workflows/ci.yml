@@ -69,3 +69,115 @@ jobs:
           MIRV_UPGRADE_FROM=v0.3.0-rc.1 ./tests/org-upgrade-smoke.sh
           MIRV_UPGRADE_FROM=v0.3.0 ./tests/org-upgrade-smoke.sh
           MIRV_UPGRADE_FROM=v0.4.0-rc.2 ./tests/org-upgrade-smoke.sh
+  agent:
+    name: Agent tests (${{ matrix.toolchain }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - toolchain: go1.26.6
+            image: golang:1.26.6-bookworm@sha256:116d58cbd88c1297624acc6e967a060012422bacf9930927e23fb719189c6f36
+          - toolchain: go1.20.14
+            image: golang:1.20.14-bookworm@sha256:9fa9101141c01e9440216d32eb2b380b3c3079bea07aeab3546020cc91b3662c
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Agent tests, vet, race and Windows cross-check (${{ matrix.toolchain }})
+        env:
+          AGENT_IMAGE: ${{ matrix.image }}
+          AGENT_TOOLCHAIN: ${{ matrix.toolchain }}
+        run: |
+          set -euo pipefail
+          cache_name=$(printf '%s' "$AGENT_TOOLCHAIN" | tr -cd 'a-zA-Z0-9._-')
+          mkdir -p ".work/agent-${cache_name}/gocache" ".work/agent-${cache_name}/gomodcache"
+          docker run --rm -u "$(id -u):$(id -g)" \
+            -e HOME=/work/.work \
+            -e GOCACHE="/work/.work/agent-${cache_name}/gocache" \
+            -e GOMODCACHE="/work/.work/agent-${cache_name}/gomodcache" \
+            -e CGO_ENABLED=1 \
+            -v "$PWD:/work" -w /work/agent "$AGENT_IMAGE" sh -ec '
+              go version
+              go test ./...
+              go vet ./...
+              go test -race ./...
+              CGO_ENABLED=0 GOOS=windows GOARCH=amd64 GOAMD64=v1 \
+                go build -trimpath -buildvcs=false -o /work/.work/agent-crosscheck.exe ./cmd/mirv-agent
+              CGO_ENABLED=0 GOOS=windows GOARCH=amd64 GOAMD64=v1 \
+                go test -c -o /work/.work/agent-config-windows.test.exe ./internal/config
+              CGO_ENABLED=0 GOOS=windows GOARCH=amd64 GOAMD64=v1 \
+                go test -c -o /work/.work/agent-atomicfile-windows.test.exe ./internal/atomicfile
+            '
+  agent-build:
+    name: Agent artifact (${{ matrix.artifact }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - artifact: mirv-agent-linux-amd64
+            os: linux
+            arch: amd64
+            goamd64: v1
+            image: golang:1.26.6-bookworm@sha256:116d58cbd88c1297624acc6e967a060012422bacf9930927e23fb719189c6f36
+          - artifact: mirv-agent-linux-arm64
+            os: linux
+            arch: arm64
+            goamd64: ""
+            image: golang:1.26.6-bookworm@sha256:116d58cbd88c1297624acc6e967a060012422bacf9930927e23fb719189c6f36
+          - artifact: mirv-agent-windows-amd64.exe
+            os: windows
+            arch: amd64
+            goamd64: v1
+            image: golang:1.26.6-bookworm@sha256:116d58cbd88c1297624acc6e967a060012422bacf9930927e23fb719189c6f36
+          - artifact: mirv-agent-windows-legacy-amd64.exe
+            os: windows
+            arch: amd64
+            goamd64: v1
+            image: golang:1.20.14-bookworm@sha256:9fa9101141c01e9440216d32eb2b380b3c3079bea07aeab3546020cc91b3662c
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Build reproducible ${{ matrix.artifact }}
+        env:
+          AGENT_ARTIFACT: ${{ matrix.artifact }}
+          AGENT_OS: ${{ matrix.os }}
+          AGENT_ARCH: ${{ matrix.arch }}
+          AGENT_GOAMD64: ${{ matrix.goamd64 }}
+          AGENT_IMAGE: ${{ matrix.image }}
+          AGENT_VERSION: 0.5.0-dev
+        run: |
+          set -euo pipefail
+          build_time=$(git show -s --format=%cI HEAD)
+          mkdir -p .work/agent-build .work/agent-gocache .work/agent-gomodcache
+          docker run --rm -u "$(id -u):$(id -g)" \
+            -e HOME=/work/.work \
+            -e GOCACHE=/work/.work/agent-gocache \
+            -e GOMODCACHE=/work/.work/agent-gomodcache \
+            -e AGENT_ARTIFACT -e AGENT_OS -e AGENT_ARCH -e AGENT_GOAMD64 -e AGENT_VERSION \
+            -e AGENT_COMMIT="$GITHUB_SHA" -e AGENT_BUILD_TIME="$build_time" \
+            -v "$PWD:/work" -w /work/agent "$AGENT_IMAGE" sh -ec '
+              set -eu
+              go version
+              if [ "${AGENT_ARCH}" = "amd64" ]; then
+                export GOAMD64="${AGENT_GOAMD64}"
+              fi
+              ldflags="-s -w -X github.com/mirivlad/MIRV/agent/internal/buildinfo.Version=${AGENT_VERSION} -X github.com/mirivlad/MIRV/agent/internal/buildinfo.Commit=${AGENT_COMMIT} -X github.com/mirivlad/MIRV/agent/internal/buildinfo.BuildTime=${AGENT_BUILD_TIME} -X github.com/mirivlad/MIRV/agent/internal/buildinfo.Artifact=${AGENT_ARTIFACT}"
+              CGO_ENABLED=0 GOOS="${AGENT_OS}" GOARCH="${AGENT_ARCH}" \
+                go build -trimpath -buildvcs=false -ldflags "$ldflags" \
+                -o "/work/.work/agent-build/${AGENT_ARTIFACT}" ./cmd/mirv-agent
+              CGO_ENABLED=0 GOOS="${AGENT_OS}" GOARCH="${AGENT_ARCH}" \
+                go build -trimpath -buildvcs=false -ldflags "$ldflags" \
+                -o "/work/.work/agent-build/.reproducible-${AGENT_ARTIFACT}" ./cmd/mirv-agent
+              cmp "/work/.work/agent-build/${AGENT_ARTIFACT}" "/work/.work/agent-build/.reproducible-${AGENT_ARTIFACT}"
+              rm "/work/.work/agent-build/.reproducible-${AGENT_ARTIFACT}"
+              (cd /work/.work/agent-build && sha256sum "${AGENT_ARTIFACT}" > "${AGENT_ARTIFACT}.sha256" && cat "${AGENT_ARTIFACT}.sha256")
+            '
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            .work/agent-build/${{ matrix.artifact }}
+            .work/agent-build/${{ matrix.artifact }}.sha256
+          if-no-files-found: error
+          retention-days: 7

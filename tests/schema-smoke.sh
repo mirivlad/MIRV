@@ -70,13 +70,19 @@ SQL
 echo 'PASS: RLS, tenant membership, transaction context, audit restrictions and disabled identity'
 # Audit every private table and SECURITY DEFINER function, including new OAuth
 # and integration tables. The runtime may call only explicit entry points.
-test "$(owner_sql -c "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname IN ('mirv_auth','mirv_kb','mirv_dir','mirv_vault','mirv_inv') AND c.relkind IN ('r','p','v','m','f') AND has_table_privilege('mirv_runtime',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')")" = 0
-test "$(owner_sql -c "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE n.nspname IN ('mirv','mirv_auth','mirv_kb','mirv_dir','mirv_vault','mirv_inv') AND p.prosecdef AND a.grantee=0 AND a.privilege_type='EXECUTE'")" = 0
-test "$(owner_sql -c "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname IN ('mirv','mirv_auth','mirv_kb','mirv_dir','mirv_vault','mirv_inv') AND p.prosecdef AND NOT coalesce('search_path=pg_catalog'=ANY(p.proconfig),false)")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname IN ('mirv_auth','mirv_kb','mirv_dir','mirv_vault','mirv_inv','mirv_agent') AND c.relkind IN ('r','p','v','m','f') AND has_table_privilege('mirv_runtime',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE n.nspname IN ('mirv','mirv_auth','mirv_kb','mirv_dir','mirv_vault','mirv_inv','mirv_agent') AND p.prosecdef AND a.grantee=0 AND a.privilege_type='EXECUTE'")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname IN ('mirv','mirv_auth','mirv_kb','mirv_dir','mirv_vault','mirv_inv','mirv_agent') AND p.prosecdef AND NOT coalesce('search_path=pg_catalog'=ANY(p.proconfig),false)")" = 0
 echo 'PASS: private schema access, SECURITY DEFINER execution and fixed search paths'
+test "$(owner_sql -c "WITH seq AS MATERIALIZED (SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='mirv_agent' AND c.relkind='S') SELECT count(*) FROM seq WHERE has_sequence_privilege('mirv_runtime'::name, oid, 'USAGE,SELECT,UPDATE')")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='mirv_agent' AND c.relkind IN ('r','p') AND (NOT c.relrowsecurity OR NOT c.relforcerowsecurity)")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='mirv_agent' AND c.relkind='r' AND NOT EXISTS (SELECT 1 FROM pg_policies p WHERE p.schemaname='mirv_agent' AND p.tablename=c.relname)")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM information_schema.columns WHERE table_schema='mirv_agent' AND (column_name LIKE '%secret%' OR (column_name LIKE '%token%' AND column_name NOT LIKE '%digest%'))")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.schedules WHERE scope_type='global' AND kind='time' AND time_of_day='03:00' AND timezone='UTC' AND jitter_seconds=300")" = 1
+echo 'PASS: agent fail-closed RLS, no direct sequence grants, digest-only columns and default global schedule'
 
 "${dc[@]}" run --rm --no-deps migrate
-test "$(owner_sql -c 'SELECT count(*) FROM public.mirv_schema_migrations')" = 34
+test "$(owner_sql -c 'SELECT count(*) FROM public.mirv_schema_migrations')" = 38
 test "$(owner_sql -c 'SELECT count(*) FROM mirv.users')" = 4
 echo 'PASS: repeat migration preserved data'
 owner_sql -c 'ALTER ROLE mirv_runtime BYPASSRLS'
@@ -92,9 +98,9 @@ if "${dc[@]}" run --rm --no-deps migrate; then echo 'Modified migration accepted
 owner_sql -c "UPDATE public.mirv_schema_migrations SET checksum='$checksum' WHERE version=1"
 curl --fail --silent "$base/readyz" >/dev/null
 echo 'PASS: modified migration history rejected by migration and readiness'
-owner_sql -c "INSERT INTO public.mirv_schema_migrations(version,checksum) VALUES(35,'future')"
+owner_sql -c "INSERT INTO public.mirv_schema_migrations(version,checksum) VALUES(39,'future')"
 if "${dc[@]}" run --rm --no-deps migrate; then echo 'Future schema accepted' >&2; exit 1; fi
 test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$base/readyz")" = 503
-owner_sql -c "DELETE FROM public.mirv_schema_migrations WHERE version=35"
+owner_sql -c "DELETE FROM public.mirv_schema_migrations WHERE version=39"
 curl --fail --silent "$base/readyz" >/dev/null
 echo 'PASS: future schema refused by older binary'

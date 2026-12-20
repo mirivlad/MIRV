@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
@@ -133,6 +134,20 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if err = identity.syncEmbeddedArtifacts(ctx); err != nil {
+		return errors.New("could not synchronize embedded agent artifacts")
+	}
+	workerCtx, cancelWorker := context.WithCancel(ctx)
+	var workerWG sync.WaitGroup
+	workerWG.Add(1)
+	go func() {
+		defer workerWG.Done()
+		runAgentWorker(workerCtx, pool)
+	}()
+	defer func() {
+		cancelWorker()
+		workerWG.Wait()
+	}()
 	identity.vaultConfig = vaultConfig{dir: os.Getenv("MIRV_VAULT_MANAGED_DIR"), id: os.Getenv("MIRV_VAULT_ROOT_ID"), path: os.Getenv("MIRV_VAULT_ROOT_FILE")}
 	defer func() { identity.vaultMu.Lock(); defer identity.vaultMu.Unlock(); identity.setVaultRoot(nil) }()
 	srv := &http.Server{Addr: ":" + port, Handler: handler(func(ctx context.Context) error { return ready(ctx, pool) }, identity), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20}

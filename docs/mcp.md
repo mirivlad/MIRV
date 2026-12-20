@@ -1,4 +1,4 @@
-# MCP integration — 0.4
+# MCP integration — 0.5 server foundation
 
 The official Go MCP SDK v1.9.1 provides a stateless Streamable HTTP endpoint
 at the exact configured public origin plus /mcp. JSON responses and the
@@ -90,5 +90,24 @@ Migration 034 adds list_asset_links and write_asset_link. They accept explicit
 org_id and id plus version, target_id, target_version (for software/device),
 kind asset/runbook, action add/remove, and request_key for mutation. Both source
 and target scope must allow access; standalone Runbooks require outside scope.
-Vault links (even labels) are deliberately excluded from MCP. The tool catalog
-has 14 read tools and 25 tools with a writable credential.
+Vault links (even labels) are deliberately excluded from MCP.
+
+## Agent tools (035–038)
+
+Agent tools require an explicit organization UUID and intersect the token
+scope with current membership role. Read-only tools: list_agents, get_agent,
+list_agent_history, list_agent_commands, list_registration_keys,
+list_schedules, list_discovered, list_discrepancies, list_stock_suggestions,
+get_agent_policy. Write tools: write_schedule, write_group,
+create_agent_command, bulk_agent_command, cancel_agent_command,
+resolve_discovered_match, resolve_discrepancy, resolve_stock_suggestion,
+write_agent_policy. Commands use the fixed server command kinds and bounded
+payloads; cancellation is a request, not an immediate state change. Matching,
+discrepancy and stock-suggestion decisions never cascade Inventory changes.
+Registration-key metadata is readable but key creation, rotation and secret
+values are not available through MCP. Agent credentials, digests, lease
+tokens, snapshots and audit details are never returned. All calls are audited
+through the integration audit without secrets.
+
+The tool catalog has 24 read tools and 44 tools with a writable credential
+(20 write tools).

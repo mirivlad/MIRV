@@ -1,0 +1,461 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:mirv:agent:snapshot:v1",
+  "title": "MIRV Agent snapshot v1",
+  "description": "Canonical inventory snapshot envelope and bounded collector sections. Unknown future properties are tolerated in v1; known fields are strictly validated. Unknown facts must be null or absent, never zero or false.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "sample_id",
+    "source",
+    "collected_at",
+    "agent_version",
+    "collector_version",
+    "host",
+    "sections",
+    "warnings",
+    "errors"
+  ],
+  "properties": {
+    "schema_version": {"const": 1},
+    "sample_id": {"$ref": "#/$defs/uuid4"},
+    "source": {"enum": ["agent", "offline"]},
+    "agent_id": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/uuid4"}]},
+    "collected_at": {"$ref": "#/$defs/utc_datetime"},
+    "agent_version": {"type": "string", "minLength": 1, "maxLength": 64},
+    "collector_version": {"type": "string", "minLength": 1, "maxLength": 64},
+    "host": {"$ref": "#/$defs/host"},
+    "sections": {
+      "type": "object",
+      "properties": {
+        "system": {"$ref": "#/$defs/nullable_system"},
+        "smbios": {"$ref": "#/$defs/nullable_smbios"},
+        "bios": {"$ref": "#/$defs/nullable_bios"},
+        "baseboard": {"$ref": "#/$defs/nullable_baseboard"},
+        "chassis": {"$ref": "#/$defs/nullable_chassis"},
+        "cpu": {"$ref": "#/$defs/nullable_cpu"},
+        "memory": {"$ref": "#/$defs/nullable_memory"},
+        "disks": {"$ref": "#/$defs/nullable_disks"},
+        "gpus": {"$ref": "#/$defs/nullable_gpus"},
+        "nics": {"$ref": "#/$defs/nullable_nics"},
+        "monitors": {"$ref": "#/$defs/nullable_monitors"},
+        "os": {"$ref": "#/$defs/nullable_os"},
+        "software": {"$ref": "#/$defs/nullable_software"},
+        "peripherals": {"$ref": "#/$defs/nullable_peripherals"},
+        "virtualization": {"$ref": "#/$defs/nullable_virtualization"}
+      },
+      "additionalProperties": true
+    },
+    "warnings": {"type": "array", "maxItems": 100, "items": {"$ref": "#/$defs/diagnostic"}},
+    "errors": {"type": "array", "maxItems": 100, "items": {"$ref": "#/$defs/diagnostic"}}
+  },
+  "additionalProperties": true,
+  "allOf": [
+    {
+      "if": {
+        "properties": {"source": {"const": "agent"}},
+        "required": ["source"]
+      },
+      "then": {
+        "required": ["agent_id"],
+        "properties": {"agent_id": {"$ref": "#/$defs/uuid4"}}
+      },
+      "else": {
+        "properties": {"agent_id": {"type": "null"}}
+      }
+    }
+  ],
+  "$defs": {
+    "uuid4": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "utc_datetime": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+    },
+    "date_or_null": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "short_text": {"type": ["string", "null"], "maxLength": 255},
+    "long_text": {"type": ["string", "null"], "maxLength": 1024},
+    "nonnegative_int": {"type": ["integer", "null"], "minimum": 0},
+    "diagnostic": {
+      "type": "object",
+      "required": ["code", "message"],
+      "properties": {
+        "code": {"type": "string", "pattern": "^[a-z0-9_.-]{1,64}$"},
+        "message": {"type": "string", "minLength": 1, "maxLength": 1024},
+        "collector": {"type": ["string", "null"], "maxLength": 64},
+        "occurred_at": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/utc_datetime"}]}
+      },
+      "additionalProperties": true
+    },
+    "host": {
+      "type": "object",
+      "required": ["hostname"],
+      "properties": {
+        "hostname": {"type": "string", "minLength": 1, "maxLength": 255},
+        "domain": {"$ref": "#/$defs/short_text"},
+        "fqdn": {"$ref": "#/$defs/short_text"},
+        "timezone": {"$ref": "#/$defs/short_text"}
+      },
+      "additionalProperties": true
+    },
+    "nullable_system": {
+      "anyOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "properties": {
+            "hostname": {"$ref": "#/$defs/short_text"},
+            "domain": {"$ref": "#/$defs/short_text"},
+            "arch": {"$ref": "#/$defs/short_text"},
+            "boot_time": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/utc_datetime"}]},
+            "firmware_mode": {"enum": ["uefi", "legacy", "unknown", null]},
+            "tpm": {
+              "anyOf": [
+                {"type": "null"},
+                {
+                  "type": "object",
+                  "properties": {
+                    "present": {"type": ["boolean", "null"]},
+                    "version": {"$ref": "#/$defs/short_text"}
+                  },
+                  "additionalProperties": true
+                }
+              ]
+            },
+            "vendor": {"$ref": "#/$defs/short_text"},
+            "model": {"$ref": "#/$defs/short_text"},
+            "version": {"$ref": "#/$defs/short_text"}
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "nullable_smbios": {
+      "anyOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "properties": {
+            "manufacturer": {"$ref": "#/$defs/short_text"},
+            "product_name": {"$ref": "#/$defs/short_text"},
+            "uuid": {"$ref": "#/$defs/short_text"},
+            "serial_number": {"$ref": "#/$defs/short_text"},
+            "sku": {"$ref": "#/$defs/short_text"},
+            "asset_tag": {"$ref": "#/$defs/short_text"},
+            "family": {"$ref": "#/$defs/short_text"}
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "nullable_bios": {
+      "anyOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "properties": {
+            "vendor": {"$ref": "#/$defs/short_text"},
+            "version": {"$ref": "#/$defs/short_text"},
+            "release_date": {"$ref": "#/$defs/date_or_null"}
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "nullable_baseboard": {
+      "anyOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "properties": {
+            "manufacturer": {"$ref": "#/$defs/short_text"},
+            "product": {"$ref": "#/$defs/short_text"},
+            "version": {"$ref": "#/$defs/short_text"},
+            "serial_number": {"$ref": "#/$defs/short_text"},
+            "asset_tag": {"$ref": "#/$defs/short_text"}
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "nullable_chassis": {
+      "anyOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "properties": {
+            "manufacturer": {"$ref": "#/$defs/short_text"},
+            "type": {"$ref": "#/$defs/short_text"},
+            "serial_number": {"$ref": "#/$defs/short_text"},
+            "asset_tag": {"$ref": "#/$defs/short_text"}
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "nullable_cpu": {
+      "anyOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "properties": {
+            "sockets": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "socket": {"$ref": "#/$defs/short_text"},
+                  "model": {"$ref": "#/$defs/short_text"},
+                  "vendor": {"$ref": "#/$defs/short_text"},
+                  "cores": {"$ref": "#/$defs/nonnegative_int"},
+                  "threads": {"$ref": "#/$defs/nonnegative_int"},
+                  "frequency_mhz": {"type": ["number", "null"], "minimum": 0},
+                  "serial_number": {"$ref": "#/$defs/short_text"},
+                  "asset_tag": {"$ref": "#/$defs/short_text"}
+                },
+                "additionalProperties": true
+              }
+            },
+            "total_cores": {"$ref": "#/$defs/nonnegative_int"},
+            "total_threads": {"$ref": "#/$defs/nonnegative_int"}
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "nullable_memory": {
+      "anyOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "properties": {
+            "total_bytes": {"$ref": "#/$defs/nonnegative_int"},
+            "modules": {
+              "type": "array",
+              "maxItems": 256,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "locator": {"$ref": "#/$defs/short_text"},
+                  "bank": {"$ref": "#/$defs/short_text"},
+                  "size_bytes": {"$ref": "#/$defs/nonnegative_int"},
+                  "type": {"$ref": "#/$defs/short_text"},
+                  "speed_mts": {"$ref": "#/$defs/nonnegative_int"},
+                  "manufacturer": {"$ref": "#/$defs/short_text"},
+                  "part_number": {"$ref": "#/$defs/short_text"},
+                  "serial_number": {"$ref": "#/$defs/short_text"},
+                  "asset_tag": {"$ref": "#/$defs/short_text"}
+                },
+                "additionalProperties": true
+              }
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "nullable_disks": {
+      "anyOf": [
+        {"type": "null"},
+        {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "properties": {
+              "model": {"$ref": "#/$defs/short_text"},
+              "serial_number": {"$ref": "#/$defs/short_text"},
+              "asset_tag": {"$ref": "#/$defs/short_text"},
+              "size_bytes": {"$ref": "#/$defs/nonnegative_int"},
+              "media_type": {"enum": ["hdd", "ssd", "nvme", "raid", "unknown", null]},
+              "interface": {"$ref": "#/$defs/short_text"},
+              "firmware": {"$ref": "#/$defs/short_text"},
+              "volumes": {
+                "type": "array",
+                "maxItems": 64,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {"$ref": "#/$defs/short_text"},
+                    "file_system": {"$ref": "#/$defs/short_text"},
+                    "capacity_bytes": {"$ref": "#/$defs/nonnegative_int"}
+                  },
+                  "additionalProperties": true
+                }
+              }
+            },
+            "additionalProperties": true
+          }
+        }
+      ]
+    },
+    "nullable_gpus": {
+      "anyOf": [
+        {"type": "null"},
+        {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "properties": {
+              "model": {"$ref": "#/$defs/short_text"},
+              "vendor": {"$ref": "#/$defs/short_text"},
+              "pci_id": {"$ref": "#/$defs/short_text"},
+              "serial_number": {"$ref": "#/$defs/short_text"},
+              "vbios_version": {"$ref": "#/$defs/short_text"}
+            },
+            "additionalProperties": true
+          }
+        }
+      ]
+    },
+    "nullable_nics": {
+      "anyOf": [
+        {"type": "null"},
+        {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {"$ref": "#/$defs/short_text"},
+              "mac": {"$ref": "#/$defs/short_text"},
+              "permanent_mac": {"$ref": "#/$defs/short_text"},
+              "type": {"$ref": "#/$defs/short_text"},
+              "virtual": {"type": ["boolean", "null"]},
+              "ips": {
+                "type": "array",
+                "maxItems": 64,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "address": {"$ref": "#/$defs/short_text"},
+                    "observed_at": {"$ref": "#/$defs/utc_datetime"}
+                  },
+                  "additionalProperties": true
+                }
+              }
+            },
+            "additionalProperties": true
+          }
+        }
+      ]
+    },
+    "nullable_monitors": {
+      "anyOf": [
+        {"type": "null"},
+        {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "properties": {
+              "manufacturer": {"$ref": "#/$defs/short_text"},
+              "model": {"$ref": "#/$defs/short_text"},
+              "serial_number": {"$ref": "#/$defs/short_text"},
+              "product_code": {"$ref": "#/$defs/short_text"},
+              "week": {"type": ["integer", "null"], "minimum": 0, "maximum": 53},
+              "year": {"type": ["integer", "null"], "minimum": 1990, "maximum": 2200},
+              "diagonal_cm": {"type": ["number", "null"], "minimum": 0},
+              "connector": {"$ref": "#/$defs/short_text"},
+              "edid_hash": {"$ref": "#/$defs/short_text"}
+            },
+            "additionalProperties": true
+          }
+        }
+      ]
+    },
+    "nullable_os": {
+      "anyOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "properties": {
+            "name": {"$ref": "#/$defs/short_text"},
+            "version": {"$ref": "#/$defs/short_text"},
+            "build": {"$ref": "#/$defs/short_text"},
+            "arch": {"$ref": "#/$defs/short_text"},
+            "installation_id": {"$ref": "#/$defs/short_text"},
+            "machine_id": {"$ref": "#/$defs/short_text"},
+            "installed_at": {"$ref": "#/$defs/date_or_null"}
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "nullable_software": {
+      "anyOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "properties": {
+            "packages": {
+              "type": "array",
+              "maxItems": 5000,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {"$ref": "#/$defs/short_text"},
+                  "version": {"$ref": "#/$defs/short_text"},
+                  "publisher": {"$ref": "#/$defs/short_text"},
+                  "installed_at": {"$ref": "#/$defs/date_or_null"},
+                  "architecture": {"$ref": "#/$defs/short_text"},
+                  "source": {"enum": ["registry", "msi", "dpkg", "rpm", "other", null]},
+                  "product_code": {"$ref": "#/$defs/short_text"}
+                },
+                "additionalProperties": true
+              }
+            },
+            "total": {"$ref": "#/$defs/nonnegative_int"},
+            "truncated": {"type": ["boolean", "null"]}
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "nullable_peripherals": {
+      "anyOf": [
+        {"type": "null"},
+        {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "properties": {
+              "kind": {"enum": ["usb", "bluetooth", "printer", "other", null]},
+              "name": {"$ref": "#/$defs/short_text"},
+              "vendor_id": {"$ref": "#/$defs/short_text"},
+              "product_id": {"$ref": "#/$defs/short_text"},
+              "serial_number": {"$ref": "#/$defs/short_text"},
+              "device_class": {"$ref": "#/$defs/short_text"},
+              "connected": {"type": ["boolean", "null"]}
+            },
+            "additionalProperties": true
+          }
+        }
+      ]
+    },
+    "nullable_virtualization": {
+      "anyOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "properties": {
+            "hypervisor": {"$ref": "#/$defs/short_text"},
+            "virtualization_type": {"enum": ["physical", "vm", "container", "unknown", null]},
+            "instance_id": {"$ref": "#/$defs/short_text"},
+            "provider": {"$ref": "#/$defs/short_text"}
+          },
+          "additionalProperties": true
+        }
+      ]
+    }
+  }
+}

@@ -24,6 +24,22 @@ INSERT INTO mirv_inv.stock_lots(item_id,received_on,quantity,initial_quantity,su
 SELECT mirv_inv.stock_record('80000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000001','receive','{"quantity":"20"}');
 
 SQL
+owner_sql <<'SQL'
+INSERT INTO mirv_agent.registration_keys(id,org_id,key_kind,label,digest,created_by)
+VALUES ('90000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000001','org','Backup key',decode(repeat('ab',32),'hex'),'10000000-0000-4000-8000-000000000001');
+INSERT INTO mirv_agent.agents(id,org_id,created_by_key_id,hostname,os,arch,agent_version)
+VALUES ('91000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000001','90000000-0000-4000-8000-000000000001','backup-agent','linux','amd64','1.0.0');
+INSERT INTO mirv_agent.agent_credentials(id,org_id,agent_id,digest)
+VALUES ('92000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000001','91000000-0000-4000-8000-000000000001',decode(repeat('cd',32),'hex'));
+INSERT INTO mirv_agent.snapshots(id,org_id,agent_id,source,sample_id,content_sha256,payload,payload_bytes,uncompressed_bytes,collected_at,agent_version,summary)
+VALUES ('93000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000001','91000000-0000-4000-8000-000000000001','agent','94000000-0000-4000-8000-000000000001',decode(repeat('ef',32),'hex'),convert_to('{}','UTF8'),2,2,'2026-12-18T12:00:00Z','1.0.0','{"host":{"hostname":"backup-agent"}}');
+INSERT INTO mirv_agent.agent_audit_events(org_id,actor_type,actor_id,action,object_type,object_id,details)
+VALUES ('20000000-0000-4000-8000-000000000001','agent','91000000-0000-4000-8000-000000000001','agent.enrolled','agent','91000000-0000-4000-8000-000000000001','{"hostname":"backup-agent"}');
+INSERT INTO mirv_agent.agent_requests(actor_type,actor_id,org_id,operation,request_key,fingerprint,result)
+VALUES ('user','10000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000001','agent.import','backup-agent-import',decode(repeat('01',32),'hex'),'{"status":"accepted"}');
+INSERT INTO mirv_agent.agent_policies(org_id,auto_create_unrecorded,retention_days,version,updated_by)
+VALUES ('20000000-0000-4000-8000-000000000001',true,45,1,'10000000-0000-4000-8000-000000000001');
+SQL
 backup_dir="$(mktemp -d "$PWD/.work/restore.XXXXXX")"
 dump="$backup_dir/mirv.dump"
 "${dc[@]}" exec -T -e PGPASSWORD="$MIRV_DB_OWNER_PASSWORD" db pg_dump -h 127.0.0.1 -U mirv_owner -d mirv -Fc > "$dump"
@@ -33,7 +49,7 @@ owner_sql -c 'CREATE DATABASE mirv_restore TEMPLATE template0'
 restored() {
   "${dc[@]}" exec -T -e PGPASSWORD="$MIRV_DB_OWNER_PASSWORD" db psql -X -h 127.0.0.1 -U mirv_owner -d mirv_restore -v ON_ERROR_STOP=1 -At "$@"
 }
-for relation in mirv.users mirv.organizations mirv.memberships mirv.audit_events mirv_auth.credentials mirv_auth.account_requests mirv_auth.account_audit mirv_auth.integration_tokens mirv_auth.integration_audit mirv_auth.oauth_clients mirv_auth.oauth_codes mirv_auth.oauth_grants mirv_auth.oauth_used_refresh mirv_auth.organization_purges mirv_kb.collections mirv_kb.documents mirv_kb.revisions mirv_kb.attachments mirv_kb.outside_events mirv_dir.books mirv_dir.records mirv_dir.requests mirv_inv.assets mirv_inv.history mirv_inv.requests mirv_inv.stock_items mirv_inv.stock_lots mirv_inv.stock_events mirv_inv.stock_requests public.mirv_schema_migrations; do
+for relation in mirv.users mirv.organizations mirv.memberships mirv.audit_events mirv_auth.credentials mirv_auth.account_requests mirv_auth.account_audit mirv_auth.integration_tokens mirv_auth.integration_audit mirv_auth.oauth_clients mirv_auth.oauth_codes mirv_auth.oauth_grants mirv_auth.oauth_used_refresh mirv_auth.organization_purges mirv_kb.collections mirv_kb.documents mirv_kb.revisions mirv_kb.attachments mirv_kb.outside_events mirv_dir.books mirv_dir.records mirv_dir.requests mirv_inv.assets mirv_inv.history mirv_inv.requests mirv_inv.stock_items mirv_inv.stock_lots mirv_inv.stock_events mirv_inv.stock_requests mirv_agent.registration_keys mirv_agent.agents mirv_agent.agent_credentials mirv_agent.snapshots mirv_agent.agent_audit_events mirv_agent.agent_requests mirv_agent.agent_policies mirv_agent.schedules public.mirv_schema_migrations; do
   test "$(owner_sql -c "SELECT count(*) FROM $relation")" = "$(restored -c "SELECT count(*) FROM $relation")"
 done
 test "$(restored -c "SELECT count(*) FROM pg_policies WHERE schemaname='mirv'")" = "$(owner_sql -c "SELECT count(*) FROM pg_policies WHERE schemaname='mirv'")"
@@ -49,6 +65,13 @@ test "$(restored -c "SELECT data->>'quantity' FROM mirv_inv.stock_events WHERE i
 echo 'PASS: quantitative stock balance, lot and event restored'
 test "$(restored -c "SELECT count(*) FROM mirv_inv.links WHERE document_id='40000000-0000-4000-8000-000000000001'")" = 1
 echo 'PASS: non-empty typed link restored'
+test "$(restored -c "SELECT hostname FROM mirv_agent.agents WHERE id='91000000-0000-4000-8000-000000000001'")" = 'backup-agent'
+test "$(restored -c "SELECT sample_id FROM mirv_agent.snapshots WHERE id='93000000-0000-4000-8000-000000000001'")" = '94000000-0000-4000-8000-000000000001'
+test "$(restored -c "SELECT encode(content_sha256,'hex') FROM mirv_agent.snapshots WHERE id='93000000-0000-4000-8000-000000000001'")" = "$(owner_sql -c "SELECT encode(content_sha256,'hex') FROM mirv_agent.snapshots WHERE id='93000000-0000-4000-8000-000000000001'")"
+test "$(restored -c "SELECT count(*) FROM mirv_agent.agent_audit_events WHERE action='agent.enrolled' AND org_id='20000000-0000-4000-8000-000000000001'")" = 1
+test "$(restored -c "SELECT retention_days FROM mirv_agent.agent_policies WHERE org_id='20000000-0000-4000-8000-000000000001'")" = 45
+test "$("${dc[@]}" exec -T -e PGPASSWORD="$MIRV_DB_PASSWORD" db psql -X -h 127.0.0.1 -U mirv_runtime -d mirv_restore -v ON_ERROR_STOP=1 -At -c "SELECT has_table_privilege(current_user,'mirv_agent.agents','SELECT')")" = f
+echo 'PASS: non-empty agent registration, credential, snapshot, policy and audit restored'
 echo 'PASS: non-empty Inventory record, composition, directory reference and history restored'
 echo 'PASS: organization directory relationships preserved by dump/restore'
 echo 'PASS: non-empty attachment content preserved by dump/restore'

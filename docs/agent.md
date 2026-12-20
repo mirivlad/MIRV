@@ -1,9 +1,12 @@
 # MIRV Agent — stage 1 design contract (protocol v1)
 
-Status: proposed design for owner approval (TMS #216). No agent code,
-database migration, HTTP route or release is implemented by this document.
-The decision record is [ADR 0021](adr/0021-mirv-agent.md); TMS #213 is the
-parent task and #215 is the technical project.
+Status: stage 1 design approved in TMS #216; stage 2 server foundation
+implemented in TMS #217 (migrations 035–038, `mirv_agent` schema, admin/agent/
+MCP API, artifact metadata and worker). Agent binaries, installers, signed
+update pipeline, host system tests and release remain future work; no release
+is published by this stage. The decision record is
+[ADR 0021](adr/0021-mirv-agent.md); TMS #213 is the parent task and #215 is
+the technical project.
 
 This document is the single implementation contract for namespace, HTTP API,
 database schema, keys/credentials/ACL, schedules, commands, snapshots,
@@ -568,7 +571,7 @@ not an executable/script store.
 
 ## 8. Database schema `mirv_agent` (migrations 035+)
 
-Migrations 001–034 stay unchanged. Proposed additive split (implementation
+Migrations 001–034 stay unchanged. Implemented additive split (implementation
 details may refine column names without changing contracts):
 
 - **035 `agent_core`**: schema `mirv_agent`; `registration_keys`,
@@ -790,7 +793,13 @@ node tests/mirv-agent-schema-smoke.mjs
 node tests/agent-prototype-smoke.mjs
 ```
 
-## 12. Verification plan before implementation/release
+## 12. Verification plan
+
+Stage 2 server checks are automated by `tests/agent-smoke.py`,
+`tests/schema-smoke.sh`, `tests/org-upgrade-smoke.sh`,
+`tests/restore-smoke.sh` and `tests/compose-smoke.sh`. Agent binary,
+installer, signed-update and host/VM system checks below remain required
+before an agent release.
 
 - Go unit: strict config/atomic write/ACL; enrollment validation/expiry/
   revocation/binding/rate limit; TLS/redirect/timeout/proxy/User-Agent;

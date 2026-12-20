@@ -248,9 +248,130 @@ type mcpLinkWrite struct {
 	Key           string `json:"request_key"`
 }
 
+type mcpAgentList struct {
+	OrgID  string `json:"org_id" jsonschema:"Explicit organization UUID"`
+	Status string `json:"status,omitempty"`
+	OS     string `json:"os,omitempty"`
+	Group  string `json:"group_id,omitempty"`
+	Q      string `json:"q,omitempty"`
+	Offset int    `json:"offset,omitempty"`
+}
+type mcpAgentGet struct {
+	OrgID string `json:"org_id"`
+	ID    string `json:"id"`
+}
+type mcpAgentHistory struct {
+	OrgID  string `json:"org_id"`
+	ID     string `json:"id"`
+	Offset int    `json:"offset,omitempty"`
+}
+type mcpAgentCommands struct {
+	OrgID   string `json:"org_id"`
+	AgentID string `json:"agent_id,omitempty"`
+	State   string `json:"state,omitempty"`
+	Kind    string `json:"kind,omitempty"`
+	Offset  int    `json:"offset,omitempty"`
+}
+type mcpAgentKeys struct {
+	OrgID  string `json:"org_id"`
+	Scope  string `json:"scope,omitempty"`
+	State  string `json:"state,omitempty"`
+	Offset int    `json:"offset,omitempty"`
+}
+type mcpAgentSchedules struct {
+	OrgID     string `json:"org_id"`
+	ScopeType string `json:"scope_type,omitempty"`
+	ScopeID   string `json:"scope_id,omitempty"`
+	Offset    int    `json:"offset,omitempty"`
+}
+type mcpAgentDiscovered struct {
+	OrgID      string `json:"org_id"`
+	MatchState string `json:"match_state,omitempty"`
+	Q          string `json:"q,omitempty"`
+	Offset     int    `json:"offset,omitempty"`
+}
+type mcpAgentStatusList struct {
+	OrgID  string `json:"org_id"`
+	Status string `json:"status,omitempty"`
+	Offset int    `json:"offset,omitempty"`
+}
+type mcpAgentOrg struct {
+	OrgID string `json:"org_id"`
+}
+type mcpAgentScheduleWrite struct {
+	OrgID           string         `json:"org_id"`
+	ID              string         `json:"id,omitempty" jsonschema:"Existing schedule ID for update or delete"`
+	Action          string         `json:"action,omitempty" jsonschema:"update or delete when id is set"`
+	ScopeType       string         `json:"scope_type,omitempty" jsonschema:"org, group or agent for creation"`
+	ScopeID         string         `json:"scope_id,omitempty"`
+	Kind            string         `json:"kind,omitempty" jsonschema:"interval, time or cron"`
+	IntervalSeconds *int           `json:"interval_seconds,omitempty"`
+	TimeOfDay       string         `json:"time_of_day,omitempty"`
+	CronExpr        string         `json:"cron_expr,omitempty"`
+	Timezone        string         `json:"timezone,omitempty"`
+	JitterSeconds   *int           `json:"jitter_seconds,omitempty"`
+	Enabled         *bool          `json:"enabled,omitempty"`
+	Fields          map[string]any `json:"fields,omitempty" jsonschema:"Changed schedule fields for update; action delete requires empty fields"`
+	Version         *int           `json:"version,omitempty"`
+	Key             string         `json:"request_key"`
+}
+type mcpAgentGroupWrite struct {
+	OrgID       string `json:"org_id"`
+	ID          string `json:"id,omitempty"`
+	Action      string `json:"action,omitempty" jsonschema:"create, update or delete"`
+	Name        string `json:"name,omitempty"`
+	Description string `json:"description,omitempty" jsonschema:"Empty string clears the description"`
+	Version     *int   `json:"version,omitempty"`
+	Key         string `json:"request_key"`
+}
+type mcpAgentCommandCreate struct {
+	OrgID   string         `json:"org_id"`
+	AgentID string         `json:"agent_id"`
+	Kind    string         `json:"kind" jsonschema:"inventory, config, diagnostics or update"`
+	Reason  string         `json:"reason,omitempty" jsonschema:"manual or bulk"`
+	Payload map[string]any `json:"payload,omitempty"`
+	Key     string         `json:"request_key"`
+}
+type mcpAgentCommandBulk struct {
+	OrgID         string         `json:"org_id"`
+	AgentIDs      []string       `json:"agent_ids"`
+	Kind          string         `json:"kind" jsonschema:"inventory, config or diagnostics"`
+	Payload       map[string]any `json:"payload,omitempty"`
+	JitterSeconds *int           `json:"jitter_seconds,omitempty"`
+	ExpiresAt     string         `json:"expires_at,omitempty"`
+	Key           string         `json:"request_key"`
+}
+type mcpAgentCommandCancel struct {
+	OrgID string `json:"org_id"`
+	ID    string `json:"id"`
+	Key   string `json:"request_key"`
+}
+type mcpAgentDiscoveredMatch struct {
+	OrgID   string `json:"org_id"`
+	ID      string `json:"id"`
+	Action  string `json:"action" jsonschema:"link_existing, create_asset, ignore or unlink"`
+	AssetID string `json:"asset_id,omitempty" jsonschema:"Required only for link_existing"`
+	Version int    `json:"version,omitempty"`
+	Key     string `json:"request_key"`
+}
+type mcpAgentResolve struct {
+	OrgID   string `json:"org_id"`
+	ID      string `json:"id"`
+	Action  string `json:"action"`
+	Version int    `json:"version,omitempty"`
+	Key     string `json:"request_key"`
+}
+type mcpAgentPolicyWrite struct {
+	OrgID         string `json:"org_id"`
+	AutoCreate    bool   `json:"auto_create_unrecorded"`
+	RetentionDays int    `json:"retention_days" jsonschema:"1..3650"`
+	Version       int    `json:"version" jsonschema:"0 for initial creation, otherwise current version"`
+	Key           string `json:"request_key"`
+}
+
 func mcpAdd[T any](s *identity, server *mcp.Server, name, action, description string, write bool) {
 	closed := false
-	destructive := write && strings.HasPrefix(action, "inventory.")
+	destructive := write && (strings.HasPrefix(action, "inventory.") || strings.HasPrefix(action, "agent."))
 	mcp.AddTool(server, &mcp.Tool{Name: name, Description: description, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: !write, OpenWorldHint: &closed, DestructiveHint: &destructive, IdempotentHint: write}},
 		func(ctx context.Context, _ *mcp.CallToolRequest, args T) (*mcp.CallToolResult, any, error) {
 			access, ok := ctx.Value(integrationContext{}).(integrationAccess)
@@ -266,6 +387,9 @@ func mcpAdd[T any](s *identity, server *mcp.Server, name, action, description st
 			if strings.HasPrefix(action, "inventory.") {
 				query = "SELECT mirv_inv.integration_call($1,$2,$3::jsonb)"
 			}
+			if strings.HasPrefix(action, "agent.") {
+				query = "SELECT mirv_agent.integration_call($1,$2,$3::jsonb)"
+			}
 			if action == "inventory.links" || action == "inventory.link_write" {
 				query = "SELECT mirv_inv.integration_links($1,$2,$3::jsonb)"
 			}
@@ -276,9 +400,15 @@ func mcpAdd[T any](s *identity, server *mcp.Server, name, action, description st
 					switch pe.Code {
 					case "42501", "M0010":
 						return nil, nil, errors.New("record unavailable or access denied")
+					case "M0030":
+						return nil, nil, errors.New("organization archived")
+					case "M0015":
+						return nil, nil, errors.New("command unavailable")
+					case "M0038":
+						return nil, nil, errors.New("rate limited")
 					case "M0011", "M0014", "M0001", "M0025", "M0026", "M0028", "M0029", "23505":
 						return nil, nil, errors.New("revision, state or request-key conflict")
-					case "22023", "22P02", "22008", "22003", "23514":
+					case "22023", "22P02", "22008", "22003", "23514", "M0034", "M0035", "M0036":
 						return nil, nil, errors.New("invalid arguments")
 					}
 				}
@@ -303,6 +433,16 @@ func (s *identity) mcpServer(write bool) *mcp.Server {
 	mcpAdd[mcpStockList](s, server, "list_stock", "inventory.stock", "Search quantitative stock, optionally low balances.", false)
 	mcpAdd[mcpInventoryID](s, server, "list_asset_links", "inventory.links", "List authorized software/device and Runbook links. Vault links are not exposed.", false)
 	mcpAdd[mcpStockView](s, server, "get_stock", "inventory.stock_detail", "Read quantitative stock item, lots or history.", false)
+	mcpAdd[mcpAgentList](s, server, "list_agents", "agent.list", "List agents in one explicit authorized organization; page size 100.", false)
+	mcpAdd[mcpAgentGet](s, server, "get_agent", "agent.get", "Read one agent registration in the explicit organization.", false)
+	mcpAdd[mcpAgentHistory](s, server, "list_agent_history", "agent.history", "Read append-only history of one agent.", false)
+	mcpAdd[mcpAgentCommands](s, server, "list_agent_commands", "agent.commands", "List command queue/history in one organization, optionally for one agent.", false)
+	mcpAdd[mcpAgentKeys](s, server, "list_registration_keys", "agent.registration_keys", "List registration key metadata in one organization; secrets and digests are never returned.", false)
+	mcpAdd[mcpAgentSchedules](s, server, "list_schedules", "agent.schedules", "List agent schedules visible in one organization.", false)
+	mcpAdd[mcpAgentDiscovered](s, server, "list_discovered", "agent.discovered", "List discovered observations in one organization.", false)
+	mcpAdd[mcpAgentStatusList](s, server, "list_discrepancies", "agent.discrepancies", "List observation/inventory discrepancies in one organization.", false)
+	mcpAdd[mcpAgentStatusList](s, server, "list_stock_suggestions", "agent.stock_suggestions", "List stock suggestions in one organization.", false)
+	mcpAdd[mcpAgentOrg](s, server, "get_agent_policy", "agent.policy_get", "Read agent auto-create and retention policy for one organization.", false)
 	if write {
 		mcpAdd[mcpLinkWrite](s, server, "write_asset_link", "inventory.link_write", "Add or remove software/device or Runbook link. Use current source version, target asset version if applicable, and request key.", true)
 		mcpAdd[mcpInventoryWrite](s, server, "write_asset", "inventory.write", "Create, update, archive or restore an asset. Fields are strings or null. Use current version and unique request key.", true)
@@ -315,6 +455,15 @@ func (s *identity) mcpServer(write bool) *mcp.Server {
 		mcpAdd[mcpCollectionCreate](s, server, "create_collection", "collection.create", "Create a collection in the authorized organization.", true)
 		mcpAdd[mcpDocumentCreate](s, server, "create_document", "document.create", "Create a Markdown document in an accessible collection.", true)
 		mcpAdd[mcpDocumentUpdate](s, server, "update_document", "document.update", "Save a new revision without overwriting history; requires current revision and request key.", true)
+		mcpAdd[mcpAgentScheduleWrite](s, server, "write_schedule", "agent.schedule_write", "Create, update or delete an organization-scoped agent schedule with request key and version.", true)
+		mcpAdd[mcpAgentGroupWrite](s, server, "write_group", "agent.group_write", "Create, update or delete an agent group in one organization.", true)
+		mcpAdd[mcpAgentCommandCreate](s, server, "create_agent_command", "agent.command_create", "Queue one fixed-body agent command using a unique request key.", true)
+		mcpAdd[mcpAgentCommandBulk](s, server, "bulk_agent_command", "agent.command_bulk", "Queue the same fixed-body command for up to 100 agents in one organization.", true)
+		mcpAdd[mcpAgentCommandCancel](s, server, "cancel_agent_command", "agent.command_cancel", "Request cancellation of a queued or running agent command.", true)
+		mcpAdd[mcpAgentDiscoveredMatch](s, server, "resolve_discovered_match", "agent.discovered_match", "Link, create, ignore or unlink a discovered observation without cascading Inventory changes.", true)
+		mcpAdd[mcpAgentResolve](s, server, "resolve_discrepancy", "agent.discrepancy_resolve", "Acknowledge, ignore or reopen an agent discrepancy.", true)
+		mcpAdd[mcpAgentResolve](s, server, "resolve_stock_suggestion", "agent.stock_suggestion_resolve", "Confirm or reject an agent stock suggestion without automatic movement.", true)
+		mcpAdd[mcpAgentPolicyWrite](s, server, "write_agent_policy", "agent.policy_put", "Update agent auto-create and retention policy for one organization.", true)
 	}
 	return server
 }

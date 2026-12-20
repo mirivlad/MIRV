@@ -13,7 +13,7 @@ export MIRV_COMMIT="$(git rev-parse HEAD)"
 export MIRV_BUILT_AT="${MIRV_BUILT_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
 dc=(docker compose -p "$project" -f compose.yaml)
 if [[ -z "${MIRV_TEST_IMAGE:-}" ]]; then dc+=(-f compose.dev.yaml); fi
-cleanup() { "${dc[@]}" down -v --remove-orphans >/dev/null; }
+cleanup() { rm -f "$PWD/.work/agent-smoke.json"; "${dc[@]}" down -v --remove-orphans >/dev/null; }
 trap cleanup EXIT
 "${dc[@]}" config --quiet
 if [[ -z "${MIRV_TEST_IMAGE:-}" ]]; then "${dc[@]}" build app; fi
@@ -124,6 +124,72 @@ if [[ "${MIRV_FIREFOX_SMOKE:-0}" = 1 ]]; then
  owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
  MIRV_INVENTORY_ENGINE=firefox node web/inventory-links-smoke.mjs
 fi
+owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
+owner_sql -c "DELETE FROM mirv_agent.agent_rate_limits"
+mkdir -p .work
+export MIRV_AGENT_SMOKE_STATE="$PWD/.work/agent-smoke.json"
+python3 tests/agent-smoke.py
+state_get() {
+  python3 -c 'import json,sys
+v=json.load(open(sys.argv[1]))
+for k in sys.argv[2].split("."): v=v[k]
+print(v)' "$MIRV_AGENT_SMOKE_STATE" "$1"
+}
+cred="$(state_get credential)"
+cred_hex="$(python3 -c 'import base64,hashlib,sys; print(hashlib.sha256(base64.urlsafe_b64decode(sys.argv[1].split("_",1)[1]+"="*(-len(sys.argv[1].split("_",1)[1])%4))).hexdigest())' "$cred")"
+key="$(state_get keySecret)"
+key_hex="$(python3 -c 'import base64,hashlib,sys; print(hashlib.sha256(base64.urlsafe_b64decode(sys.argv[1].split("_",1)[1]+"="*(-len(sys.argv[1].split("_",1)[1])%4))).hexdigest())' "$key")"
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.agent_credentials WHERE encode(digest,'hex')='$cred_hex'")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.registration_keys WHERE encode(digest,'hex')='$key_hex'")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.agent_requests t WHERE to_jsonb(t)::text ~ '(mirvk_|mirva_)'")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.agent_audit_events t WHERE to_jsonb(t)::text ~ '(mirvk_|mirva_)'")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.agent_events t WHERE to_jsonb(t)::text ~ '(mirvk_|mirva_)'")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv_auth.integration_audit t WHERE to_jsonb(t)::text ~ '(mirvk_|mirva_)'")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv.audit_events t WHERE to_jsonb(t)::text ~ '(mirvk_|mirva_)'")" = 0
+echo 'PASS: agent secrets stored only as SHA-256 digests, absent from audit and event payloads'
+for action in agent.registration_key.create agent.registration_key.revoke agent.command.create agent.command.cancel_requested agent.command.bulk agent.command.cancel_bulk agent.group.create agent.group.update agent.group.member.add agent.group.delete agent.schedule.create agent.schedule.update agent.schedule.delete agent.policy.update agent.revoke agent.credential.rotate agent.archive agent.restore agent.import agent.discovered.create_asset agent.discovered.ignore agent.discovered.link_existing agent.discovered.unlink agent.discrepancy.acknowledge agent.stock_suggestion.reject; do
+  test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.agent_audit_events WHERE action='$action'")" -gt 0
+  test "$(owner_sql -c "SELECT count(*) FROM mirv.audit_events WHERE action='$action'")" -gt 0
+done
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.agent_audit_events WHERE action='snapshot.accepted'")" -gt 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.agent_audit_events WHERE action='agent.enrolled'")" -gt 0
+test "$(owner_sql -c "SELECT count(DISTINCT action) FROM mirv_auth.integration_audit WHERE action LIKE 'mcp.agent.%'")" -ge 10
+echo 'PASS: every agent admin/MCP mutation and agent event is audited without secrets'
+for mode in detach delete; do
+  porg="$(state_get purge_$mode.org)"
+  passet="$(state_get purge_$mode.asset)"
+  test "$(owner_sql -c "SELECT count(*) FROM mirv.organizations WHERE id='$porg'")" = 0
+  test "$(owner_sql -c "SELECT mode FROM mirv_auth.organization_purges WHERE org_id='$porg'")" = "$mode"
+  test "$(owner_sql -c "SELECT count(*) FROM mirv.audit_events WHERE org_id='$porg' AND action='organization.purge.$mode'")" = 1
+  test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.agents WHERE org_id='$porg'")" = 0
+  test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.registration_keys WHERE org_id='$porg'")" = 0
+  test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.agent_credentials WHERE org_id='$porg'")" = 0
+  test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.snapshots WHERE org_id='$porg'")" = 0
+  test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.observations WHERE org_id='$porg'")" = 0
+  test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.agent_events WHERE org_id='$porg'")" = 0
+  test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.agent_audit_events WHERE org_id='$porg'")" -gt 0
+  test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.agent_audit_events WHERE org_id='$porg' AND details<>'{}'::jsonb")" = 0
+  test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.agent_requests WHERE org_id='$porg' AND result<>'{}'::jsonb")" = 0
+  if [[ "$mode" = detach ]]; then
+    test "$(owner_sql -c "SELECT org_id IS NULL FROM mirv_inv.assets WHERE id='$passet'")" = t
+  else
+    test "$(owner_sql -c "SELECT count(*) FROM mirv_inv.assets WHERE id='$passet'")" = 0
+  fi
+done
+echo 'PASS: agent purge detach/delete removes operational rows, preserves minimal audit/tombstones and never cascades detached assets'
+r_org="$(state_get retention.org)"
+r_keep="$(state_get retention.keep)"
+r_old="$(state_get retention.old)"
+owner_sql -c "UPDATE mirv_agent.snapshots SET received_at=clock_timestamp()-interval '100 days' WHERE org_id='$r_org'"
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.snapshots WHERE org_id='$r_org'")" = 2
+owner_sql -c "SELECT mirv_agent.retention_cleanup(clock_timestamp())" >/dev/null
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.snapshots WHERE org_id='$r_org'")" = 1
+test "$(owner_sql -c "SELECT sample_id FROM mirv_agent.snapshots WHERE org_id='$r_org'")" = "$r_keep"
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.snapshots WHERE org_id='$r_org' AND sample_id='$r_old'")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.observations WHERE org_id='$r_org' AND snapshot_id=(SELECT id FROM mirv_agent.snapshots WHERE org_id='$r_org')")" -gt 0
+echo 'PASS: configurable retention cleanup deletes expired snapshots while keeping the latest accepted snapshot per agent'
+rm -f "$MIRV_AGENT_SMOKE_STATE"
+unset MIRV_AGENT_SMOKE_STATE
 source tests/restore-smoke.sh
 "${dc[@]}" stop db
 test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$base/readyz")" = 503

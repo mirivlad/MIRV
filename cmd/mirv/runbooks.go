@@ -26,6 +26,27 @@ func kbError(w http.ResponseWriter, err error) {
 		case "M0010":
 			failure(w, 404, "not_found")
 			return
+		case "M0030":
+			failure(w, 403, "organization_archived")
+			return
+		case "M0031":
+			failure(w, 401, "invalid_credential")
+			return
+		case "M0034":
+			failure(w, 409, "snapshot_conflict")
+			return
+		case "M0035":
+			failure(w, 409, "result_conflict")
+			return
+		case "M0036":
+			failure(w, 401, "invalid_registration_key")
+			return
+		case "M0038":
+			failure(w, 429, "rate_limited")
+			return
+		case "M0015":
+			failure(w, 410, "command_unavailable")
+			return
 		case "M0029":
 			failure(w, 409, "ambiguous_stock_destination")
 			return

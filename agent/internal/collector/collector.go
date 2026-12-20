@@ -1,7 +1,7 @@
-// Package collector produces the minimal stage-3 snapshot v1 envelope. Full
-// hardware/software collectors belong to the next agent stage; this package
-// intentionally collects only local host identity and contains no monitoring,
-// metrics, website-probe or process-management features.
+// Package collector builds bounded, redacted MIRV snapshot v1 envelopes for
+// Linux and Windows hosts. It reads only allowlisted local inventory metadata
+// and never collects documents, history, passwords, license keys, process
+// command lines or arbitrary files.
 package collector
 
 import (
@@ -15,6 +15,12 @@ import (
 	"github.com/mirivlad/MIRV/agent/internal/protocol"
 )
 
+const (
+	defaultCollectTimeout = 30 * time.Second
+	defaultCommandTimeout = 8 * time.Second
+	defaultMaxSoftware    = 5000
+)
+
 // Collector builds bounded snapshot envelopes. Dependencies are explicit for
 // deterministic offline tests.
 type Collector struct {
@@ -25,6 +31,11 @@ type Collector struct {
 	SampleID         func() (string, error)
 	GOOS             string
 	GOARCH           string
+	Timeout          time.Duration
+	CommandTimeout   time.Duration
+	MaxSoftware      int
+
+	source platformSource
 }
 
 // New returns a collector using the running host and build version.
@@ -37,16 +48,21 @@ func New(version, collectorVersion string) Collector {
 		SampleID:         protocol.NewSampleID,
 		GOOS:             runtime.GOOS,
 		GOARCH:           runtime.GOARCH,
+		Timeout:          defaultCollectTimeout,
+		CommandTimeout:   defaultCommandTimeout,
+		MaxSoftware:      defaultMaxSoftware,
 	}
 }
 
-// Collect returns a schema-valid minimal snapshot for source "agent" (with a
-// valid agentID) or "offline" (agentID must be empty).
+// Collect collects all schema v1 sections and returns a validated snapshot.
 func (collector Collector) Collect(ctx context.Context, source, agentID string) (protocol.Snapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return protocol.Snapshot{}, err
 	}
 	if source == "offline" && agentID != "" {
+		return protocol.Snapshot{}, protocol.ErrInvalidSnapshot
+	}
+	if source != "offline" && source != "agent" {
 		return protocol.Snapshot{}, protocol.ErrInvalidSnapshot
 	}
 	if collector.Version == "" || collector.CollectorVersion == "" {
@@ -68,6 +84,7 @@ func (collector Collector) Collect(ctx context.Context, source, agentID string) 
 	if collector.Now != nil {
 		now = collector.Now
 	}
+	nowUTC := now().UTC()
 	sampleFunction := collector.SampleID
 	if sampleFunction == nil {
 		sampleFunction = protocol.NewSampleID
@@ -84,23 +101,65 @@ func (collector Collector) Collect(ctx context.Context, source, agentID string) 
 	if arch == "" {
 		arch = runtime.GOARCH
 	}
-	snapshot, err := protocol.NewMinimalSnapshot(
-		source, agentID, hostname, collector.Version, collector.CollectorVersion,
-		osName, now().UTC(), sampleID,
-	)
-	if err != nil {
+	snapshot := protocol.Snapshot{
+		SchemaVersion:    protocol.SchemaVersion,
+		SampleID:         strings.ToLower(sampleID),
+		Source:           source,
+		CollectedAt:      nowUTC.Format(time.RFC3339),
+		AgentVersion:     collector.Version,
+		CollectorVersion: collector.CollectorVersion,
+		Host:             protocol.Host{Hostname: hostname},
+		Warnings:         []protocol.Diagnostic{},
+		Errors:           []protocol.Diagnostic{},
+	}
+	if source == "agent" {
+		if !protocol.IsUUID(agentID) {
+			return protocol.Snapshot{}, protocol.ErrInvalidSnapshot
+		}
+		copyID := agentID
+		snapshot.AgentID = &copyID
+	}
+	collectorSource := collector.source
+	if collectorSource == nil {
+		collectorSource = newNativeSource()
+	}
+	timeout := collector.Timeout
+	if timeout <= 0 {
+		timeout = defaultCollectTimeout
+	}
+	collectCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	diags := newDiagnostics(nowUTC)
+	switch osName {
+	case "windows":
+		collector.collectWindows(collectCtx, collectorSource, nowUTC, hostname, arch, &snapshot, diags)
+	case "linux":
+		collector.collectLinux(collectCtx, collectorSource, nowUTC, hostname, arch, &snapshot, diags)
+	default:
+		collector.collectMinimalFallback(osName, arch, &snapshot, diags)
+	}
+	if err := ctx.Err(); err != nil {
 		return protocol.Snapshot{}, err
 	}
-	if snapshot.Sections.System != nil {
-		snapshot.Sections.System.Arch = stringPointer(arch)
-	}
-	if snapshot.Sections.OS != nil {
-		snapshot.Sections.OS.Arch = stringPointer(arch)
-	}
+	snapshot.Warnings = diags.warnings
+	snapshot.Errors = diags.errors
 	if err := snapshot.Validate(); err != nil {
 		return protocol.Snapshot{}, err
 	}
 	return snapshot, nil
+}
+
+func (collector Collector) collectMinimalFallback(osName, arch string, snapshot *protocol.Snapshot, diags *diagnostics) {
+	snapshot.Sections.System = &protocol.SystemSection{
+		Hostname:     stringPtr(snapshot.Host.Hostname),
+		Arch:         cleanShort(arch),
+		FirmwareMode: stringPtr("unknown"),
+	}
+	snapshot.Sections.OS = &protocol.OSSection{
+		Name: cleanShort(osName),
+		Arch: cleanShort(arch),
+	}
+	diags.warning("host", "collector.unsupported", "host platform collectors are unavailable; only runtime identity was collected")
 }
 
 // CollectRaw returns compact canonical snapshot JSON.
@@ -112,4 +171,19 @@ func (collector Collector) CollectRaw(ctx context.Context, source, agentID strin
 	return protocol.MarshalSnapshot(snapshot)
 }
 
-func stringPointer(value string) *string { return &value }
+func (collector Collector) commandTimeout() time.Duration {
+	if collector.CommandTimeout > 0 {
+		return collector.CommandTimeout
+	}
+	return defaultCommandTimeout
+}
+
+func (collector Collector) maxSoftware() int {
+	if collector.MaxSoftware > 0 {
+		return collector.MaxSoftware
+	}
+	if collector.MaxSoftware < 0 {
+		return defaultMaxSoftware
+	}
+	return defaultMaxSoftware
+}

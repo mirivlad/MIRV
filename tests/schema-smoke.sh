@@ -111,6 +111,7 @@ AS_A2='40000000-0000-4000-8000-000000000003'
 AS_A3='40000000-0000-4000-8000-000000000004'
 AS_A4='40000000-0000-4000-8000-000000000005'
 AS_A5='40000000-0000-4000-8000-000000000006'
+AS_A6='40000000-0000-4000-8000-000000000008'
 AS_G='40000000-0000-4000-8000-000000000007'
 owner_sql <<'SQL'
 INSERT INTO mirv.organizations(id,name) VALUES ('40000000-0000-4000-8000-000000000001','ASChk');
@@ -119,7 +120,8 @@ INSERT INTO mirv_agent.agents(id,org_id,hostname,os,arch,agent_version,capabilit
  ('40000000-0000-4000-8000-000000000003','40000000-0000-4000-8000-000000000001','as-a2','linux','amd64','1.0.0','[]'::jsonb,'2026-01-01 00:00:00+00'::timestamptz),
  ('40000000-0000-4000-8000-000000000004','40000000-0000-4000-8000-000000000001','as-a3','linux','amd64','1.0.0','[]'::jsonb,'2026-01-01 00:00:00+00'::timestamptz),
  ('40000000-0000-4000-8000-000000000005','40000000-0000-4000-8000-000000000001','as-a4','linux','amd64','1.0.0','[]'::jsonb,'2026-01-01 00:00:00+00'::timestamptz),
- ('40000000-0000-4000-8000-000000000006','40000000-0000-4000-8000-000000000001','as-a5','linux','amd64','1.0.0','[]'::jsonb,'2026-01-01 00:00:00+00'::timestamptz)
+ ('40000000-0000-4000-8000-000000000006','40000000-0000-4000-8000-000000000001','as-a5','linux','amd64','1.0.0','[]'::jsonb,'2026-01-01 00:00:00+00'::timestamptz),
+ ('40000000-0000-4000-8000-000000000008','40000000-0000-4000-8000-000000000001','as-a6','linux','amd64','1.0.0','[]'::jsonb,'2026-01-01 00:00:00+00'::timestamptz)
 ON CONFLICT (id) DO NOTHING;
 INSERT INTO mirv_agent.groups(id,org_id,name,description) VALUES ('40000000-0000-4000-8000-000000000007','40000000-0000-4000-8000-000000000001','ASChkGroup','')
 ON CONFLICT (id) DO NOTHING;
@@ -132,7 +134,8 @@ INSERT INTO mirv_agent.schedules(scope_type,scope_id,org_id,kind,interval_second
  ('group','40000000-0000-4000-8000-000000000007','40000000-0000-4000-8000-000000000001','interval',7200,NULL,NULL,'UTC',0,true),
  ('agent','40000000-0000-4000-8000-000000000002','40000000-0000-4000-8000-000000000001','interval',1800,NULL,NULL,'UTC',0,true),
  ('agent','40000000-0000-4000-8000-000000000004','40000000-0000-4000-8000-000000000001','cron',NULL,NULL,'0 12 * * *','UTC',0,true),
- ('agent','40000000-0000-4000-8000-000000000005','40000000-0000-4000-8000-000000000001','cron',NULL,NULL,'0 12 1 * *','UTC',0,true)
+ ('agent','40000000-0000-4000-8000-000000000005','40000000-0000-4000-8000-000000000001','cron',NULL,NULL,'0 12 1 * *','UTC',0,true),
+ ('agent','40000000-0000-4000-8000-000000000008','40000000-0000-4000-8000-000000000001','time',NULL,'03:15',NULL,'UTC',0,true)
 ON CONFLICT DO NOTHING;
 SQL
 # a freshly enrolled agent is never_seen until its first authenticated poll
@@ -166,6 +169,16 @@ test "$(owner_sql -c "SELECT mirv_agent.cron_match('0 12 * * 0','2026-01-05 12:0
 test "$(owner_sql -c "SELECT (mirv_agent.cron_prev('0 12 * * *','2026-01-04 15:00:00+00'::timestamptz,'UTC') = '2026-01-04 12:00:00+00'::timestamptz)")" = t
 test "$(owner_sql -c "SELECT (mirv_agent.cron_prev('0 12 * * *','2026-01-04 08:00:00+00'::timestamptz,'UTC') = '2026-01-03 12:00:00+00'::timestamptz)")" = t
 test "$(owner_sql -c "SELECT (mirv_agent.cron_prev('30 9 * * *','2026-01-04 08:00:00+00'::timestamptz,'UTC') = '2026-01-03 09:30:00+00'::timestamptz)")" = t
+# cron_next (strictly after start, timezone and Sunday handling)
+test "$(owner_sql -c "SELECT (mirv_agent.cron_next('0 12 * * *','2026-01-04 15:00:00+00'::timestamptz,'UTC') = '2026-01-05 12:00:00+00'::timestamptz)")" = t
+test "$(owner_sql -c "SELECT (mirv_agent.cron_next('0 12 * * *','2026-01-04 08:00:00+00'::timestamptz,'UTC') = '2026-01-04 12:00:00+00'::timestamptz)")" = t
+test "$(owner_sql -c "SELECT (mirv_agent.cron_next('30 9 * * *','2026-01-04 08:00:00+00'::timestamptz,'UTC') = '2026-01-04 09:30:00+00'::timestamptz)")" = t
+test "$(owner_sql -c "SELECT (mirv_agent.cron_next('*/5 * * * *','2026-01-04 12:03:30+00'::timestamptz,'UTC') = '2026-01-04 12:05:00+00'::timestamptz)")" = t
+test "$(owner_sql -c "SELECT (mirv_agent.cron_next('0 12 * * 7','2026-01-04 08:00:00+00'::timestamptz,'UTC') = '2026-01-04 12:00:00+00'::timestamptz)")" = t
+test "$(owner_sql -c "SELECT (mirv_agent.cron_next('0 12 1 * *','2026-01-05 10:00:00+00'::timestamptz,'UTC') = '2026-02-01 12:00:00+00'::timestamptz)")" = t
+test "$(owner_sql -c "SELECT (mirv_agent.cron_next('0 12 29 2 *','2026-01-05 10:00:00+00'::timestamptz,'UTC') = '2028-02-29 12:00:00+00'::timestamptz)")" = t
+test "$(owner_sql -c "SELECT (mirv_agent.cron_next('0 12 29 2 *','2096-03-01 00:00:00+00'::timestamptz,'UTC') = '2104-02-29 12:00:00+00'::timestamptz)")" = t
+test "$(owner_sql -c "SELECT (mirv_agent.cron_next('0 12 * * *','2026-01-04 12:00:00+00'::timestamptz,'Asia/Irkutsk') = '2026-01-05 12:00:00+08'::timestamptz)")" = t
 # strict trigger rejects invalid cron/timezone and unknown scope
 owner_sql <<'SQL'
 DO $$ BEGIN
@@ -198,12 +211,63 @@ test "$(owner_sql -c "SELECT (s->>'scope_type') FROM mirv_agent.effective_schedu
 owner_sql -c "UPDATE mirv_agent.schedules SET enabled=false WHERE scope_type='agent' AND scope_id='$AS_A1';"
 test "$(owner_sql -c "SELECT (s->>'scope_type') FROM mirv_agent.effective_schedule('$AS_A1') s")" = agent
 test "$(owner_sql -c "SELECT (s->>'enabled') FROM mirv_agent.effective_schedule('$AS_A1') s")" = false
-# scheduler_tick (TMS #229): no catch-up/backlog; only future occurrences
-# of an interval schedule may be materialized.
-owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-01 00:30:00+00'::timestamptz);"
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE scheduled_for <= '2026-01-01 00:30:00+00'::timestamptz")" = 0
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE scheduled_for > '2026-01-01 00:30:00+00'::timestamptz")" = 2
-# restart with the same p_now must not duplicate
-owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-01 00:30:00+00'::timestamptz);"
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE scheduled_for <= '2026-01-01 00:30:00+00'::timestamptz")" = 0
+# scheduler_tick S1 (TMS #229 no catch-up): p_now=2026-01-01 02:00:00+00.
+# No old occurrences are materialized. Each enabled schedule gets exactly
+# one future occurrence: org interval (A2) 03:00, group interval (A5) 04:00,
+# agent interval (A1) is disabled, daily cron (A3) 12:00, monthly cron (A4)
+# 12:00, time schedule (A6) 03:15.
+owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-01 02:00:00+00'::timestamptz);"
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands")" = 5
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE scheduled_for <= '2026-01-01 02:00:00+00'::timestamptz")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A1'")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2'")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A5'")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A3'")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A4'")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A6'")" = 1
+test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.commands WHERE agent_id='$AS_A2'")" = '2026-01-01 03:00:00+00'
+test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.commands WHERE agent_id='$AS_A5'")" = '2026-01-01 04:00:00+00'
+test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.commands WHERE agent_id='$AS_A3'")" = '2026-01-01 12:00:00+00'
+test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.commands WHERE agent_id='$AS_A4'")" = '2026-01-01 12:00:00+00'
+test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.commands WHERE agent_id='$AS_A6'")" = '2026-01-01 03:15:00+00'
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE expires_at <> deliver_after + interval '2 hours' OR deliver_after <> scheduled_for")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM (SELECT DISTINCT agent_id,schedule_id,scheduled_for FROM mirv_agent.commands) d")" = 5
+# restart with the same p_now must not duplicate or add further future commands
+owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-01 02:00:00+00'::timestamptz);"
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands")" = 5
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.command_events")" = 5
+# scheduler_tick S2: p_now=2026-01-05 10:00:00+00 after commands cleared.
+# Old missed occurrences are skipped without stopping future ones and without
+# creating backlog: A2 2026-01-05 11:00, A5 2026-01-05 12:00, A3
+# 2026-01-05 12:00, A4 2026-02-01 12:00, A6 2026-01-06 03:15.
+owner_sql <<'SQL'
+DELETE FROM mirv_agent.command_events;
+DELETE FROM mirv_agent.commands;
+SQL
+owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 10:00:00+00'::timestamptz);"
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands")" = 5
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE scheduled_for <= '2026-01-05 10:00:00+00'::timestamptz")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A1'")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2'")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A5'")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A3'")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A4'")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A6'")" = 1
+test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.commands WHERE agent_id='$AS_A2'")" = '2026-01-05 11:00:00+00'
+test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.commands WHERE agent_id='$AS_A5'")" = '2026-01-05 12:00:00+00'
+test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.commands WHERE agent_id='$AS_A3'")" = '2026-01-05 12:00:00+00'
+test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.commands WHERE agent_id='$AS_A4'")" = '2026-02-01 12:00:00+00'
+test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.commands WHERE agent_id='$AS_A6'")" = '2026-01-06 03:15:00+00'
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE expires_at <> deliver_after + interval '2 hours'")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM (SELECT DISTINCT agent_id,schedule_id,scheduled_for FROM mirv_agent.commands) d")" = 5
+owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 10:00:00+00'::timestamptz);"
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands")" = 5
+# after the next occurrence time passes, the following future one is
+# materialized without reviving old missed occurrences
+owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 11:00:00+00'::timestamptz);"
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2' AND scheduled_for='2026-01-05 12:00:00+00'")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2' AND scheduled_for < '2026-01-05 11:00:00+00'")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2'")" = 2
+# server contract no longer advertises queue_bytes
+test "$(owner_sql -c "SELECT pg_get_functiondef('mirv_agent.agent_config(bytea,integer)'::regprocedure) NOT LIKE '%queue_bytes%'")" = t
 echo 'PASS: agent schedule cron/timezone/priority/disabled/scheduler tick without catch-up'

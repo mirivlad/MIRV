@@ -95,6 +95,10 @@ type Runner struct {
 	deliveryPending    bool
 	lastErrors         []protocol.DiagnosticError
 	authPaused         bool
+	// Per-cycle bookkeeping prevents a single scheduled command from
+	// triggering a second collection or upload in the same cycle.
+	collectedThisCycle         bool
+	deliveryAttemptedThisCycle bool
 }
 
 // New validates dependencies, opens the command journal and clears stale
@@ -178,6 +182,8 @@ func (runner *Runner) cycle(ctx context.Context, forceCollection bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	runner.collectedThisCycle = false
+	runner.deliveryAttemptedThisCycle = false
 	var configErr error
 	if runner.configDue() {
 		runner.lastConfigPull = runner.now().UTC()
@@ -200,17 +206,19 @@ func (runner *Runner) cycle(ctx context.Context, forceCollection bool) error {
 	if runner.authPaused {
 		return ErrAuthentication
 	}
-	if runner.hasPendingDelivery() {
-		if err := runner.deliverCurrent(ctx); err != nil {
-			return err
-		}
-		return configErr
-	}
-	if forceCollection || runner.collectionDue() {
+	// A pending delivery never blocks a due or forced collection. The new
+	// actual snapshot replaces the pending one and becomes the delivery
+	// target, so multi-day offline recovery sends only the latest snapshot.
+	if !runner.collectedThisCycle && (forceCollection || runner.collectionDue()) {
 		if err := runner.collectAndFlush(ctx); err != nil {
 			return err
 		}
 		return configErr
+	}
+	if runner.hasPendingDelivery() && !runner.deliveryAttemptedThisCycle {
+		if err := runner.deliverCurrent(ctx); err != nil {
+			return err
+		}
 	}
 	return configErr
 }
@@ -322,21 +330,30 @@ func (runner *Runner) processCommand(ctx context.Context, command protocol.Comma
 func (runner *Runner) executeCommand(ctx context.Context, command protocol.Command) (string, json.RawMessage, string, string) {
 	switch command.Kind {
 	case "inventory":
+		runner.collectedThisCycle = true
 		raw, err := runner.collector.CollectRaw(ctx, "agent", runner.config.AgentID)
 		if err != nil {
 			return "failed", nil, "collection_failed", safeError(err)
 		}
+		if len(raw) > runner.snapshotLimit() {
+			return "failed", nil, "collection_failed", "snapshot exceeds negotiated size limit"
+		}
 		metadata, err := protocol.ParseSnapshotMetadata(raw)
-		if err != nil {
-			return "failed", nil, "collection_failed", safeError(err)
+		if err != nil || metadata.Source != "agent" {
+			return "failed", nil, "collection_failed", "invalid snapshot metadata"
 		}
 		if err := runner.store.Replace(raw); err != nil {
 			return "failed", nil, "collection_failed", safeError(err)
 		}
+		// The new current snapshot is undelivered until the upload is
+		// accepted, even if persisting lastCollection below fails. Do not
+		// auto-deliver in this cycle after a persistence failure; the next
+		// cycle retries collection/delivery.
+		runner.deliveryPending = true
+		runner.deliveryAttemptedThisCycle = true
 		if err := runner.markCollection(); err != nil {
 			return "failed", nil, "last_collection_failed", safeError(err)
 		}
-		runner.deliveryPending = true
 		receipt, outcome, err := runner.api.UploadSnapshot(ctx, raw)
 		switch {
 		case outcome == transport.Accepted && err == nil:
@@ -349,8 +366,12 @@ func (runner *Runner) executeCommand(ctx context.Context, command protocol.Comma
 			runner.authPaused = true
 			return "failed", nil, "authentication_failed", "authentication failed"
 		case outcome == transport.Permanent:
-			// The server rejected the snapshot: drop it from the store.
-			_ = runner.store.Delete()
+			// The server rejected the snapshot: drop it from the store and
+			// retain pending state if removal fails so disk and memory stay
+			// consistent.
+			if err := runner.store.Delete(); err != nil {
+				return "failed", nil, "snapshot_store_failed", safeError(err)
+			}
 			runner.deliveryPending = false
 			return "failed", nil, "snapshot_rejected", "snapshot rejected"
 		default:
@@ -387,7 +408,7 @@ func (runner *Runner) executeCommand(ctx context.Context, command protocol.Comma
 			return "failed", nil, "update_failed", safeError(err)
 		}
 		result, err := json.Marshal(updateResult)
-		if err != nil || len(result) > 65536 {
+		if err != nil || len(result) > runner.resultLimit() {
 			return "failed", nil, "update_failed", "encode update result"
 		}
 		return "succeeded", result, "", ""
@@ -401,7 +422,7 @@ func (runner *Runner) finishCommand(ctx context.Context, command protocol.Comman
 		errorCode = "command_failed"
 	}
 	errorMessage = truncateRunes(protocol.RedactSecretMaterial(errorMessage), 512)
-	if len(result) > 65536 {
+	if len(result) > runner.resultLimit() {
 		state, result, errorCode, errorMessage = "failed", nil, "result_too_large", "command result too large"
 	}
 	record := journal.Record{
@@ -469,22 +490,31 @@ func (runner *Runner) recordCanceled(command protocol.Command) {
 }
 
 func (runner *Runner) collectAndFlush(ctx context.Context) error {
+	runner.collectedThisCycle = true
 	raw, err := runner.collector.CollectRaw(ctx, "agent", runner.config.AgentID)
 	if err != nil {
 		runner.writeHealth("collection_error", "collection_failed")
 		return err
 	}
+	if len(raw) > runner.snapshotLimit() {
+		runner.writeHealth("collection_error", "collection_failed")
+		return errors.New("snapshot exceeds negotiated size limit")
+	}
+	if metadata, err := protocol.ParseSnapshotMetadata(raw); err != nil || metadata.Source != "agent" {
+		runner.writeHealth("collection_error", "collection_failed")
+		return errors.New("invalid snapshot metadata")
+	}
 	if err := runner.store.Replace(raw); err != nil {
 		runner.writeHealth("snapshot_store_error", "snapshot_store_failed")
 		return err
 	}
+	// The new current snapshot is undelivered until the server accepts it.
+	// Keep pending true even if persisting lastCollection below fails.
+	runner.deliveryPending = true
 	if err := runner.markCollection(); err != nil {
 		runner.writeHealth("last_collection_error", "last_collection_failed")
 		return err
 	}
-	// The new current snapshot must be delivered; redelivery attempts
-	// continue until the server accepts it.
-	runner.deliveryPending = true
 	return runner.deliverCurrent(ctx)
 }
 
@@ -494,6 +524,21 @@ func (runner *Runner) collectAndFlush(ctx context.Context) error {
 func (runner *Runner) deliverCurrent(ctx context.Context) error {
 	raw := runner.store.Current()
 	if raw == nil {
+		runner.deliveryPending = false
+		return nil
+	}
+	runner.deliveryPending = true
+	runner.deliveryAttemptedThisCycle = true
+	if len(raw) > runner.snapshotLimit() {
+		// A previously stored snapshot may exceed a newly negotiated lower
+		// limit. It is rejected locally exactly like a permanent server
+		// rejection and never uploaded.
+		if err := runner.store.Delete(); err != nil {
+			runner.writeHealth("snapshot_store_error", "snapshot_store_failed")
+			return err
+		}
+		runner.deliveryPending = false
+		runner.writeHealth("rejected", "snapshot_rejected")
 		return nil
 	}
 	_, outcome, err := runner.api.UploadSnapshot(ctx, raw)
@@ -507,7 +552,10 @@ func (runner *Runner) deliverCurrent(ctx context.Context) error {
 		return fmt.Errorf("%w: %w", ErrDeliveryPending, err)
 	case outcome == transport.Permanent:
 		// The server rejected the snapshot: drop it from the local store.
+		// If removal fails, pending stays true so memory/disk/pending stay
+		// consistent and the rejection is retried on a later cycle.
 		if err := runner.store.Delete(); err != nil {
+			runner.writeHealth("snapshot_store_error", "snapshot_store_failed")
 			return err
 		}
 		runner.deliveryPending = false
@@ -529,13 +577,35 @@ func (runner *Runner) deliverCurrent(ctx context.Context) error {
 	}
 }
 
-// markCollection persists the last collection time.
+// markCollection persists the last collection time before updating memory so
+// a failed save cannot leave a falsely advanced in-memory collection time.
 func (runner *Runner) markCollection() error {
-	runner.lastCollection = runner.now().UTC()
-	if err := lastcollection.Save(runner.lastCollectionPath, runner.lastCollection); err != nil {
+	now := runner.now().UTC()
+	if err := lastcollection.Save(runner.lastCollectionPath, now); err != nil {
 		return err
 	}
+	runner.lastCollection = now
 	return nil
+}
+
+// snapshotLimit returns the effective negotiated snapshot byte limit, bounded
+// by the protocol envelope maximum.
+func (runner *Runner) snapshotLimit() int {
+	limit := runner.limits.SnapshotBytes
+	if limit <= 0 || limit > protocol.MaxSnapshotBytes {
+		limit = protocol.MaxSnapshotBytes
+	}
+	return limit
+}
+
+// resultLimit returns the effective negotiated command result byte limit,
+// bounded by the unchanged command journal maximum.
+func (runner *Runner) resultLimit() int {
+	limit := runner.limits.ResultBytes
+	if limit <= 0 || limit > 65536 {
+		limit = 65536
+	}
+	return limit
 }
 
 // storeSize returns the number of snapshots retained in the local store.

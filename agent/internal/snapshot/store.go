@@ -6,6 +6,7 @@ package snapshot
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -16,18 +17,23 @@ import (
 )
 
 // Store is the local single-snapshot store. The file holds exactly one
-// snapshot envelope.
+// snapshot envelope. Disk I/O is always completed before in-memory state
+// changes, so a failed write or removal never leaves memory and disk
+// disagreeing.
 type Store struct {
 	mu      sync.Mutex
 	path    string
 	current []byte
+	write   func(string, []byte, os.FileMode) error
+	remove  func(string) error
 }
 
 // Open loads the current snapshot from path. A missing file yields an empty
-// store. Invalid persisted content is rejected so a corrupt store is never
-// silently replaced.
+// store. A legacy FIFO JSON array (the previous queue.json format) is
+// migrated atomically to the single latest valid snapshot. Invalid persisted
+// content is rejected so a corrupt store is never silently replaced.
 func Open(path string) (*Store, error) {
-	store := &Store{path: path}
+	store := &Store{path: path, write: atomicfile.Write, remove: os.Remove}
 	contents, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return store, nil
@@ -36,13 +42,55 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("read snapshot store: %w", err)
 	}
 	trimmed := bytes.TrimSpace(contents)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
+	if len(trimmed) == 0 {
 		return nil, fmt.Errorf("invalid snapshot store: expected a single snapshot object")
 	}
-	if err := validateSnapshot(trimmed); err != nil {
-		return nil, err
+	switch trimmed[0] {
+	case '{':
+		if err := validateSnapshot(trimmed); err != nil {
+			return nil, err
+		}
+		store.current = append([]byte(nil), trimmed...)
+		return store, nil
+	case '[':
+		return migrateLegacyQueue(store, trimmed)
+	default:
+		return nil, fmt.Errorf("invalid snapshot store: expected a single snapshot object")
 	}
-	store.current = append([]byte(nil), trimmed...)
+}
+
+// migrateLegacyQueue converts the previous FIFO JSON array into the single
+// current snapshot object. The newest entry (the last array element) is the
+// most recent actual snapshot; older entries are dropped rather than queued.
+func migrateLegacyQueue(store *Store, contents []byte) (*Store, error) {
+	var items []json.RawMessage
+	if err := json.Unmarshal(contents, &items); err != nil || items == nil {
+		return nil, fmt.Errorf("invalid snapshot store: expected a single snapshot object")
+	}
+	for _, item := range items {
+		if err := validateSnapshot(item); err != nil {
+			return nil, fmt.Errorf("invalid legacy snapshot queue: %w", err)
+		}
+	}
+	if len(items) == 0 {
+		remove := store.remove
+		if remove == nil {
+			remove = os.Remove
+		}
+		if err := remove(store.path); err != nil && !os.IsNotExist(err) {
+			return nil, fmt.Errorf("remove empty legacy snapshot queue: %w", err)
+		}
+		return store, nil
+	}
+	latest := bytes.TrimSpace(items[len(items)-1])
+	write := store.write
+	if write == nil {
+		write = atomicfile.Write
+	}
+	if err := write(store.path, latest, 0600); err != nil {
+		return nil, fmt.Errorf("migrate snapshot store: %w", err)
+	}
+	store.current = append([]byte(nil), latest...)
 	return store, nil
 }
 
@@ -59,44 +107,53 @@ func (store *Store) Current() []byte {
 
 // Replace validates a new snapshot and atomically replaces the current one.
 // The write uses atomic rename, so a crash never leaves a partial snapshot.
+// The in-memory snapshot changes only after the single-object file has been
+// durably replaced; a failed write preserves the previous snapshot on disk
+// and in memory.
 func (store *Store) Replace(raw []byte) error {
-	if err := validateSnapshot(raw); err != nil {
+	trimmed := bytes.TrimSpace(raw)
+	if err := validateSnapshot(trimmed); err != nil {
 		return err
 	}
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	store.current = append([]byte(nil), raw...)
-	return store.persistLocked()
+	write := store.write
+	if write == nil {
+		write = atomicfile.Write
+	}
+	if err := write(store.path, append([]byte(nil), trimmed...), 0600); err != nil {
+		return fmt.Errorf("persist snapshot store: %w", err)
+	}
+	store.current = append([]byte(nil), trimmed...)
+	return nil
 }
 
-// Delete drops the current snapshot from the store.
+// Delete drops the current snapshot from the store. The in-memory snapshot
+// is cleared only after the on-disk snapshot has been removed; a failed
+// removal preserves both copies.
 func (store *Store) Delete() error {
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	store.current = nil
-	return store.removeLocked()
-}
-
-func (store *Store) persistLocked() error {
-	contents := bytes.TrimSpace(store.current)
-	if len(contents) == 0 {
-		return store.removeLocked()
+	if store.current == nil {
+		return nil
 	}
-	return atomicfile.Write(store.path, contents, 0600)
-}
-
-func (store *Store) removeLocked() error {
-	if err := os.Remove(store.path); err != nil && !os.IsNotExist(err) {
+	remove := store.remove
+	if remove == nil {
+		remove = os.Remove
+	}
+	if err := remove(store.path); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("remove snapshot store: %w", err)
 	}
+	store.current = nil
 	return nil
 }
 
 func validateSnapshot(raw []byte) error {
-	if len(raw) > protocol.MaxSnapshotBytes {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || len(trimmed) > protocol.MaxSnapshotBytes {
 		return fmt.Errorf("snapshot exceeds size limit")
 	}
-	metadata, err := protocol.ParseSnapshotMetadata(raw)
+	metadata, err := protocol.ParseSnapshotMetadata(trimmed)
 	if err != nil {
 		return err
 	}

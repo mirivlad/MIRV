@@ -179,3 +179,55 @@ func TestApplyRemoteUpdatesRevisionAndSchedule(t *testing.T) {
 		t.Fatal("serialized config contains MirvMon references")
 	}
 }
+
+func TestLoadAcceptsLegacyQueueLimitWithoutRewritingIt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	body := `{"server_url":"https://mirv.example.test","agent_id":"` + testAgentID +
+		`","org_id":"` + testOrgID + `","credential":"` + testCredential +
+		`","queue_path":"/var/lib/mirv-agent/queue.json","config_revision":1,"verify_tls":true,"enabled":true,"queue_limit":1000,"log_level":"info"}`
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	configuration, err := Load(path)
+	if err != nil {
+		t.Fatalf("legacy config with queue_limit rejected: %v", err)
+	}
+	if configuration.AgentID != testAgentID || configuration.QueuePath == "" {
+		t.Fatalf("unexpected legacy config: %+v", configuration)
+	}
+	encoded, err := json.Marshal(configuration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "queue_limit") {
+		t.Fatalf("queue_limit re-emitted: %s", encoded)
+	}
+	output := filepath.Join(t.TempDir(), "written.json")
+	if err := WriteAtomic(output, configuration); err != nil {
+		t.Fatal(err)
+	}
+	written, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(written), "queue_limit") {
+		t.Fatalf("WriteAtomic emitted removed queue_limit: %s", written)
+	}
+	// null was accepted by the old decoder and means the removed default.
+	nullPath := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(nullPath, []byte(strings.Replace(body, `"queue_limit":1000`, `"queue_limit":null`, 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(nullPath); err != nil {
+		t.Fatalf("legacy null queue_limit rejected: %v", err)
+	}
+	for _, invalid := range []string{`0`, `-1`, `10001`, `"many"`, `{}`} {
+		invalidPath := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(invalidPath, []byte(strings.Replace(body, `"queue_limit":1000`, `"queue_limit":`+invalid, 1)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(invalidPath); err == nil {
+			t.Fatalf("Load accepted invalid legacy queue_limit %s", invalid)
+		}
+	}
+}

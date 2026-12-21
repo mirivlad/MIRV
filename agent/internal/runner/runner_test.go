@@ -13,6 +13,7 @@ import (
 
 	"github.com/mirivlad/MIRV/agent/internal/config"
 	"github.com/mirivlad/MIRV/agent/internal/health"
+	"github.com/mirivlad/MIRV/agent/internal/lastcollection"
 	"github.com/mirivlad/MIRV/agent/internal/protocol"
 	agentSchedule "github.com/mirivlad/MIRV/agent/internal/schedule"
 	"github.com/mirivlad/MIRV/agent/internal/snapshot"
@@ -748,5 +749,714 @@ func TestNewSnapshotReplacesCurrent(t *testing.T) {
 	}
 	if string(environment.store.Current()) != string(second) {
 		t.Fatal("current snapshot was not replaced by the new one")
+	}
+}
+
+func snapshotRawForTest(t *testing.T, sampleID string) []byte {
+	t.Helper()
+	snapshot, err := protocol.NewMinimalSnapshot("agent", testAgentID, "host-1", "0.5.0", "1.0.0", "linux", time.Unix(0, 0).UTC(), sampleID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := protocol.MarshalSnapshot(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func largeSnapshotRawForTest(t *testing.T) []byte {
+	t.Helper()
+	snapshot, err := protocol.NewMinimalSnapshot("agent", testAgentID, "host-1", "0.5.0", "1.0.0", "linux", time.Unix(0, 0).UTC(), testSampleID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index := 0; index < 3; index++ {
+		snapshot.Warnings = append(snapshot.Warnings, protocol.Diagnostic{
+			Code: "collector.warning", Message: strings.Repeat("w", 900),
+		})
+	}
+	raw, err := protocol.MarshalSnapshot(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) <= 1024 {
+		t.Fatalf("large snapshot only %d bytes", len(raw))
+	}
+	return raw
+}
+
+type sliceCollector struct {
+	raws  [][]byte
+	calls int
+}
+
+func (collector *sliceCollector) CollectRaw(context.Context, string, string) ([]byte, error) {
+	index := collector.calls
+	collector.calls++
+	if index >= len(collector.raws) {
+		index = len(collector.raws) - 1
+	}
+	return append([]byte(nil), collector.raws[index]...), nil
+}
+
+type faultStore struct {
+	*snapshot.Store
+	replaceErr error
+	deleteErr  error
+}
+
+func (store *faultStore) Replace(raw []byte) error {
+	if store.replaceErr != nil {
+		return store.replaceErr
+	}
+	return store.Store.Replace(raw)
+}
+
+func (store *faultStore) Delete() error {
+	if store.deleteErr != nil {
+		return store.deleteErr
+	}
+	return store.Store.Delete()
+}
+
+func TestPendingDeliveryDoesNotBlockDueCollection(t *testing.T) {
+	environment := newEnvironment(t, nil, nil, nil)
+	day0 := environment.now
+	snapshots := [][]byte{
+		snapshotRawForTest(t, testSampleID),
+		snapshotRawForTest(t, "77777777-7777-4777-8777-777777777777"),
+	}
+	collector := &sliceCollector{raws: snapshots}
+	environment.runner.collector = collector
+	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return remoteConfig(1), false, nil
+	}
+	uploadAttempts := 0
+	environment.api.uploadFn = func(context.Context, []byte) (transport.SnapshotReceipt, transport.Outcome, error) {
+		uploadAttempts++
+		if uploadAttempts <= 2 {
+			return transport.SnapshotReceipt{}, transport.Retry, errors.New("offline")
+		}
+		return transport.SnapshotReceipt{SampleID: testSampleID, Status: "accepted"}, transport.Accepted, nil
+	}
+	if err := environment.runner.Cycle(context.Background()); !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("initial cycle error = %v, want ErrDeliveryPending", err)
+	}
+	if collector.calls != 1 || string(environment.store.Current()) != string(snapshots[0]) {
+		t.Fatalf("initial calls=%d snapshot=%v", collector.calls, environment.store.Current() != nil)
+	}
+	// Not yet due: pending delivery is redelivered once, no new collection.
+	environment.now = day0.Add(time.Hour)
+	if err := environment.runner.Cycle(context.Background()); !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("pending cycle error = %v, want ErrDeliveryPending", err)
+	}
+	if collector.calls != 1 || len(environment.api.uploads) != 2 ||
+		string(environment.api.uploads[1]) != string(snapshots[0]) {
+		t.Fatalf("pending redelivery calls=%d uploads=%d", collector.calls, len(environment.api.uploads))
+	}
+	// Due again while the old snapshot is still pending: the new snapshot
+	// replaces it and is the snapshot delivered.
+	environment.now = day0.Add(24 * time.Hour)
+	if err := environment.runner.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if collector.calls != 2 {
+		t.Fatalf("collector calls = %d, want 2", collector.calls)
+	}
+	if len(environment.api.uploads) != 3 || string(environment.api.uploads[2]) != string(snapshots[1]) {
+		t.Fatalf("latest snapshot was not delivered: uploads=%d", len(environment.api.uploads))
+	}
+	if string(environment.store.Current()) != string(snapshots[1]) {
+		t.Fatal("store current is not the latest snapshot")
+	}
+	if environment.runner.hasPendingDelivery() {
+		t.Fatal("delivery still pending after acceptance")
+	}
+	persisted, err := lastcollection.Load(lastcollection.Path(environment.config.QueuePath))
+	if err != nil || !persisted.Equal(environment.now) {
+		t.Fatalf("persisted lastCollection = %v, %v; want %v", persisted, err, environment.now)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(environment.config.QueuePath), "quarantine.json")); err == nil {
+		t.Fatal("quarantine.json must not exist")
+	}
+}
+
+func TestMultiDayOfflineRecoverySendsOnlyLatestSnapshot(t *testing.T) {
+	environment := newEnvironment(t, nil, nil, nil)
+	day0 := environment.now
+	snapshots := [][]byte{
+		snapshotRawForTest(t, testSampleID),
+		snapshotRawForTest(t, "77777777-7777-4777-8777-777777777777"),
+		snapshotRawForTest(t, "88888888-8888-4888-8888-888888888888"),
+		snapshotRawForTest(t, "99999999-9999-4999-8999-999999999999"),
+	}
+	collector := &sliceCollector{raws: snapshots}
+	environment.runner.collector = collector
+	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return remoteConfig(1), false, nil
+	}
+	offline := true
+	environment.api.uploadFn = func(context.Context, []byte) (transport.SnapshotReceipt, transport.Outcome, error) {
+		if offline {
+			return transport.SnapshotReceipt{}, transport.Retry, errors.New("network down")
+		}
+		return transport.SnapshotReceipt{SampleID: testSampleID, Status: "accepted"}, transport.Accepted, nil
+	}
+	if err := environment.runner.Cycle(context.Background()); !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("day0 error = %v", err)
+	}
+	for day := 1; day <= 2; day++ {
+		environment.now = day0.Add(time.Duration(day) * 24 * time.Hour)
+		if err := environment.runner.Cycle(context.Background()); !errors.Is(err, ErrDeliveryPending) {
+			t.Fatalf("day%d error = %v", day, err)
+		}
+		if collector.calls != day+1 {
+			t.Fatalf("day%d collector calls = %d", day, collector.calls)
+		}
+	}
+	environment.now = day0.Add(3 * 24 * time.Hour)
+	offline = false
+	if err := environment.runner.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if collector.calls != 4 {
+		t.Fatalf("collector calls = %d, want one per day (no catch-up backlog)", collector.calls)
+	}
+	if len(environment.api.uploads) != 4 {
+		t.Fatalf("uploads = %d, want one attempt per day", len(environment.api.uploads))
+	}
+	if string(environment.api.uploads[3]) != string(snapshots[3]) ||
+		string(environment.store.Current()) != string(snapshots[3]) {
+		t.Fatal("recovery did not deliver the latest actual snapshot")
+	}
+	if environment.runner.hasPendingDelivery() {
+		t.Fatal("delivery still pending after recovery")
+	}
+}
+
+func TestMultiDayOfflineRestartPreservesLastCollectionAndRecoversLatest(t *testing.T) {
+	environment := newEnvironment(t, nil, nil, nil)
+	day0 := environment.now
+	snapshots := [][]byte{
+		snapshotRawForTest(t, testSampleID),
+		snapshotRawForTest(t, "77777777-7777-4777-8777-777777777777"),
+	}
+	environment.runner.collector = &sliceCollector{raws: snapshots[:1]}
+	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return remoteConfig(1), false, nil
+	}
+	environment.api.uploadFn = func(context.Context, []byte) (transport.SnapshotReceipt, transport.Outcome, error) {
+		return transport.SnapshotReceipt{}, transport.Retry, errors.New("offline")
+	}
+	if err := environment.runner.Cycle(context.Background()); !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("day0 error = %v", err)
+	}
+	// Process stopped for three days, then restart from the persisted store
+	// and persisted lastCollection.
+	restartedStore, err := snapshot.Open(environment.config.QueuePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := &fakeAPI{}
+	api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return remoteConfig(1), false, nil
+	}
+	collector := &sliceCollector{raws: snapshots[1:]}
+	restartedAt := day0.Add(72 * time.Hour)
+	restarted, err := New(Dependencies{
+		Snapshot: restartedStore, API: api, Collector: collector,
+		Config: environment.config, ConfigPath: filepath.Join(filepath.Dir(environment.config.QueuePath), "config.json"),
+		Version: "0.5.0", Commit: "abc", Artifact: "linux-amd64",
+		Now: func() time.Time { return restartedAt },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !restarted.lastCollection.Equal(day0) {
+		t.Fatalf("restarted lastCollection = %v, want %v", restarted.lastCollection, day0)
+	}
+	if !restarted.hasPendingDelivery() {
+		t.Fatal("restart did not infer pending delivery from the stored snapshot")
+	}
+	if err := restarted.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if collector.calls != 1 {
+		t.Fatalf("post-restart collector calls = %d, want 1", collector.calls)
+	}
+	if len(api.uploads) != 1 || string(api.uploads[0]) != string(snapshots[1]) {
+		t.Fatalf("post-restart uploads=%d, want only the latest snapshot", len(api.uploads))
+	}
+	if restarted.hasPendingDelivery() || string(restartedStore.Current()) != string(snapshots[1]) {
+		t.Fatal("post-restart state is inconsistent")
+	}
+}
+
+func TestFailedReplacePreservesPendingSnapshotAndLastCollection(t *testing.T) {
+	environment := newEnvironment(t, nil, nil, nil)
+	day0 := environment.now
+	snapshots := [][]byte{
+		snapshotRawForTest(t, testSampleID),
+		snapshotRawForTest(t, "77777777-7777-4777-8777-777777777777"),
+		snapshotRawForTest(t, "88888888-8888-4888-8888-888888888888"),
+	}
+	collector := &sliceCollector{raws: snapshots}
+	environment.runner.collector = collector
+	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return remoteConfig(1), false, nil
+	}
+	accepted := false
+	environment.api.uploadFn = func(context.Context, []byte) (transport.SnapshotReceipt, transport.Outcome, error) {
+		if accepted {
+			return transport.SnapshotReceipt{SampleID: testSampleID, Status: "accepted"}, transport.Accepted, nil
+		}
+		return transport.SnapshotReceipt{}, transport.Retry, errors.New("offline")
+	}
+	if err := environment.runner.Cycle(context.Background()); !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("initial cycle error = %v", err)
+	}
+	faulty := &faultStore{Store: environment.store, replaceErr: errors.New("disk full")}
+	environment.runner.store = faulty
+	environment.now = day0.Add(24 * time.Hour)
+	if err := environment.runner.Cycle(context.Background()); err == nil {
+		t.Fatal("cycle succeeded despite Replace failure")
+	}
+	if faulty.replaceErr == nil || collector.calls != 2 {
+		t.Fatalf("collector calls=%d", collector.calls)
+	}
+	if string(environment.store.Current()) != string(snapshots[0]) {
+		t.Fatal("failed Replace changed the current snapshot")
+	}
+	if !environment.runner.deliveryPending {
+		t.Fatal("pending delivery state lost after failed Replace")
+	}
+	if !environment.runner.lastCollection.Equal(day0) {
+		t.Fatalf("lastCollection advanced after failed Replace: %v", environment.runner.lastCollection)
+	}
+	persisted, err := lastcollection.Load(lastcollection.Path(environment.config.QueuePath))
+	if err != nil || !persisted.Equal(day0) {
+		t.Fatalf("persisted lastCollection = %v, %v", persisted, err)
+	}
+	faulty.replaceErr = nil
+	accepted = true
+	if err := environment.runner.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if collector.calls != 3 || string(environment.store.Current()) != string(snapshots[2]) {
+		t.Fatalf("recovery calls=%d current=%v", collector.calls, environment.store.Current() != nil)
+	}
+	if environment.runner.hasPendingDelivery() {
+		t.Fatal("delivery pending after recovery")
+	}
+}
+
+func TestFailedDeleteKeepsPendingAndCurrentUntilRemovalSucceeds(t *testing.T) {
+	environment := newEnvironment(t, nil, nil, nil)
+	day0 := environment.now
+	snapshot := snapshotRawForTest(t, testSampleID)
+	environment.runner.collector = &sliceCollector{raws: [][]byte{snapshot}}
+	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return remoteConfig(1), false, nil
+	}
+	environment.api.uploadFn = func(context.Context, []byte) (transport.SnapshotReceipt, transport.Outcome, error) {
+		return transport.SnapshotReceipt{}, transport.Retry, errors.New("offline")
+	}
+	if err := environment.runner.Cycle(context.Background()); !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("initial cycle error = %v", err)
+	}
+	faulty := &faultStore{Store: environment.store, deleteErr: errors.New("permission denied")}
+	environment.runner.store = faulty
+	environment.api.uploadFn = func(context.Context, []byte) (transport.SnapshotReceipt, transport.Outcome, error) {
+		return transport.SnapshotReceipt{}, transport.Permanent, errors.New("rejected")
+	}
+	environment.now = day0.Add(time.Minute)
+	if err := environment.runner.Cycle(context.Background()); err == nil {
+		t.Fatal("cycle succeeded despite Delete failure")
+	}
+	if !environment.runner.deliveryPending || string(environment.store.Current()) != string(snapshot) {
+		t.Fatal("failed Delete lost current snapshot or pending state")
+	}
+	faulty.deleteErr = nil
+	if err := environment.runner.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if environment.runner.hasPendingDelivery() || environment.store.Current() != nil {
+		t.Fatal("permanent rejection did not clear pending snapshot after removal")
+	}
+	uploads := len(environment.api.uploads)
+	if err := environment.runner.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(environment.api.uploads) != uploads {
+		t.Fatal("cleared rejected snapshot was uploaded again")
+	}
+}
+
+func TestFailedLastCollectionSaveKeepsStateConsistent(t *testing.T) {
+	environment := newEnvironment(t, nil, nil, nil)
+	snapshots := [][]byte{
+		snapshotRawForTest(t, testSampleID),
+		snapshotRawForTest(t, "77777777-7777-4777-8777-777777777777"),
+	}
+	collector := &sliceCollector{raws: snapshots}
+	environment.runner.collector = collector
+	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return remoteConfig(1), false, nil
+	}
+	lastPath := lastcollection.Path(environment.config.QueuePath)
+	if err := os.Mkdir(lastPath, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := environment.runner.Cycle(context.Background()); err == nil {
+		t.Fatal("cycle succeeded despite lastCollection save failure")
+	}
+	if collector.calls != 1 || len(environment.api.uploads) != 0 {
+		t.Fatalf("calls=%d uploads=%d after save failure", collector.calls, len(environment.api.uploads))
+	}
+	if !environment.runner.lastCollection.IsZero() {
+		t.Fatalf("in-memory lastCollection advanced on save failure: %v", environment.runner.lastCollection)
+	}
+	if string(environment.store.Current()) != string(snapshots[0]) {
+		t.Fatal("snapshot was not stored after Replace")
+	}
+	if !environment.runner.deliveryPending {
+		t.Fatal("pending state false while undelivered snapshot is stored")
+	}
+	if err := os.Remove(lastPath); err != nil {
+		t.Fatal(err)
+	}
+	environment.now = environment.now.Add(time.Minute)
+	if err := environment.runner.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if collector.calls != 2 || string(environment.store.Current()) != string(snapshots[1]) {
+		t.Fatalf("recovered calls=%d", collector.calls)
+	}
+	if len(environment.api.uploads) != 1 || string(environment.api.uploads[0]) != string(snapshots[1]) {
+		t.Fatal("recovered cycle did not deliver the latest snapshot")
+	}
+	persisted, err := lastcollection.Load(lastPath)
+	if err != nil || !persisted.Equal(environment.now) {
+		t.Fatalf("persisted lastCollection = %v, %v; want %v", persisted, err, environment.now)
+	}
+	if environment.runner.hasPendingDelivery() {
+		t.Fatal("delivery still pending after recovery")
+	}
+}
+
+func TestNegotiatedSnapshotLimitEnforced(t *testing.T) {
+	large := largeSnapshotRawForTest(t)
+	small := snapshotRawForTest(t, testSampleID)
+	environment := newEnvironment(t, nil, nil, nil)
+	collector := &sliceCollector{raws: [][]byte{large, small}}
+	environment.runner.collector = collector
+	limited := remoteConfig(1)
+	limited.Limits = protocol.Limits{PollSeconds: 60, SnapshotBytes: len(large) - 1, ResultBytes: 65536}
+	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return limited, true, nil
+	}
+	if err := environment.runner.Cycle(context.Background()); err == nil {
+		t.Fatal("oversized negotiated snapshot collection succeeded")
+	}
+	if collector.calls != 1 || environment.store.Current() != nil || len(environment.api.uploads) != 0 {
+		t.Fatalf("oversized snapshot was not rejected: calls=%d uploads=%d", collector.calls, len(environment.api.uploads))
+	}
+	if !environment.runner.lastCollection.IsZero() {
+		t.Fatal("lastCollection advanced for rejected oversized snapshot")
+	}
+	if err := environment.runner.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if collector.calls != 2 || len(environment.api.uploads) != 1 || string(environment.store.Current()) != string(small) {
+		t.Fatalf("valid snapshot after limit rejection: calls=%d uploads=%d", collector.calls, len(environment.api.uploads))
+	}
+
+	// The same limit also governs snapshots collected by an inventory command.
+	commandEnvironment := newEnvironment(t, nil, nil, nil)
+	commandCollector := &sliceCollector{raws: [][]byte{large}}
+	commandEnvironment.runner.collector = commandCollector
+	inventory := protocol.Command{CommandID: testCommandID, Kind: "inventory", Reason: "schedule", LeaseToken: "lease-1", Payload: json.RawMessage(`{}`)}
+	commandLimited := remoteConfig(2, inventory)
+	commandLimited.Limits = protocol.Limits{PollSeconds: 60, SnapshotBytes: len(large) - 1, ResultBytes: 65536}
+	commandEnvironment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return commandLimited, true, nil
+	}
+	if err := commandEnvironment.runner.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if commandCollector.calls != 1 || commandEnvironment.store.Current() != nil || len(commandEnvironment.api.uploads) != 0 {
+		t.Fatal("inventory command bypassed negotiated snapshot limit")
+	}
+	if len(commandEnvironment.api.resultStates) != 1 || commandEnvironment.api.resultStates[0] != "failed" {
+		t.Fatalf("inventory result states = %+v", commandEnvironment.api.resultStates)
+	}
+}
+
+func TestNegotiatedSnapshotLimitBoundary(t *testing.T) {
+	large := largeSnapshotRawForTest(t)
+	environment := newEnvironment(t, nil, nil, nil)
+	environment.runner.collector = &sliceCollector{raws: [][]byte{large}}
+	remote := remoteConfig(1)
+	remote.Limits = protocol.Limits{PollSeconds: 60, SnapshotBytes: len(large), ResultBytes: 65536}
+	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return remote, true, nil
+	}
+	if err := environment.runner.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if string(environment.store.Current()) != string(large) || len(environment.api.uploads) != 1 {
+		t.Fatal("snapshot exactly at negotiated limit was not accepted")
+	}
+	if environment.runner.lastCollection.IsZero() {
+		t.Fatal("lastCollection not advanced for snapshot at negotiated limit")
+	}
+}
+
+func TestNegotiatedResultLimitEnforcedAndBounded(t *testing.T) {
+	environment := newEnvironment(t, nil, nil, nil)
+	environment.runner.lastCollection = environment.now.UTC()
+	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return remoteConfig(1), true, nil
+	}
+	// Pre-load cached limits at the lower negotiated value via a config
+	// response carrying one diagnostics command.
+	diagnostics := protocol.Command{CommandID: testCommandID, Kind: "diagnostics", Reason: "manual", LeaseToken: "lease-1", Payload: json.RawMessage(`{"checks":["last_errors"]}`)}
+	limited := remoteConfig(2, diagnostics)
+	limited.Limits = protocol.Limits{PollSeconds: 60, SnapshotBytes: 4 << 20, ResultBytes: 256}
+	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return limited, true, nil
+	}
+	for index := 0; index < 4; index++ {
+		environment.runner.lastErrors = append(environment.runner.lastErrors, protocol.DiagnosticError{
+			At: "2026-12-20T00:00:00Z", Code: "net", MessageRedacted: strings.Repeat("m", 180),
+		})
+	}
+	var gotState, gotCode string
+	var gotResult json.RawMessage
+	environment.api.resultFn = func(_ context.Context, _, _, state string, result json.RawMessage, errorCode, _ string) error {
+		gotState, gotCode, gotResult = state, errorCode, result
+		if len(result) > 256 {
+			t.Fatalf("result size %d exceeds negotiated result_bytes", len(result))
+		}
+		return nil
+	}
+	if err := environment.runner.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if gotState != "failed" || gotCode != "result_too_large" || len(gotResult) != 0 {
+		t.Fatalf("oversized command result state=%q code=%q result=%s", gotState, gotCode, gotResult)
+	}
+	if len(environment.api.diagnostics) != 1 {
+		t.Fatal("diagnostics report was not sent before result validation")
+	}
+
+	// A small result under the same negotiated limit succeeds.
+	environment.runner.lastErrors = []protocol.DiagnosticError{}
+	environment.now = environment.now.Add(61 * time.Second)
+	second := protocol.Command{CommandID: testCommandID2, Kind: "diagnostics", Reason: "manual", LeaseToken: "lease-2", Payload: json.RawMessage(`{"checks":["last_errors"]}`)}
+	smallLimited := remoteConfig(3, second)
+	smallLimited.Limits = limited.Limits
+	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return smallLimited, true, nil
+	}
+	if err := environment.runner.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if gotState != "succeeded" || gotCode != "" || len(gotResult) == 0 || len(gotResult) > 256 {
+		t.Fatalf("bounded command result state=%q code=%q len=%d", gotState, gotCode, len(gotResult))
+	}
+}
+
+func TestNegotiatedResultLimitBoundary(t *testing.T) {
+	command := protocol.Command{CommandID: testCommandID, Kind: "diagnostics", Reason: "manual", LeaseToken: "lease-1", Payload: json.RawMessage(`{"checks":["last_errors"]}`)}
+	setup := func(limit int) *testEnvironment {
+		environment := newEnvironment(t, nil, nil, nil)
+		environment.runner.lastCollection = environment.now.UTC()
+		for index := 0; index < 4; index++ {
+			environment.runner.lastErrors = append(environment.runner.lastErrors, protocol.DiagnosticError{
+				At: "2026-12-20T00:00:00Z", Code: "net", MessageRedacted: strings.Repeat("m", 180),
+			})
+		}
+		remote := remoteConfig(2, command)
+		remote.Limits = protocol.Limits{PollSeconds: 60, SnapshotBytes: 4 << 20, ResultBytes: limit}
+		environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+			return remote, true, nil
+		}
+		return environment
+	}
+	probe := setup(65536)
+	if err := probe.runner.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(probe.api.resultStates) != 1 || probe.api.resultStates[0] != "succeeded" {
+		t.Fatalf("probe result states = %+v", probe.api.resultStates)
+	}
+	expected := append([]byte(nil), probe.api.resultBodies[0]...)
+	if len(expected) <= 256 {
+		t.Fatalf("probe result only %d bytes", len(expected))
+	}
+	for _, tc := range []struct {
+		name   string
+		limit  int
+		state  string
+		result []byte
+	}{
+		{name: "over", limit: len(expected) - 1, state: "failed", result: nil},
+		{name: "at", limit: len(expected), state: "succeeded", result: expected},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			environment := setup(tc.limit)
+			if err := environment.runner.Cycle(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if len(environment.api.resultStates) != 1 || environment.api.resultStates[0] != tc.state {
+				t.Fatalf("result states = %+v, want %s", environment.api.resultStates, tc.state)
+			}
+			got := environment.api.resultBodies[0]
+			if string(got) != string(tc.result) {
+				t.Fatalf("result body len=%d, want len=%d", len(got), len(tc.result))
+			}
+			record, ok := environment.runner.journal.Get(command.CommandID)
+			if !ok || record.State != tc.state {
+				t.Fatalf("journal record = %+v ok=%v", record, ok)
+			}
+			if tc.name == "over" && record.ErrorCode != "result_too_large" {
+				t.Fatalf("journal error code = %q, want result_too_large", record.ErrorCode)
+			}
+		})
+	}
+}
+
+func TestOneScheduledCommandDoesNotTriggerDuplicateCollection(t *testing.T) {
+	raw := snapshotRawForTest(t, testSampleID)
+	environment := newEnvironment(t, nil, nil, nil)
+	collector := &sliceCollector{raws: [][]byte{raw}}
+	environment.runner.collector = collector
+	inventory := protocol.Command{CommandID: testCommandID, Kind: "inventory", Reason: "schedule", LeaseToken: "lease-1", Payload: json.RawMessage(`{}`)}
+	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return remoteConfig(2, inventory), true, nil
+	}
+	environment.api.uploadFn = func(context.Context, []byte) (transport.SnapshotReceipt, transport.Outcome, error) {
+		return transport.SnapshotReceipt{}, transport.Retry, errors.New("offline")
+	}
+	if err := environment.runner.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if collector.calls != 1 || len(environment.api.uploads) != 1 {
+		t.Fatalf("one scheduled command caused calls=%d uploads=%d in one cycle", collector.calls, len(environment.api.uploads))
+	}
+	// The retry remains pending but does not replays a second upload in the
+	// same cycle; the next cycle redelivers the same snapshot without
+	// re-collecting.
+	environment.api.uploadFn = func(context.Context, []byte) (transport.SnapshotReceipt, transport.Outcome, error) {
+		return transport.SnapshotReceipt{SampleID: testSampleID, Status: "accepted"}, transport.Accepted, nil
+	}
+	environment.now = environment.now.Add(time.Hour)
+	if err := environment.runner.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if collector.calls != 1 || len(environment.api.uploads) != 2 || string(environment.api.uploads[1]) != string(raw) {
+		t.Fatalf("redelivery re-collected: calls=%d uploads=%d", collector.calls, len(environment.api.uploads))
+	}
+
+	// Forced once also executes one scheduled inventory command without a
+	// second fallback collection.
+	forced := newEnvironment(t, nil, nil, nil)
+	forcedCollector := &sliceCollector{raws: [][]byte{raw}}
+	forced.runner.collector = forcedCollector
+	forced.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return remoteConfig(2, inventory), true, nil
+	}
+	if err := forced.runner.Once(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if forcedCollector.calls != 1 || len(forced.api.uploads) != 1 {
+		t.Fatalf("forced once duplicated collection: calls=%d uploads=%d", forcedCollector.calls, len(forced.api.uploads))
+	}
+}
+
+func TestDuplicateSnapshotReceiptIsAcceptedWithoutRecollection(t *testing.T) {
+	raw := snapshotRawForTest(t, testSampleID)
+	environment := newEnvironment(t, nil, nil, nil)
+	collector := &sliceCollector{raws: [][]byte{raw}}
+	environment.runner.collector = collector
+	inventory := protocol.Command{CommandID: testCommandID, Kind: "inventory", Reason: "schedule", LeaseToken: "lease-1", Payload: json.RawMessage(`{}`)}
+	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return remoteConfig(2, inventory), true, nil
+	}
+	environment.api.uploadFn = func(context.Context, []byte) (transport.SnapshotReceipt, transport.Outcome, error) {
+		return transport.SnapshotReceipt{SampleID: testSampleID, Status: "duplicate"}, transport.Accepted, nil
+	}
+	if err := environment.runner.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if collector.calls != 1 || len(environment.api.uploads) != 1 {
+		t.Fatalf("duplicate receipt caused calls=%d uploads=%d", collector.calls, len(environment.api.uploads))
+	}
+	if len(environment.api.resultStates) != 1 || environment.api.resultStates[0] != "succeeded" {
+		t.Fatalf("duplicate receipt result states = %+v", environment.api.resultStates)
+	}
+	if !strings.Contains(string(environment.api.resultBodies[0]), `"snapshot_status":"duplicate"`) {
+		t.Fatalf("duplicate receipt result = %s", environment.api.resultBodies[0])
+	}
+	if environment.runner.hasPendingDelivery() {
+		t.Fatal("duplicate accepted snapshot still marked pending")
+	}
+}
+
+func TestFailedLastCollectionSaveDuringInventoryKeepsStateConsistent(t *testing.T) {
+	environment := newEnvironment(t, nil, nil, nil)
+	snapshots := [][]byte{
+		snapshotRawForTest(t, testSampleID),
+		snapshotRawForTest(t, "77777777-7777-4777-8777-777777777777"),
+	}
+	collector := &sliceCollector{raws: snapshots}
+	environment.runner.collector = collector
+	inventory := protocol.Command{CommandID: testCommandID, Kind: "inventory", Reason: "schedule", LeaseToken: "lease-1", Payload: json.RawMessage(`{}`)}
+	revision := 2
+	withCommand := true
+	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		if withCommand {
+			return remoteConfig(revision, inventory), true, nil
+		}
+		return remoteConfig(revision), true, nil
+	}
+	lastPath := lastcollection.Path(environment.config.QueuePath)
+	if err := os.Mkdir(lastPath, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := environment.runner.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if collector.calls != 1 || len(environment.api.uploads) != 0 {
+		t.Fatalf("calls=%d uploads=%d after save failure", collector.calls, len(environment.api.uploads))
+	}
+	if !environment.runner.lastCollection.IsZero() || !environment.runner.hasPendingDelivery() {
+		t.Fatalf("state after save failure: lastCollection=%v pending=%v", environment.runner.lastCollection, environment.runner.hasPendingDelivery())
+	}
+	if string(environment.store.Current()) != string(snapshots[0]) {
+		t.Fatal("snapshot was not stored after Replace")
+	}
+	if len(environment.api.resultStates) != 1 || environment.api.resultStates[0] != "failed" {
+		t.Fatalf("inventory result states = %+v", environment.api.resultStates)
+	}
+	if err := os.Remove(lastPath); err != nil {
+		t.Fatal(err)
+	}
+	withCommand = false
+	revision = 3
+	environment.now = environment.now.Add(61 * time.Second)
+	if err := environment.runner.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if collector.calls != 2 || string(environment.store.Current()) != string(snapshots[1]) {
+		t.Fatalf("recovered calls=%d", collector.calls)
+	}
+	if len(environment.api.uploads) != 1 || string(environment.api.uploads[0]) != string(snapshots[1]) {
+		t.Fatal("recovered cycle did not deliver the latest snapshot")
+	}
+	if environment.runner.hasPendingDelivery() || !environment.runner.lastCollection.Equal(environment.now) {
+		t.Fatal("recovered state is inconsistent")
 	}
 }

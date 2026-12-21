@@ -41,6 +41,16 @@ type Config struct {
 	LogLevel       string             `json:"log_level"`
 }
 
+// legacyConfig accepts the removed queue_limit field from existing
+// configuration files without ever emitting it again. Every other unknown
+// field remains rejected by strict decoding.
+type legacyConfig struct {
+	configAlias
+	QueueLimit *json.RawMessage `json:"queue_limit,omitempty"`
+}
+
+type configAlias Config
+
 var windowsEnvironmentVariable = regexp.MustCompile(`%([^%]+)%`)
 
 func expandEnvironment(value string) string {
@@ -83,20 +93,30 @@ func Load(path string) (Config, error) {
 		return Config{}, errors.New("config must be a JSON object")
 	}
 
-	configuration := Config{
+	legacy := legacyConfig{configAlias: configAlias{
 		VerifyTLS: true,
 		Enabled:   true,
 		LogLevel:  DefaultLogLevel,
-	}
+	}}
 	decoder := json.NewDecoder(bytes.NewReader(trimmed))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&configuration); err != nil {
+	if err := decoder.Decode(&legacy); err != nil {
 		return Config{}, fmt.Errorf("decode config: %w", err)
 	}
 	var trailing any
 	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return Config{}, errors.New("config contains trailing data")
 	}
+	if legacy.QueueLimit != nil {
+		limitBytes := bytes.TrimSpace(*legacy.QueueLimit)
+		if !bytes.Equal(limitBytes, []byte("null")) {
+			var limit int
+			if err := json.Unmarshal(limitBytes, &limit); err != nil || limit < 1 || limit > 10000 {
+				return Config{}, errors.New("invalid legacy queue_limit")
+			}
+		}
+	}
+	configuration := Config(legacy.configAlias)
 	configuration.QueuePath = expandEnvironment(configuration.QueuePath)
 	if err := configuration.Validate(); err != nil {
 		return Config{}, err

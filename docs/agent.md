@@ -193,7 +193,14 @@ The schedule is the resolved effective schedule cached locally as fallback.
 stores a lease token and advances `queued -> delivered`. A canceled/expired
 command is not delivered or is delivered as canceled status. `update` is
 only a signed manifest reference delivered through an `update` command, not
-an unsigned URL.
+an unsigned URL. The agent enforces the negotiated limits locally: uploads
+are bounded by `min(snapshot_bytes, 4 MiB)` and command results by
+`min(result_bytes, 64 KiB)` (the unchanged command journal maximum). A
+stored snapshot that exceeds a newly negotiated smaller limit is rejected
+locally, and an oversized command result is reported as failed
+`result_too_large` before journaling/upload. Legacy local configuration
+files containing the removed `queue_limit` field are accepted on load,
+ignored, and never written again; all other unknown fields remain rejected.
 
 ### 4.3 Command lifecycle
 
@@ -363,12 +370,15 @@ organization filter default all accessible organizations.
   `jitter_seconds: 300`, enabled. Enrollment always queues the immediate
   first inventory regardless of schedule. Cron is validated (5 fields,
   minute/hour/day-of-month/month/day-of-week) and evaluated in the rule
-  timezone; DST is handled by the timezone library. Server materializes the
-  next future occurrence of interval rules only (no catch-up: missed
-  occurrences are not materialized; time/cron rules create no missed
-  occurrences), under advisory lock with unique
-  `(agent_id, schedule_id, scheduled_for)` and optional jitter; there is no
-  duplicate materialization after restart.
+  timezone; DST is handled by the timezone library. `scheduler_tick`
+  supports interval, time and cron rules without catch-up: it materializes
+  at most the next future occurrence (strictly after `p_now`) when no future
+  occurrence is already pending; missed old occurrences are skipped without
+  stopping future ones, so there is no backlog or duplicate materialization
+  after restart. Insertion is under the scheduler advisory lock with unique
+  `(agent_id, schedule_id, scheduled_for)` and optional jitter. Command
+  expiry is relative to delivery (`deliver_after + 2 hours`), not to the
+  tick time.
 - `GET/PUT /api/v1/agents/policies/{org_id}` — `{auto_create_unrecorded:
   false|true, retention_days: 365}` defaults `false` and `365`; owner/admin
   write, version/request key/audit. `retention_days` accepts an integer from
@@ -598,9 +608,13 @@ details may refine column names without changing contracts):
   DB.
 - **039 `agent_schedule_hardening`**: command expiry under the scheduler
   advisory lock and idempotent schedule materialization with jitter.
-- **040 `agent_single_snapshot`**: `scheduler_tick` no longer materializes
-  missed occurrences (no catch-up/backlog); interval rules materialize only
-  the next future occurrence.
+- **040 `agent_single_snapshot`**: migration 036 remains unchanged;
+  `agent_config` drops the removed `queue_bytes` limit and advertises
+  `snapshot_bytes`/`result_bytes`. Restores no-catch-up `scheduler_tick` for
+  interval, time and cron rules via `cron_next`: only the next future
+  occurrence is materialized when none is pending, old occurrences are
+  skipped without stopping future scheduling, expiry is
+  `deliver_after + 2 hours`, and jitter/unique dedup/events are preserved.
 
 Core tables and invariants:
 
@@ -762,7 +776,7 @@ Organization lifecycle:
 | Availability abuse / queue flooding | server, agent disk, DB | Rate limits enroll/poll/snapshot/import, fixed payload/size limits, command TTL/cancel/supersede, scheduler advisory lock/idempotent unique keys, jitter, bounded backoff <= 5 min, retention cleanup. |
 | Compromised MIRV server | inventory metadata, integration keys | Agent has no Vault/Runbooks access and stores no update signing key; signed updates limit code injection; fixed commands limit host action; server DB secrets hashed; root/backups protected. Residual: server can read snapshots/commands for its org scope. |
 | MirvMon/namespace collision | joint host operation | Distinct names/paths/services/packages/ports/API/schema/keys; no runtime or remote activation; joint-install test required. |
-| Offline snapshot loss/corruption | current snapshot | The agent stores only the single actual snapshot (one snapshot envelope in `queue.json`), replaced atomically via rename (0600, fsync); redelivery repeats the actual snapshot while the server is unreachable and delivers it on recovery; redelivery never creates duplicates by sample_id (idempotent update); no quantity limit and no quarantine; last collection time persists in `last-collection.json`; health file no secrets. |
+| Offline snapshot loss/corruption | current snapshot | The agent stores only the single actual snapshot (one snapshot envelope in `queue.json`), replaced atomically via rename (0600, fsync); disk write/removal completes before in-memory state changes, so failed Replace/Delete preserves the previous snapshot on disk and in memory. Legacy FIFO `queue.json` JSON arrays are migrated atomically to the newest valid snapshot (empty array to an empty store; corrupt/oversized input is rejected unchanged); no quantity limit and no quarantine. Pending delivery never blocks a due/forced collection: a new snapshot replaces the pending one and multi-day offline recovery delivers only the latest actual snapshot. Redelivery repeats the current snapshot while the server is unreachable and never creates duplicates by sample_id (idempotent update). last collection time is persisted before memory updates in `last-collection.json`; negotiated snapshot/result limits are enforced locally; health file no secrets. |
 | Resource exhaustion via large/weird snapshots | server/DB | Server-side schema/size/string/array limits, 4 MiB JSON cap, compression bomb checks (uncompressed/gzip limits), gzip safe, rate limit, 413/422, bounded recursion, SQL parameterization. |
 
 Residual risks documented: server compromise can read inventory observations
@@ -816,20 +830,28 @@ Stage 2 server checks are automated by `tests/agent-smoke.py`,
 installer, signed-update and host/VM system checks below remain required
 before an agent release.
 
-- Go unit: strict config/atomic write/ACL; enrollment validation/expiry/
-  revocation/binding/rate limit; TLS/redirect/timeout/proxy/User-Agent;
-  single-snapshot replacement/redelivery without duplicates; persisted
-  last collection; command lease/cancel/expiry/dedup after restart; collectors
-  on synthetic fixtures (SMBIOS/DIMM/disk/GPU/NIC/EDID/software/
-  virtualization/placeholders/redaction); schema v1/
+- Go unit: strict config/atomic write/ACL and legacy `queue_limit`
+  compatibility; enrollment validation/expiry/revocation/binding/rate limit;
+  TLS/redirect/timeout/proxy/User-Agent; single-snapshot replacement with
+  injected disk write/remove failures and legacy FIFO migration; pending
+  delivery not blocking due collection, multi-day offline/restart recovery
+  delivering only the latest snapshot; redelivery/duplicate receipt without
+  duplicate sample_id or second collection for one scheduled command;
+  persisted last collection and failure consistency; negotiated
+  snapshot/result limits at and over bounds; command lease/cancel/expiry/dedup
+  after restart; collectors on synthetic fixtures (SMBIOS/DIMM/disk/GPU/NIC/
+  EDID/software/virtualization/placeholders/redaction); schema v1/
   golden/limits; offline collect/import; Ed25519/sha256/size/rollback.
 - PostgreSQL integration (isolated PostgreSQL 17/Compose): migrations 035+
-  upgrade from v0.4.0-rc.2, checksum/replay, RLS/SECURITY DEFINER grants,
-  cross-tenant/wrong agent/expired/revoked/cookie/CSRF negatives, archive/
-  purge detach and delete, commands/schedules/jitter/idempotency and storm
-  prevention with injected clock, snapshot compression/retention, matching
-  strong/weak/conflict/reinstall/duplicates/races, no automatic Inventory
-  changes, backup/restore with non-empty agent data.
+  upgrade from v0.4.0-rc.2, checksum/replay (036 unchanged, 040 additive),
+  RLS/SECURITY DEFINER grants, cross-tenant/wrong agent/expired/revoked/
+  cookie/CSRF negatives, archive/purge detach and delete,
+  commands/schedules interval/time/cron no-catch-up and future-occurrence
+  preservation, cron/date/timezone checks, delivery-relative expiry,
+  jitter/idempotency/unique dedup and storm prevention with injected clock,
+  snapshot compression/retention, matching strong/weak/conflict/reinstall/
+  duplicates/races, no automatic Inventory changes, backup/restore with
+  non-empty agent data.
 - System/e2e: Linux DEB/RPM/shell install-upgrade-uninstall in isolated
   VM/container; Windows MSI/EXE silent install/service/update/rollback (CI/VM
   including legacy build); joint install with MirvMon Agent on one host;

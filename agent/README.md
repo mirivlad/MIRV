@@ -27,9 +27,13 @@ Implemented:
 - Enrollment exchange from a protected one-time bootstrap file, atomic config
   write and bootstrap deletion only after durable configuration.
 - Single actual snapshot store: each new snapshot atomically replaces the
-  current one (atomic rename), redelivery of the current snapshot without
-  duplicates by sample_id, persisted last collection time, and command
-  journal with duplicate replay.
+  current one (disk write/delete completes before memory changes, atomic
+  rename, 0600), pending delivery never blocks a due collection and a new
+  snapshot replaces the pending one, legacy FIFO `queue.json` arrays migrate
+  atomically to the newest snapshot, redelivery of the current snapshot
+  without duplicates by sample_id, negotiated snapshot/result limits
+  enforced locally, persisted last collection time, and command journal with
+  duplicate replay.
 - Bounded, redacted snapshot v1 collectors for Linux (amd64/arm64) and Windows
   (modern and legacy amd64): system/SMBIOS/BIOS/baseboard/chassis, CPU, DIMM,
   disks/volumes, GPUs, NICs, EDID monitors, OS, software, USB/Bluetooth/printer
@@ -71,7 +75,7 @@ runtime integration.
 | Windows install/state | `%ProgramFiles%\MIRV\Agent`, `%ProgramData%\MIRV\Agent` |
 | Windows service | `MirvAgent` |
 | API namespace | `/api/v1/mirv-agent/*` |
-| State files | `queue.json` (the single actual snapshot), `last-collection.json`, `command-journal.json`, `health.json`, `update-state.json` beside `queue_path` |
+| State files | `queue.json` (the single actual snapshot; a legacy FIFO JSON array is migrated to the newest snapshot), `last-collection.json`, `command-journal.json`, `health.json`, `update-state.json` beside `queue_path` |
 
 ## Target OS and toolchain baseline
 
@@ -120,8 +124,13 @@ manual (`workflow_dispatch`) and is not triggered by branch pushes.
 ## Tests
 
 Unit tests cover config permissions (`0600`) and Windows ACL compilation,
-strict JSON decoding, atomic replacement, single-snapshot replacement,
-redelivery without duplicates, persisted last collection, command journal
+strict JSON decoding plus legacy `queue_limit` acceptance, atomic replacement,
+single-snapshot replacement with fault injection (disk write/delete failures)
+and legacy FIFO JSON-array migration, pending delivery not blocking due
+collection, multi-day offline/restart recovery delivering only the latest
+snapshot, redelivery/duplicate receipts without duplicate sample_id or
+duplicate collection for one scheduled command, negotiated snapshot/result
+limits, persisted last collection with failure consistency, command journal
 replay, health/diagnostic redaction, transport TLS enforcement, same-origin
 redirect limits, timeout, backoff, response limits, 401/403 negative paths,
 snapshot status classification, enrollment success/failure, collector
@@ -138,6 +147,9 @@ monitoring/probe settings. Required fields include `server_url` (HTTPS origin,
 or loopback HTTP only for development), `agent_id`, `org_id`, `credential`
 (`mirva_` credential), `queue_path`, `config_revision`, `verify_tls` and
 `enabled`. Optional fields: `department_id`, `location_id`, cached `schedule`
-and `log_level` (`debug|info|warn|error`).
+and `log_level` (`debug|info|warn|error`). The removed `queue_limit` field is
+accepted on load from existing configuration files (bounded legacy integer
+`1..10000` or `null`), ignored, and never written again; any other unknown
+field is still rejected.
 On Unix the file must be owner-only (`0600`); on Windows the protected DACL
 allows only SYSTEM and Administrators.

@@ -98,10 +98,10 @@ if "${dc[@]}" run --rm --no-deps migrate; then echo 'Modified migration accepted
 owner_sql -c "UPDATE public.mirv_schema_migrations SET checksum='$checksum' WHERE version=1"
 curl --fail --silent "$base/readyz" >/dev/null
 echo 'PASS: modified migration history rejected by migration and readiness'
-owner_sql -c "INSERT INTO public.mirv_schema_migrations(version,checksum) VALUES(40,'future')"
+owner_sql -c "INSERT INTO public.mirv_schema_migrations(version,checksum) VALUES(41,'future')"
 if "${dc[@]}" run --rm --no-deps migrate; then echo 'Future schema accepted' >&2; exit 1; fi
 test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$base/readyz")" = 503
-owner_sql -c "DELETE FROM public.mirv_schema_migrations WHERE version=40"
+owner_sql -c "DELETE FROM public.mirv_schema_migrations WHERE version=41"
 curl --fail --silent "$base/readyz" >/dev/null
 echo 'PASS: future schema refused by older binary'
 # Agent schedule hardening SQL checks (task 220)
@@ -200,9 +200,10 @@ test "$(owner_sql -c "SELECT (s->>'scope_type') FROM mirv_agent.effective_schedu
 test "$(owner_sql -c "SELECT (s->>'enabled') FROM mirv_agent.effective_schedule('$AS_A1') s")" = false
 # scheduler_tick (TMS #229): no catch-up/backlog; only future occurrences
 # of an interval schedule may be materialized.
-owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-01 02:00:00+00'::timestamptz);"
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE scheduled_for <= '2026-01-01 02:00:00+00'::timestamptz")" = 0
+owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-01 00:30:00+00'::timestamptz);"
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE scheduled_for <= '2026-01-01 00:30:00+00'::timestamptz")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE scheduled_for > '2026-01-01 00:30:00+00'::timestamptz")" = 2
 # restart with the same p_now must not duplicate
-owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-01 02:00:00+00'::timestamptz);"
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE scheduled_for <= '2026-01-01 02:00:00+00'::timestamptz")" = 0
+owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-01 00:30:00+00'::timestamptz);"
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE scheduled_for <= '2026-01-01 00:30:00+00'::timestamptz")" = 0
 echo 'PASS: agent schedule cron/timezone/priority/disabled/scheduler tick without catch-up'

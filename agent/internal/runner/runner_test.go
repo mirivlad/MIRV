@@ -14,8 +14,8 @@ import (
 	"github.com/mirivlad/MIRV/agent/internal/config"
 	"github.com/mirivlad/MIRV/agent/internal/health"
 	"github.com/mirivlad/MIRV/agent/internal/protocol"
-	"github.com/mirivlad/MIRV/agent/internal/queue"
 	agentSchedule "github.com/mirivlad/MIRV/agent/internal/schedule"
+	"github.com/mirivlad/MIRV/agent/internal/snapshot"
 	"github.com/mirivlad/MIRV/agent/internal/transport"
 	"github.com/mirivlad/MIRV/agent/internal/update"
 )
@@ -127,7 +127,7 @@ func (collector fakeCollector) CollectRaw(_ context.Context, source, agentID str
 type testEnvironment struct {
 	runner *Runner
 	api    *fakeAPI
-	queue  *queue.FileQueue
+	store  *snapshot.Store
 	config config.Config
 	now    time.Time
 }
@@ -139,21 +139,21 @@ func newEnvironment(t *testing.T, mutate func(*config.Config), collector HostCol
 		ServerURL: "https://mirv.example.test", AgentID: testAgentID, OrgID: testOrgID,
 		Credential: testCredential, QueuePath: filepath.Join(directory, "queue.json"),
 		ConfigRevision: 1, VerifyTLS: true, Enabled: true,
-		QueueLimit: config.DefaultQueueLimit, LogLevel: config.DefaultLogLevel,
+		LogLevel: config.DefaultLogLevel,
 	}
 	if mutate != nil {
 		mutate(&configuration)
 	}
-	persistentQueue, err := queue.Open(configuration.QueuePath, configuration.QueueLimit)
+	persistentStore, err := snapshot.Open(configuration.QueuePath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	environment := &testEnvironment{api: &fakeAPI{}, queue: persistentQueue, config: configuration, now: time.Unix(1000, 0).UTC()}
+	environment := &testEnvironment{api: &fakeAPI{}, store: persistentStore, config: configuration, now: time.Unix(1000, 0).UTC()}
 	if collector == nil {
 		collector = fakeCollector{}
 	}
 	agentRunner, err := New(Dependencies{
-		Queue: persistentQueue, API: environment.api, Collector: collector,
+		Snapshot: persistentStore, API: environment.api, Collector: collector,
 		Config: configuration, ConfigPath: filepath.Join(directory, "config.json"),
 		Version: "0.5.0", Commit: "abc", Artifact: "linux-amd64",
 		Now: func() time.Time { return environment.now }, Updater: updater,
@@ -172,7 +172,7 @@ func remoteConfig(revision int, commands ...protocol.Command) protocol.RemoteCon
 	return protocol.RemoteConfig{
 		ConfigRevision: revision, ServerTime: "2026-12-20T00:00:00Z",
 		Commands: commands,
-		Limits:   protocol.Limits{PollSeconds: 60, SnapshotBytes: 4 << 20, QueueBytes: 64 << 20, ResultBytes: 65536},
+		Limits:   protocol.Limits{PollSeconds: 60, SnapshotBytes: 4 << 20, ResultBytes: 65536},
 	}
 }
 
@@ -184,8 +184,11 @@ func TestCyclePersistsRemoteConfigCollectsAndDelivers(t *testing.T) {
 	if err := environment.runner.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(environment.api.uploads) != 1 || environment.queue.Len() != 0 {
-		t.Fatalf("uploads=%d queue=%d", len(environment.api.uploads), environment.queue.Len())
+	if len(environment.api.uploads) != 1 {
+		t.Fatalf("uploads=%d", len(environment.api.uploads))
+	}
+	if environment.store.Current() == nil {
+		t.Fatal("current snapshot missing from store")
 	}
 	configuration, err := config.Load(filepath.Join(filepath.Dir(environment.config.QueuePath), "config.json"))
 	if err != nil {
@@ -194,6 +197,9 @@ func TestCyclePersistsRemoteConfigCollectsAndDelivers(t *testing.T) {
 	if configuration.ConfigRevision != 2 {
 		t.Fatalf("persisted revision = %d, want 2", configuration.ConfigRevision)
 	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(environment.config.QueuePath), "last-collection.json")); err != nil {
+		t.Fatalf("last collection not persisted: %v", err)
+	}
 	if runtime.GOOS != "windows" {
 		info, err := os.Stat(filepath.Join(filepath.Dir(environment.config.QueuePath), "config.json"))
 		if err != nil || info.Mode().Perm() != 0600 {
@@ -201,7 +207,7 @@ func TestCyclePersistsRemoteConfigCollectsAndDelivers(t *testing.T) {
 		}
 	}
 	status, err := health.New(environment.config.QueuePath).Read()
-	if err != nil || status.State != "accepted" || status.QueueCount != 0 {
+	if err != nil || status.State != "accepted" || status.QueueCount != 1 {
 		t.Fatalf("health = %+v, %v", status, err)
 	}
 	metadata, err := protocol.ParseSnapshotMetadata(environment.api.uploads[0])
@@ -214,28 +220,14 @@ func TestAuthenticationFailuresPauseDeliveryFor401And403(t *testing.T) {
 	for _, authErr := range []error{transport.ErrAuthentication, transport.ErrForbidden} {
 		t.Run(authErr.Error(), func(t *testing.T) {
 			environment := newEnvironment(t, nil, nil, nil)
-			snapshot, err := protocol.NewMinimalSnapshot("agent", testAgentID, "host-1", "0.5.0", "1.0.0", "linux", time.Unix(0, 0).UTC(), testSampleID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			raw, err := protocol.MarshalSnapshot(snapshot)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := environment.queue.Enqueue(raw); err != nil {
-				t.Fatal(err)
-			}
-			environment.api.pullFn = func(_ context.Context, _ int) (protocol.RemoteConfig, bool, error) {
-				return protocol.RemoteConfig{}, false, nil
-			}
 			environment.api.uploadFn = func(context.Context, []byte) (transport.SnapshotReceipt, transport.Outcome, error) {
 				return transport.SnapshotReceipt{}, transport.Authentication, authErr
 			}
 			if err := environment.runner.Cycle(context.Background()); !errors.Is(err, ErrAuthentication) {
 				t.Fatalf("cycle error = %v, want ErrAuthentication", err)
 			}
-			if environment.queue.Len() != 1 {
-				t.Fatal("queue item removed after authentication failure")
+			if environment.store.Current() == nil {
+				t.Fatal("snapshot removed from store after authentication failure")
 			}
 			status, err := health.New(environment.config.QueuePath).Read()
 			if err != nil || status.State != "authentication_error" || status.QueueCount != 1 {
@@ -243,7 +235,7 @@ func TestAuthenticationFailuresPauseDeliveryFor401And403(t *testing.T) {
 			}
 			uploads := len(environment.api.uploads)
 			if err := environment.runner.Cycle(context.Background()); !errors.Is(err, ErrAuthentication) {
-				t.Fatalf("paused cycle error = %v", err)
+				t.Fatalf("paused cycle error = %v, want ErrAuthentication", err)
 			}
 			if len(environment.api.uploads) != uploads {
 				t.Fatal("paused agent contacted server again before poll interval")
@@ -258,7 +250,7 @@ func TestPullConfigForbiddenPausesAgent(t *testing.T) {
 		return protocol.RemoteConfig{}, false, transport.ErrForbidden
 	}
 	if err := environment.runner.Cycle(context.Background()); !errors.Is(err, ErrAuthentication) {
-		t.Fatalf("cycle error = %v", err)
+		t.Fatalf("cycle error = %v, want ErrAuthentication", err)
 	}
 	status, err := health.New(environment.config.QueuePath).Read()
 	if err != nil || status.State != "authentication_error" {
@@ -266,35 +258,36 @@ func TestPullConfigForbiddenPausesAgent(t *testing.T) {
 	}
 }
 
-func TestQueueRetryPermanentQuarantineAndRecovery(t *testing.T) {
+func TestRedeliveryKeepsSingleSnapshotWithoutDuplicates(t *testing.T) {
 	environment := newEnvironment(t, nil, nil, nil)
-	snapshot, err := protocol.NewMinimalSnapshot("agent", testAgentID, "host-1", "0.5.0", "1.0.0", "linux", time.Unix(0, 0).UTC(), testSampleID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	snapshot.Warnings = append(snapshot.Warnings, protocol.Diagnostic{Code: "note", Message: "password=supersecret"})
-	raw, err := protocol.MarshalSnapshot(snapshot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := environment.queue.Enqueue(raw); err != nil {
-		t.Fatal(err)
-	}
 	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
-		return protocol.RemoteConfig{}, false, nil
+		return remoteConfig(1), false, nil
 	}
 	environment.api.uploadFn = func(context.Context, []byte) (transport.SnapshotReceipt, transport.Outcome, error) {
 		return transport.SnapshotReceipt{}, transport.Retry, errors.New("network down")
 	}
 	if err := environment.runner.Cycle(context.Background()); !errors.Is(err, ErrDeliveryPending) {
-		t.Fatalf("retry cycle error = %v", err)
+		t.Fatalf("retry cycle error = %v, want ErrDeliveryPending", err)
 	}
-	if environment.queue.Len() != 1 {
-		t.Fatal("retry removed queued snapshot")
+	if environment.store.Current() == nil {
+		t.Fatal("current snapshot missing after delivery retry")
 	}
-	status, err := health.New(environment.config.QueuePath).Read()
-	if err != nil || status.State != "retrying" || status.LastErrorCode == "" {
-		t.Fatalf("health = %+v, %v", status, err)
+	if _, err := os.Stat(filepath.Join(filepath.Dir(environment.config.QueuePath), "quarantine.json")); err == nil {
+		t.Fatal("quarantine.json must not exist")
+	}
+	// While the server is unreachable the same actual snapshot is
+	// redelivered on every cycle: no new snapshot and no duplicates.
+	if err := environment.runner.Cycle(context.Background()); !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("redelivery retry cycle error = %v, want ErrDeliveryPending", err)
+	}
+	if len(environment.api.uploads) != 2 {
+		t.Fatalf("redelivery attempts=%d, want repeated redelivery of the same snapshot", len(environment.api.uploads))
+	}
+	if string(environment.api.uploads[1]) != string(environment.api.uploads[0]) {
+		t.Fatal("redelivery uploaded a different snapshot instead of the current actual one")
+	}
+	if environment.store.Current() == nil {
+		t.Fatal("current snapshot missing after repeated redelivery retry")
 	}
 	environment.api.uploadFn = func(context.Context, []byte) (transport.SnapshotReceipt, transport.Outcome, error) {
 		return transport.SnapshotReceipt{SampleID: testSampleID, Status: "accepted"}, transport.Accepted, nil
@@ -302,34 +295,39 @@ func TestQueueRetryPermanentQuarantineAndRecovery(t *testing.T) {
 	if err := environment.runner.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if environment.queue.Len() != 0 {
-		t.Fatal("accepted snapshot still queued")
+	if len(environment.api.uploads) != 3 {
+		t.Fatalf("uploads=%d, want redelivery of the same actual snapshot", len(environment.api.uploads))
 	}
-
-	environment2 := newEnvironment(t, nil, nil, nil)
-	if err := environment2.queue.Enqueue(raw); err != nil {
+	if environment.store.Current() == nil {
+		t.Fatal("current snapshot missing after redelivery")
+	}
+	uploads := len(environment.api.uploads)
+	if err := environment.runner.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	environment2.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
-		return protocol.RemoteConfig{}, false, nil
+	if len(environment.api.uploads) != uploads {
+		t.Fatal("delivered snapshot was uploaded again without a new snapshot")
 	}
-	environment2.api.uploadFn = func(context.Context, []byte) (transport.SnapshotReceipt, transport.Outcome, error) {
+}
+
+func TestPermanentRejectionDropsSnapshotWithoutQuarantine(t *testing.T) {
+	environment := newEnvironment(t, nil, nil, nil)
+	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return remoteConfig(1), false, nil
+	}
+	environment.api.uploadFn = func(context.Context, []byte) (transport.SnapshotReceipt, transport.Outcome, error) {
 		return transport.SnapshotReceipt{}, transport.Permanent, errors.New("rejected")
 	}
-	if err := environment2.runner.Cycle(context.Background()); err != nil {
+	if err := environment.runner.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if environment2.queue.Len() != 0 {
-		t.Fatal("permanent rejection left item queued")
+	if environment.store.Current() != nil {
+		t.Fatal("rejected snapshot still stored")
 	}
-	quarantine, err := os.ReadFile(filepath.Join(filepath.Dir(environment2.config.QueuePath), "quarantine.json"))
-	if err != nil {
-		t.Fatal(err)
+	if _, err := os.Stat(filepath.Join(filepath.Dir(environment.config.QueuePath), "quarantine.json")); err == nil {
+		t.Fatal("quarantine.json must not exist")
 	}
-	if strings.Contains(string(quarantine), "supersecret") {
-		t.Fatalf("quarantine leaked secret: %s", quarantine)
-	}
-	status, err = health.New(environment2.config.QueuePath).Read()
+	status, err := health.New(environment.config.QueuePath).Read()
 	if err != nil || status.State != "rejected" || status.LastErrorCode != "snapshot_rejected" {
 		t.Fatalf("health = %+v, %v", status, err)
 	}
@@ -339,11 +337,8 @@ func TestCommandProcessingDuplicateReplayAndCancel(t *testing.T) {
 	environment := newEnvironment(t, nil, nil, nil)
 	inventory := protocol.Command{CommandID: testCommandID, Kind: "inventory", Reason: "enroll", LeaseToken: "lease-1", Payload: json.RawMessage(`{}`)}
 	configCommand := protocol.Command{CommandID: testCommandID2, Kind: "config", Reason: "manual", LeaseToken: "lease-2", Payload: json.RawMessage(`{}`)}
-	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+	environment.api.pullFn = func(_ context.Context, _ int) (protocol.RemoteConfig, bool, error) {
 		return remoteConfig(3, inventory, configCommand), true, nil
-	}
-	environment.api.uploadFn = func(context.Context, []byte) (transport.SnapshotReceipt, transport.Outcome, error) {
-		return transport.SnapshotReceipt{SampleID: testSampleID, Status: "accepted"}, transport.Accepted, nil
 	}
 	if err := environment.runner.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
@@ -365,12 +360,15 @@ func TestCommandProcessingDuplicateReplayAndCancel(t *testing.T) {
 	if err := json.Unmarshal(environment.api.resultBodies[1], &configResult); err != nil || configResult["config_revision"] != 3 {
 		t.Fatalf("config result = %+v, %v", configResult, err)
 	}
+	if len(environment.api.uploads) != 1 {
+		t.Fatalf("uploads=%d, want one snapshot for the inventory command", len(environment.api.uploads))
+	}
 
 	uploads := len(environment.api.uploads)
 	environment.now = environment.now.Add(2 * time.Minute)
 	duplicateInventory := inventory
 	duplicateInventory.LeaseToken = "lease-3"
-	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+	environment.api.pullFn = func(_ context.Context, _ int) (protocol.RemoteConfig, bool, error) {
 		return remoteConfig(3, duplicateInventory), true, nil
 	}
 	if err := environment.runner.Cycle(context.Background()); err != nil {
@@ -385,7 +383,7 @@ func TestCommandProcessingDuplicateReplayAndCancel(t *testing.T) {
 
 	environment.now = environment.now.Add(2 * time.Minute)
 	canceled := protocol.Command{CommandID: "77777777-7777-4777-8777-777777777777", Kind: "diagnostics", Reason: "manual", LeaseToken: "lease-4", Payload: json.RawMessage(`{}`)}
-	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+	environment.api.pullFn = func(_ context.Context, _ int) (protocol.RemoteConfig, bool, error) {
 		return remoteConfig(3, canceled), true, nil
 	}
 	environment.api.ackFn = func(context.Context, string, string, bool, string) error {
@@ -402,7 +400,7 @@ func TestCommandProcessingDuplicateReplayAndCancel(t *testing.T) {
 func TestDiagnosticsCommandAndRedactedCollectionError(t *testing.T) {
 	environment := newEnvironment(t, nil, nil, nil)
 	diagnostics := protocol.Command{CommandID: testCommandID, Kind: "diagnostics", Reason: "manual", LeaseToken: "lease", Payload: json.RawMessage(`{"checks":["version","queue_size"]}`)}
-	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+	environment.api.pullFn = func(_ context.Context, _ int) (protocol.RemoteConfig, bool, error) {
 		return remoteConfig(2, diagnostics), true, nil
 	}
 	if err := environment.runner.Cycle(context.Background()); err != nil {
@@ -418,7 +416,7 @@ func TestDiagnosticsCommandAndRedactedCollectionError(t *testing.T) {
 	secretCollector := &failingOnceCollector{message: "collect failed credential " + testCredential}
 	environment2 := newEnvironment(t, nil, secretCollector, nil)
 	inventory := protocol.Command{CommandID: testCommandID, Kind: "inventory", Reason: "manual", LeaseToken: "lease", Payload: json.RawMessage(`{}`)}
-	environment2.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+	environment2.api.pullFn = func(_ context.Context, _ int) (protocol.RemoteConfig, bool, error) {
 		return remoteConfig(2, inventory), true, nil
 	}
 	environment2.api.resultFn = func(_ context.Context, _ string, _ string, state string, _ json.RawMessage, code, message string) error {
@@ -447,7 +445,7 @@ func TestUpdateCommandScaffoldOutcomes(t *testing.T) {
 	command := protocol.Command{CommandID: testCommandID, Kind: "update", Reason: "manual", LeaseToken: "lease", Payload: raw}
 	updater := updateManagerStub{result: update.Result{Version: "0.6.0", Outcome: "failed", DetailCode: "signature_verification_unavailable"}}
 	environment := newEnvironment(t, nil, nil, updater)
-	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+	environment.api.pullFn = func(_ context.Context, _ int) (protocol.RemoteConfig, bool, error) {
 		return remoteConfig(2, command), true, nil
 	}
 	if err := environment.runner.Cycle(context.Background()); err != nil {
@@ -461,7 +459,7 @@ func TestUpdateCommandScaffoldOutcomes(t *testing.T) {
 	}
 
 	environment2 := newEnvironment(t, nil, nil, nil)
-	environment2.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+	environment2.api.pullFn = func(_ context.Context, _ int) (protocol.RemoteConfig, bool, error) {
 		return remoteConfig(2, command), true, nil
 	}
 	environment2.api.resultFn = func(_ context.Context, _ string, _ string, state string, _ json.RawMessage, code, _ string) error {
@@ -490,7 +488,7 @@ func TestDisabledAgentDoesNotCollectOrDeliver(t *testing.T) {
 		return protocol.RemoteConfig{}, false, nil
 	}
 	if err := environment.runner.Cycle(context.Background()); !errors.Is(err, ErrDisabled) {
-		t.Fatalf("disabled cycle error = %v", err)
+		t.Fatalf("disabled cycle error = %v, want ErrDisabled", err)
 	}
 	if len(environment.api.uploads) != 0 {
 		t.Fatal("disabled agent uploaded a snapshot")
@@ -515,8 +513,8 @@ func TestIntervalScheduleFallbackCollectsWhileServerUnavailable(t *testing.T) {
 	if err := environment.runner.Cycle(context.Background()); err == nil {
 		t.Fatal("expected refresh error while server is unavailable")
 	}
-	if len(environment.api.uploads) != 1 || environment.queue.Len() != 0 {
-		t.Fatalf("fallback collection uploads=%d queue=%d", len(environment.api.uploads), environment.queue.Len())
+	if len(environment.api.uploads) != 1 || environment.store.Current() == nil {
+		t.Fatalf("fallback collection uploads=%d current=%v", len(environment.api.uploads), environment.store.Current() != nil)
 	}
 	environment.now = environment.now.Add(299 * time.Second)
 	if err := environment.runner.Cycle(context.Background()); err == nil {
@@ -546,8 +544,8 @@ func TestDisabledScheduleOverrideSuppressesFallbackCollection(t *testing.T) {
 	if err := environment.runner.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(environment.api.uploads) != 0 || environment.queue.Len() != 0 {
-		t.Fatalf("disabled schedule collected: uploads=%d queue=%d", len(environment.api.uploads), environment.queue.Len())
+	if len(environment.api.uploads) != 0 || environment.store.Current() != nil {
+		t.Fatalf("disabled schedule collected: uploads=%d current=%v", len(environment.api.uploads), environment.store.Current() != nil)
 	}
 }
 
@@ -594,8 +592,10 @@ func TestCachedRemoteCronScheduleFallbackAndJitter(t *testing.T) {
 	if !environment.runner.collectionDue() {
 		t.Fatal("cron fallback not due after deterministic jitter elapsed")
 	}
+	// The config poll fails while the server is down, but the
+	// scheduled cron collection still runs.
 	if err := environment.runner.Cycle(context.Background()); err == nil {
-		t.Fatal("expected refresh error while server is unavailable")
+		t.Fatal("expected config poll error while the server is down")
 	}
 	if len(environment.api.uploads) != 2 {
 		t.Fatalf("cron fallback did not collect: uploads=%d", len(environment.api.uploads))
@@ -632,7 +632,7 @@ func TestTimeScheduleUsesTimezone(t *testing.T) {
 func TestOnceRequiresDelivery(t *testing.T) {
 	environment := newEnvironment(t, nil, nil, nil)
 	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
-		return protocol.RemoteConfig{}, false, nil
+		return remoteConfig(1), false, nil
 	}
 	environment.api.uploadFn = func(context.Context, []byte) (transport.SnapshotReceipt, transport.Outcome, error) {
 		return transport.SnapshotReceipt{}, transport.Retry, errors.New("offline")
@@ -640,7 +640,113 @@ func TestOnceRequiresDelivery(t *testing.T) {
 	if err := environment.runner.Once(context.Background(), true); !errors.Is(err, ErrDeliveryPending) {
 		t.Fatalf("Once error = %v, want ErrDeliveryPending", err)
 	}
-	if environment.queue.Len() != 1 {
+	if environment.store.Current() == nil {
 		t.Fatal("Once did not retain undelivered snapshot")
+	}
+}
+
+func TestLastCollectionPersistsAcrossRestarts(t *testing.T) {
+	environment := newEnvironment(t, nil, nil, nil)
+	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return remoteConfig(1), false, nil
+	}
+	if err := environment.runner.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	lastPath := filepath.Join(filepath.Dir(environment.config.QueuePath), "last-collection.json")
+	if _, err := os.Stat(lastPath); err != nil {
+		t.Fatalf("last collection not persisted: %v", err)
+	}
+	restarted, err := New(Dependencies{
+		Snapshot: environment.store, API: environment.api, Collector: fakeCollector{},
+		Config: environment.config, ConfigPath: filepath.Join(filepath.Dir(environment.config.QueuePath), "config.json"),
+		Version: "0.5.0", Commit: "abc", Artifact: "linux-amd64",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restarted.lastCollection.IsZero() {
+		t.Fatal("last collection not restored after restart")
+	}
+}
+
+type sequenceCollector struct {
+	first  []byte
+	second []byte
+	calls  int
+}
+
+func (c *sequenceCollector) CollectRaw(_ context.Context, _ string, _ string) ([]byte, error) {
+	if c.calls == 0 {
+		c.calls++
+		return c.first, nil
+	}
+	c.calls++
+	return c.second, nil
+}
+
+func TestDefaultDailyCollectionInterval(t *testing.T) {
+	environment := newEnvironment(t, nil, nil, nil)
+	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return remoteConfig(1), false, nil
+	}
+	if err := environment.runner.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(environment.api.uploads) != 1 {
+		t.Fatalf("initial uploads=%d", len(environment.api.uploads))
+	}
+	environment.now = environment.now.Add(23 * time.Hour)
+	if err := environment.runner.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(environment.api.uploads) != 1 {
+		t.Fatalf("collected before 24 hours: uploads=%d", len(environment.api.uploads))
+	}
+	environment.now = environment.now.Add(time.Hour)
+	if err := environment.runner.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(environment.api.uploads) != 2 {
+		t.Fatalf("did not collect at 24 hours: uploads=%d", len(environment.api.uploads))
+	}
+}
+
+func TestNewSnapshotReplacesCurrent(t *testing.T) {
+	firstCollector := fakeCollector{}
+	first, err := firstCollector.CollectRaw(context.Background(), "agent", testAgentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondSnapshot, err := protocol.NewMinimalSnapshot("agent", testAgentID, "host-2", "0.5.0", "1.0.0", "linux", time.Unix(0, 0).UTC(), "99999999-9999-4999-8999-999999999999")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := protocol.MarshalSnapshot(secondSnapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	environment := newEnvironment(t, nil, &sequenceCollector{first: first, second: second}, nil)
+	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return remoteConfig(1), false, nil
+	}
+	if err := environment.runner.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(environment.api.uploads) != 1 {
+		t.Fatalf("initial uploads=%d", len(environment.api.uploads))
+	}
+	if string(environment.store.Current()) != string(first) {
+		t.Fatal("current snapshot is not the first one")
+	}
+	environment.now = environment.now.Add(24 * time.Hour)
+	if err := environment.runner.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(environment.api.uploads) != 2 {
+		t.Fatalf("uploads=%d, want the new snapshot uploaded", len(environment.api.uploads))
+	}
+	if string(environment.store.Current()) != string(second) {
+		t.Fatal("current snapshot was not replaced by the new one")
 	}
 }

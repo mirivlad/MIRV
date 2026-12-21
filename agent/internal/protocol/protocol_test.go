@@ -145,7 +145,7 @@ func TestRemoteConfigAndEnrollmentValidation(t *testing.T) {
 		ConfigRevision: 1,
 		ServerTime:     "2026-12-20T00:00:00Z",
 		Commands:       []Command{},
-		Limits:         Limits{PollSeconds: 60, SnapshotBytes: 4 << 20, QueueBytes: 64 << 20, ResultBytes: 65536},
+		Limits:         Limits{PollSeconds: 60, SnapshotBytes: 4 << 20, ResultBytes: 65536},
 	}
 	if err := remote.Validate(); err != nil {
 		t.Fatalf("valid remote config rejected: %v", err)

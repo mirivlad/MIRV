@@ -68,7 +68,7 @@ withdrawn.
 | Go module | `github.com/mirivlad/mirvmon/agent` | `github.com/mirivlad/MIRV/agent` |
 | Linux paths | `/opt/mirvmon-agent`, `/etc/mirvmon-agent`, `/var/lib/mirvmon-agent`; user/unit `mirvmon-agent` | `/opt/mirv-agent`, `/etc/mirv-agent`, `/var/lib/mirv-agent`; user/group `mirv-agent`; `mirv-agent.service`, `mirv-agent-update.path/.service`, SysV fallback; package `mirv-agent` |
 | Windows paths | `%ProgramFiles%\MirvMon\Agent`, `%ProgramData%\MirvMon\Agent`, service `MirvMonAgent` | `%ProgramFiles%\MIRV\Agent`, `%ProgramData%\MIRV\Agent`, service `MirvAgent`, product `MIRV Agent` |
-| Config/state | `config.json`, queue/health/update-state | `config.json` (`server_url`, enrollment context, `agent_id`, credential, `queue_path`, schedule cache, `verify_tls`, `enabled`, `queue_limit`, log level); state/queue/health/update-state; no monitor/probe fields |
+| Config/state | `config.json`, snapshot store/lastCollection/health/update-state | `config.json` (`server_url`, enrollment context, `agent_id`, credential, `queue_path`, schedule cache, `verify_tls`, `enabled`, log level); local state holds the single actual snapshot (`queue.json`), `last-collection.json`, health/update state; no monitor/probe fields |
 | Network | outbound HTTPS only | outbound HTTPS only; no local listeners/inbound ports; loopback HTTP only for explicit development |
 | API | `/api/v1/agent/*`, `/agent/*`, `/api/v1/management/*`, `/mcp`, `/oauth/*` | `/api/v1/mirv-agent/*`, `/api/v1/agents/*`, `/api/v1/mirv-agent/artifacts/*`; never reuse `/mcp`, `/oauth/*`, `/.well-known/*` for agent auth |
 
@@ -185,7 +185,7 @@ Response `200`:
     }
   ],
   "update": null,
-  "limits": { "snapshot_bytes": 4194304, "queue_bytes": 67108864, "result_bytes": 65536 }
+  "limits": { "snapshot_bytes": 4194304, "result_bytes": 65536 }
 }
 ```
 The schedule is the resolved effective schedule cached locally as fallback.
@@ -266,8 +266,10 @@ artifact version before installation. There is no MirvMon update endpoint.
 `{agent_version, config_hash, server_reachable, queue_size, last_errors:
 [{at, code, message_redacted}]}` and returns `202`. It never accepts files,
 environment dumps, command lines, credentials or arbitrary script output.
-Local `health.json` contains only state/version/queue counts/last error code;
-it contains no credential, no secret-bearing URL and no tokens. The agent
+`queue_size` is the number of locally stored snapshots (0 or 1: the single
+actual snapshot, or none after a permanent rejection). Local `health.json`
+contains only state/version/queue counts (0 or 1)/last error code; it contains
+no credential, no secret-bearing URL and no tokens. The agent
 does not expose a local listener.
 
 ## 5. Admin API — `/api/v1/agents/*`
@@ -285,7 +287,8 @@ organization filter default all accessible organizations.
 - `GET /api/v1/agents?org_id=&status=&os=&group_id=&q=&offset=` — visible
   agents; each row: id, org_id/org_name, hostname, group, status
   `online|degraded|offline|never_seen`, agent_version, os, arch,
-  last_seen_at, last_inventory_at, next_inventory_at, queue_size, version.
+  last_seen_at, last_inventory_at, next_inventory_at, queue_size
+  (locally stored snapshot count, 0 or 1), version.
   Status thresholds derive from poll interval (online <= 2 intervals,
   degraded <= 10, else offline; never enrolled/seen = never_seen).
 - `GET /api/v1/agents/{id}` — detail, capabilities, last/next inventory,
@@ -360,10 +363,12 @@ organization filter default all accessible organizations.
   `jitter_seconds: 300`, enabled. Enrollment always queues the immediate
   first inventory regardless of schedule. Cron is validated (5 fields,
   minute/hour/day-of-month/month/day-of-week) and evaluated in the rule
-  timezone; DST is handled by the timezone library. Server materializes due
-  commands under advisory lock with unique `(agent_id, schedule_id,
-  scheduled_for)` and optional jitter; there is no duplicate materialization
-  after restart.
+  timezone; DST is handled by the timezone library. Server materializes the
+  next future occurrence of interval rules only (no catch-up: missed
+  occurrences are not materialized; time/cron rules create no missed
+  occurrences), under advisory lock with unique
+  `(agent_id, schedule_id, scheduled_for)` and optional jitter; there is no
+  duplicate materialization after restart.
 - `GET/PUT /api/v1/agents/policies/{org_id}` — `{auto_create_unrecorded:
   false|true, retention_days: 365}` defaults `false` and `365`; owner/admin
   write, version/request key/audit. `retention_days` accepts an integer from
@@ -591,6 +596,11 @@ details may refine column names without changing contracts):
   manifest; public keys remain in application configuration), audit/retention
   cleanup indexes/functions and MCP integration functions. No private keys in
   DB.
+- **039 `agent_schedule_hardening`**: command expiry under the scheduler
+  advisory lock and idempotent schedule materialization with jitter.
+- **040 `agent_single_snapshot`**: `scheduler_tick` no longer materializes
+  missed occurrences (no catch-up/backlog); interval rules materialize only
+  the next future occurrence.
 
 Core tables and invariants:
 
@@ -749,15 +759,17 @@ Organization lifecycle:
 | Cross-tenant or ACL bypass | other org data/assets/keys | Separate middleware prefixes, explicit org scope, composite integrity checks, RLS forced, SECURITY DEFINER fixed search_path, no direct runtime grants, live membership checks, MCP scope ∩ role, negative API/DB tests. |
 | Host privilege escalation / arbitrary execution | host, data | Fixed command set/no shell, bounded collectors/timeouts, daemon runs unprivileged except narrow update helper which verifies signature/command; no local listener; diagnostics fixed safe fields; no arbitrary paths. |
 | Sensitive data leakage in snapshots/logs | secrets, documents, license keys, PII | Allowlisted collectors, explicit exclusion list, redaction, strict schema/size limits, gzip retention, no license keys/process command lines/arbitrary files; logs/config never contain credential; snapshots not in MCP secret surfaces; backup access controlled. |
-| Availability abuse / queue flooding | server, agent disk, DB | Rate limits enroll/poll/snapshot/import, fixed payload/queue/size limits, command TTL/cancel/supersede, scheduler advisory lock/idempotent unique keys, jitter, bounded backoff <= 5 min, quarantine corrupt local queue, retention cleanup. |
+| Availability abuse / queue flooding | server, agent disk, DB | Rate limits enroll/poll/snapshot/import, fixed payload/size limits, command TTL/cancel/supersede, scheduler advisory lock/idempotent unique keys, jitter, bounded backoff <= 5 min, retention cleanup. |
 | Compromised MIRV server | inventory metadata, integration keys | Agent has no Vault/Runbooks access and stores no update signing key; signed updates limit code injection; fixed commands limit host action; server DB secrets hashed; root/backups protected. Residual: server can read snapshots/commands for its org scope. |
 | MirvMon/namespace collision | joint host operation | Distinct names/paths/services/packages/ports/API/schema/keys; no runtime or remote activation; joint-install test required. |
-| Offline queue loss/corruption | pending snapshots | Durable atomic FIFO on disk with fsync/rename, 0600, size/item cap, quarantine corrupt entries, idempotent retry with persistent sample_id; health file no secrets; test server outage/recovery without duplicates. |
+| Offline snapshot loss/corruption | current snapshot | The agent stores only the single actual snapshot (one snapshot envelope in `queue.json`), replaced atomically via rename (0600, fsync); redelivery repeats the actual snapshot while the server is unreachable and delivers it on recovery; redelivery never creates duplicates by sample_id (idempotent update); no quantity limit and no quarantine; last collection time persists in `last-collection.json`; health file no secrets. |
 | Resource exhaustion via large/weird snapshots | server/DB | Server-side schema/size/string/array limits, 4 MiB JSON cap, compression bomb checks (uncompressed/gzip limits), gzip safe, rate limit, 413/422, bounded recursion, SQL parameterization. |
 
 Residual risks documented: server compromise can read inventory observations
-for its permitted organizations; host compromise can read its own snapshot
-queue/credential until revoked; hardware loss loses unsent local queue;
+for its permitted organizations; host compromise can read its own
+snapshot/credential until revoked; hardware loss loses the local store
+contents (the current snapshot and last collection time are rewritten on
+the next collection).
 offline validation of revoked credentials is not possible, so revoked
 credentials fail on next server contact. No claim of zero-knowledge or
 hardware attestation.
@@ -806,9 +818,10 @@ before an agent release.
 
 - Go unit: strict config/atomic write/ACL; enrollment validation/expiry/
   revocation/binding/rate limit; TLS/redirect/timeout/proxy/User-Agent;
-  durable queue/corruption/backoff/idempotency; command lease/cancel/expiry/
-  dedup after restart; collectors on synthetic fixtures (SMBIOS/DIMM/disk/
-  GPU/NIC/EDID/software/virtualization/placeholders/redaction); schema v1/
+  single-snapshot replacement/redelivery without duplicates; persisted
+  last collection; command lease/cancel/expiry/dedup after restart; collectors
+  on synthetic fixtures (SMBIOS/DIMM/disk/GPU/NIC/EDID/software/
+  virtualization/placeholders/redaction); schema v1/
   golden/limits; offline collect/import; Ed25519/sha256/size/rollback.
 - PostgreSQL integration (isolated PostgreSQL 17/Compose): migrations 035+
   upgrade from v0.4.0-rc.2, checksum/replay, RLS/SECURITY DEFINER grants,
@@ -820,10 +833,11 @@ before an agent release.
 - System/e2e: Linux DEB/RPM/shell install-upgrade-uninstall in isolated
   VM/container; Windows MSI/EXE silent install/service/update/rollback (CI/VM
   including legacy build); joint install with MirvMon Agent on one host;
-  server outage queue recovery without duplicates; first snapshot after
-  enroll; bulk command/cancel/expiry; rotate/revoke; signed update good/bad/
-  rollback; offline JSON import; matching/manual resolve/stock suggestions;
-  browser prototype checks in both themes/locales/mobile/keyboard.
+  server outage redelivery of the current snapshot without duplicates; first
+  snapshot after enroll; bulk command/cancel/expiry; rotate/revoke; signed
+  update good/bad; rollback; offline JSON import; matching/manual resolve/
+  stock suggestions; browser prototype checks in both themes/locales/
+  mobile/keyboard.
 - Documentation/release: install/operations/restore docs, examples, threat
   model review, explicit owner approval; no release or production change
   without owner permission; preview release workflow is manual

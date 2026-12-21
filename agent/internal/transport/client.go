@@ -49,8 +49,8 @@ var (
 	ErrUpdateDownload          = errors.New("update download rejected")
 )
 
-// Outcome determines whether the runner accepts, retries, or quarantines the
-// queue head after a snapshot request.
+// Outcome determines whether the runner accepts, retries, or rejects the
+// snapshot upload.
 type Outcome uint8
 
 const (

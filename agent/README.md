@@ -26,9 +26,10 @@ Implemented:
   exponential backoff capped at 5 minutes.
 - Enrollment exchange from a protected one-time bootstrap file, atomic config
   write and bootstrap deletion only after durable configuration.
-- Durable bounded FIFO snapshot queue with idempotent enqueue, atomic
-  persistence, corrupt-file preservation, permanent-rejection quarantine with
-  secret redaction, and command journal with duplicate replay.
+- Single actual snapshot store: each new snapshot atomically replaces the
+  current one (atomic rename), redelivery of the current snapshot without
+  duplicates by sample_id, persisted last collection time, and command
+  journal with duplicate replay.
 - Bounded, redacted snapshot v1 collectors for Linux (amd64/arm64) and Windows
   (modern and legacy amd64): system/SMBIOS/BIOS/baseboard/chassis, CPU, DIMM,
   disks/volumes, GPUs, NICs, EDID monitors, OS, software, USB/Bluetooth/printer
@@ -70,7 +71,7 @@ runtime integration.
 | Windows install/state | `%ProgramFiles%\MIRV\Agent`, `%ProgramData%\MIRV\Agent` |
 | Windows service | `MirvAgent` |
 | API namespace | `/api/v1/mirv-agent/*` |
-| State files | `queue.json`, `quarantine.json`, `command-journal.json`, `health.json`, `update-state.json` beside `queue_path` |
+| State files | `queue.json` (the single actual snapshot), `last-collection.json`, `command-journal.json`, `health.json`, `update-state.json` beside `queue_path` |
 
 ## Target OS and toolchain baseline
 
@@ -119,15 +120,16 @@ manual (`workflow_dispatch`) and is not triggered by branch pushes.
 ## Tests
 
 Unit tests cover config permissions (`0600`) and Windows ACL compilation,
-strict JSON decoding, atomic replacement, queue bounds/idempotency/corruption/
-quarantine redaction, command journal replay, health/diagnostic redaction,
-transport TLS enforcement, same-origin redirect limits, timeout, backoff,
-response limits, 401/403 negative paths, snapshot status classification,
-enrollment success/failure, collector output, update state/download/version/
-fail-closed manager behavior, runner command/queue/auth flows, and CLI exit
-codes. The Windows ACL test (`internal/config/config_windows_test.go`) is
-build-tagged `windows` and compiled for the Windows targets in CI; runtime
-execution requires a real Windows host.
+strict JSON decoding, atomic replacement, single-snapshot replacement,
+redelivery without duplicates, persisted last collection, command journal
+replay, health/diagnostic redaction, transport TLS enforcement, same-origin
+redirect limits, timeout, backoff, response limits, 401/403 negative paths,
+snapshot status classification, enrollment success/failure, collector
+output, update state/download/version, fail-closed manager behavior, runner
+command/delivery/auth flows, and CLI exit codes. The Windows ACL test
+(`internal/config/config_windows_test.go`) is build-tagged `windows` and
+compiled for the Windows targets in CI; runtime execution requires a real
+Windows host.
 
 ## Configuration
 
@@ -135,7 +137,7 @@ execution requires a real Windows host.
 monitoring/probe settings. Required fields include `server_url` (HTTPS origin,
 or loopback HTTP only for development), `agent_id`, `org_id`, `credential`
 (`mirva_` credential), `queue_path`, `config_revision`, `verify_tls` and
-`enabled`. Optional fields: `department_id`, `location_id`, cached `schedule`,
-`queue_limit` (default 1000) and `log_level` (`debug|info|warn|error`).
+`enabled`. Optional fields: `department_id`, `location_id`, cached `schedule`
+and `log_level` (`debug|info|warn|error`).
 On Unix the file must be owner-only (`0600`); on Windows the protected DACL
 allows only SYSTEM and Administrators.

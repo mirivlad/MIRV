@@ -32,13 +32,13 @@ func testConfig(serverURL string) config.Config {
 		ServerURL: serverURL, AgentID: testAgentID, OrgID: testOrgID,
 		Credential: testCredential, QueuePath: filepath.Join("/tmp", "queue.json"),
 		ConfigRevision: 1, VerifyTLS: true, Enabled: true,
-		QueueLimit: config.DefaultQueueLimit, LogLevel: config.DefaultLogLevel,
+		LogLevel: config.DefaultLogLevel,
 	}
 }
 
 func validRemoteConfigJSON() string {
 	return `{"config_revision":1,"server_time":"2026-12-20T00:00:00Z","schedule":null,"commands":[],"update":null,` +
-		`"limits":{"poll_seconds":60,"snapshot_bytes":4194304,"queue_bytes":67108864,"result_bytes":65536}}`
+		`"limits":{"poll_seconds":60,"snapshot_bytes":4194304,"result_bytes":65536}}`
 }
 
 func TestTLSVerificationIsEnforced(t *testing.T) {

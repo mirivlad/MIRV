@@ -389,7 +389,7 @@ CREATE FUNCTION mirv_agent.agent_config(p_digest bytea,p_since integer)
  IF p_since=ar.config_revision AND jsonb_array_length(cmds)=0 THEN RETURN NULL; END IF;
  sched:=mirv_agent.effective_schedule(ar.agent_id);
  RETURN jsonb_build_object('config_revision',ar.config_revision,'server_time',now_ts,'schedule',sched,'commands',cmds,'update',NULL,
-  'limits',jsonb_build_object('poll_seconds',60,'snapshot_bytes',4194304,'queue_bytes',67108864,'result_bytes',65536));
+  'limits',jsonb_build_object('poll_seconds',60,'snapshot_bytes',4194304,'result_bytes',65536));
  END
 $$;
 CREATE FUNCTION mirv_agent.command_lease_check(p_org uuid,p_agent uuid,p_id uuid,p_lease text,p_lock boolean) RETURNS mirv_agent.commands

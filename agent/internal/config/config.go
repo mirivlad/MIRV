@@ -22,8 +22,7 @@ import (
 )
 
 const (
-	DefaultQueueLimit = 1000
-	DefaultLogLevel   = "info"
+	DefaultLogLevel = "info"
 )
 
 // Config is the validated local configuration used by every agent build.
@@ -39,7 +38,6 @@ type Config struct {
 	ConfigRevision int                `json:"config_revision"`
 	VerifyTLS      bool               `json:"verify_tls"`
 	Enabled        bool               `json:"enabled"`
-	QueueLimit     int                `json:"queue_limit"`
 	LogLevel       string             `json:"log_level"`
 }
 
@@ -57,9 +55,6 @@ func expandEnvironment(value string) string {
 }
 
 func withDefaults(configuration Config) Config {
-	if configuration.QueueLimit == 0 {
-		configuration.QueueLimit = DefaultQueueLimit
-	}
 	if configuration.LogLevel == "" {
 		configuration.LogLevel = DefaultLogLevel
 	}
@@ -89,10 +84,9 @@ func Load(path string) (Config, error) {
 	}
 
 	configuration := Config{
-		VerifyTLS:  true,
-		Enabled:    true,
-		QueueLimit: DefaultQueueLimit,
-		LogLevel:   DefaultLogLevel,
+		VerifyTLS: true,
+		Enabled:   true,
+		LogLevel:  DefaultLogLevel,
 	}
 	decoder := json.NewDecoder(bytes.NewReader(trimmed))
 	decoder.DisallowUnknownFields()
@@ -142,9 +136,6 @@ func (configuration Config) Validate() error {
 	}
 	if !configuration.VerifyTLS && !IsLoopbackHTTP(configuration.ServerURL) {
 		return errors.New("verify_tls=false is only allowed for loopback HTTP")
-	}
-	if configuration.QueueLimit < 1 || configuration.QueueLimit > 10000 {
-		return errors.New("invalid queue limit")
 	}
 	switch configuration.LogLevel {
 	case "debug", "info", "warn", "error":

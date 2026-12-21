@@ -288,7 +288,6 @@ func (command Command) Validate() error {
 type Limits struct {
 	PollSeconds   int `json:"poll_seconds"`
 	SnapshotBytes int `json:"snapshot_bytes"`
-	QueueBytes    int `json:"queue_bytes"`
 	ResultBytes   int `json:"result_bytes"`
 }
 
@@ -296,7 +295,6 @@ type Limits struct {
 func (limits Limits) Validate() error {
 	if limits.PollSeconds < 1 || limits.PollSeconds > 3600 ||
 		limits.SnapshotBytes < 1024 || limits.SnapshotBytes > 16<<20 ||
-		limits.QueueBytes < 1024 || limits.QueueBytes > 1<<30 ||
 		limits.ResultBytes < 256 || limits.ResultBytes > 1<<20 {
 		return ErrInvalidRemoteConfig
 	}

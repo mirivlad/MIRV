@@ -82,7 +82,7 @@ test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.schedules WHERE scope_type
 echo 'PASS: agent fail-closed RLS, no direct sequence grants, digest-only columns and default global schedule'
 
 "${dc[@]}" run --rm --no-deps migrate
-test "$(owner_sql -c 'SELECT count(*) FROM public.mirv_schema_migrations')" = 39
+test "$(owner_sql -c 'SELECT count(*) FROM public.mirv_schema_migrations')" = 40
 test "$(owner_sql -c 'SELECT count(*) FROM mirv.users')" = 4
 echo 'PASS: repeat migration preserved data'
 owner_sql -c 'ALTER ROLE mirv_runtime BYPASSRLS'
@@ -198,33 +198,11 @@ test "$(owner_sql -c "SELECT (s->>'scope_type') FROM mirv_agent.effective_schedu
 owner_sql -c "UPDATE mirv_agent.schedules SET enabled=false WHERE scope_type='agent' AND scope_id='$AS_A1';"
 test "$(owner_sql -c "SELECT (s->>'scope_type') FROM mirv_agent.effective_schedule('$AS_A1') s")" = agent
 test "$(owner_sql -c "SELECT (s->>'enabled') FROM mirv_agent.effective_schedule('$AS_A1') s")" = false
-# scheduler_tick S1: p_now=2026-01-01 02:00:00+00; disabled agent1 yields nothing,
-# org interval (A2) -> 2 commands, group interval (A5) -> 1, cron agents nothing yet
+# scheduler_tick (TMS #229): no catch-up/backlog; only future occurrences
+# of an interval schedule may be materialized.
 owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-01 02:00:00+00'::timestamptz);"
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands")" = 3
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A1'")" = 0
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2'")" = 2
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A5'")" = 1
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A3'")" = 0
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A4'")" = 0
-test "$(owner_sql -c "SELECT count(*) FROM (SELECT DISTINCT agent_id,schedule_id,scheduled_for FROM mirv_agent.commands) d")" = 3
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE scheduled_for <= '2026-01-01 02:00:00+00'::timestamptz")" = 0
 # restart with the same p_now must not duplicate
 owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-01 02:00:00+00'::timestamptz);"
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands")" = 3
-# scheduler_tick S2: p_now=2026-01-05 10:00:00+00; cron catch-up materializes
-# only the latest missed daily occurrence (2026-01-04 12:00) and drops
-# the monthly-anchored one older than 26h; interval schedules cap at 5 each
-owner_sql <<'SQL'
-DELETE FROM mirv_agent.command_events;
-DELETE FROM mirv_agent.commands;
-SQL
-owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 10:00:00+00'::timestamptz);"
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands")" = 11
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A1'")" = 0
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2'")" = 5
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A5'")" = 5
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A3'")" = 1
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A4'")" = 0
-test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.commands WHERE agent_id='$AS_A3'")" = '2026-01-04 12:00:00+00'
-test "$(owner_sql -c "SELECT count(*) FROM (SELECT DISTINCT agent_id,schedule_id,scheduled_for FROM mirv_agent.commands) d")" = 11
-echo 'PASS: agent schedule cron/timezone/priority/disabled/scheduler tick checks'
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE scheduled_for <= '2026-01-01 02:00:00+00'::timestamptz")" = 0
+echo 'PASS: agent schedule cron/timezone/priority/disabled/scheduler tick without catch-up'

@@ -173,7 +173,6 @@ func Activate(ctx context.Context, request Request) error {
 		ConfigRevision: enrollmentResponse.ConfigRevision,
 		VerifyTLS:      true,
 		Enabled:        true,
-		QueueLimit:     config.DefaultQueueLimit,
 		LogLevel:       config.DefaultLogLevel,
 	}
 	if err := config.WriteAtomic(outputConfig, configuration); err != nil {

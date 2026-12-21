@@ -21,8 +21,8 @@ import (
 	"github.com/mirivlad/MIRV/agent/internal/config"
 	"github.com/mirivlad/MIRV/agent/internal/diagnostic"
 	"github.com/mirivlad/MIRV/agent/internal/enroll"
-	"github.com/mirivlad/MIRV/agent/internal/queue"
 	"github.com/mirivlad/MIRV/agent/internal/runner"
+	"github.com/mirivlad/MIRV/agent/internal/snapshot"
 	"github.com/mirivlad/MIRV/agent/internal/transport"
 	"github.com/mirivlad/MIRV/agent/internal/update"
 )
@@ -168,9 +168,9 @@ func executeConfigured(arguments []string, stderr io.Writer) int {
 		}
 		return exitSuccess
 	}
-	persistentQueue, err := queue.Open(configuration.QueuePath, configuration.QueueLimit)
+	persistentSnapshot, err := snapshot.Open(configuration.QueuePath)
 	if err != nil {
-		fmt.Fprintln(stderr, "queue unavailable")
+		fmt.Fprintln(stderr, "snapshot store unavailable")
 		return exitRuntime
 	}
 	api := transport.New(configuration, buildinfo.Version)
@@ -183,7 +183,7 @@ func executeConfigured(arguments []string, stderr io.Writer) int {
 		Arch:             runtime.GOARCH,
 	}
 	agentRunner, err := runner.New(runner.Dependencies{
-		Queue:      persistentQueue,
+		Snapshot:   persistentSnapshot,
 		API:        api,
 		Collector:  collector.New(buildinfo.Version, buildinfo.CollectorVersion),
 		Config:     configuration,

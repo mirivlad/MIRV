@@ -31,7 +31,7 @@ func validTestConfig(t *testing.T, serverURL string) string {
 		ServerURL: serverURL, AgentID: testAgentID, OrgID: testOrgID,
 		Credential: testCredential, QueuePath: filepath.Join(directory, "queue.json"),
 		ConfigRevision: 1, VerifyTLS: true, Enabled: true,
-		QueueLimit: config.DefaultQueueLimit, LogLevel: config.DefaultLogLevel,
+		LogLevel: config.DefaultLogLevel,
 	}
 	if err := config.WriteAtomic(path, configuration); err != nil {
 		t.Fatal(err)

@@ -1,6 +1,6 @@
 // Package runner coordinates configuration polling, fixed command handling,
-// minimal snapshot collection, durable queue delivery and secret-safe health
-// state. It opens no listening socket.
+// minimal snapshot collection, redelivery of the single actual snapshot and
+// secret-safe health state. It opens no listening socket.
 package runner
 
 import (
@@ -18,6 +18,7 @@ import (
 	"github.com/mirivlad/MIRV/agent/internal/diagnostic"
 	"github.com/mirivlad/MIRV/agent/internal/health"
 	"github.com/mirivlad/MIRV/agent/internal/journal"
+	"github.com/mirivlad/MIRV/agent/internal/lastcollection"
 	"github.com/mirivlad/MIRV/agent/internal/protocol"
 	agentSchedule "github.com/mirivlad/MIRV/agent/internal/schedule"
 	"github.com/mirivlad/MIRV/agent/internal/transport"
@@ -30,13 +31,12 @@ var (
 	ErrDisabled        = errors.New("agent disabled")
 )
 
-// Queue is the durable bounded queue boundary.
-type Queue interface {
-	Enqueue([]byte) error
-	Peek() []byte
-	Accept() error
-	Reject(string) error
-	Len() int
+// SnapshotStore is the single-actual-snapshot store boundary. It holds at
+// most one snapshot: a new snapshot atomically replaces the current one.
+type SnapshotStore interface {
+	Current() []byte
+	Replace(raw []byte) error
+	Delete() error
 }
 
 // API is the authenticated agent transport boundary.
@@ -61,7 +61,7 @@ type Updater interface {
 
 // Dependencies are the explicit runtime boundaries.
 type Dependencies struct {
-	Queue      Queue
+	Snapshot   SnapshotStore
 	API        API
 	Collector  HostCollector
 	Config     config.Config
@@ -75,30 +75,32 @@ type Dependencies struct {
 
 // Runner owns one native agent instance.
 type Runner struct {
-	queue          Queue
-	api            API
-	collector      HostCollector
-	config         config.Config
-	configPath     string
-	version        string
-	commit         string
-	artifact       string
-	now            func() time.Time
-	updater        Updater
-	journal        *journal.Journal
-	health         health.Store
-	limits         protocol.Limits
-	startedAt      time.Time
-	lastConfigPull time.Time
-	lastCollection time.Time
-	lastErrors     []protocol.DiagnosticError
-	authPaused     bool
+	store              SnapshotStore
+	api                API
+	collector          HostCollector
+	config             config.Config
+	configPath         string
+	version            string
+	commit             string
+	artifact           string
+	now                func() time.Time
+	updater            Updater
+	journal            *journal.Journal
+	health             health.Store
+	limits             protocol.Limits
+	startedAt          time.Time
+	lastConfigPull     time.Time
+	lastCollection     time.Time
+	lastCollectionPath string
+	deliveryPending    bool
+	lastErrors         []protocol.DiagnosticError
+	authPaused         bool
 }
 
 // New validates dependencies, opens the command journal and clears stale
 // health state.
 func New(dependencies Dependencies) (*Runner, error) {
-	if dependencies.Queue == nil || dependencies.API == nil || dependencies.Collector == nil {
+	if dependencies.Snapshot == nil || dependencies.API == nil || dependencies.Collector == nil {
 		return nil, errors.New("runner dependencies are required")
 	}
 	if err := dependencies.Config.Validate(); err != nil {
@@ -112,8 +114,13 @@ func New(dependencies Dependencies) (*Runner, error) {
 		return nil, err
 	}
 	startedAt := dependencies.Now().UTC()
+	lastCollectionPath := lastcollection.Path(dependencies.Config.QueuePath)
+	lastCollection, err := lastcollection.Load(lastCollectionPath)
+	if err != nil {
+		return nil, err
+	}
 	runner := &Runner{
-		queue:      dependencies.Queue,
+		store:      dependencies.Snapshot,
 		api:        dependencies.API,
 		collector:  dependencies.Collector,
 		config:     dependencies.Config,
@@ -128,12 +135,14 @@ func New(dependencies Dependencies) (*Runner, error) {
 		limits: protocol.Limits{
 			PollSeconds:   60,
 			SnapshotBytes: protocol.MaxSnapshotBytes,
-			QueueBytes:    64 << 20,
 			ResultBytes:   65536,
 		},
-		startedAt:  startedAt,
-		lastErrors: []protocol.DiagnosticError{},
+		startedAt:          startedAt,
+		lastCollection:     lastCollection,
+		lastCollectionPath: lastCollectionPath,
+		lastErrors:         []protocol.DiagnosticError{},
 	}
+	runner.deliveryPending = runner.store.Current() != nil
 	if err := runner.health.Clear(); err != nil {
 		return nil, err
 	}
@@ -141,22 +150,28 @@ func New(dependencies Dependencies) (*Runner, error) {
 }
 
 // Cycle refreshes configuration if due, processes delivered commands, then
-// collects or delivers one queued snapshot.
+// collects or redelivers the current snapshot.
 func (runner *Runner) Cycle(ctx context.Context) error {
 	return runner.cycle(ctx, false)
 }
 
 // Once performs one cycle; forceCollection guarantees one collection when no
-// queued snapshot or inventory command already did work.
+// current snapshot or inventory command already did work.
 func (runner *Runner) Once(ctx context.Context, requireDelivery bool) error {
 	err := runner.cycle(ctx, true)
 	if err != nil && !errors.Is(err, ErrDeliveryPending) {
 		return err
 	}
-	if requireDelivery && runner.queue.Len() > 0 {
+	if requireDelivery && runner.hasPendingDelivery() {
 		return ErrDeliveryPending
 	}
 	return err
+}
+
+// hasPendingDelivery reports whether the current snapshot exists and has not
+// been accepted by the server yet.
+func (runner *Runner) hasPendingDelivery() bool {
+	return runner.store.Current() != nil && runner.deliveryPending
 }
 
 func (runner *Runner) cycle(ctx context.Context, forceCollection bool) error {
@@ -185,8 +200,8 @@ func (runner *Runner) cycle(ctx context.Context, forceCollection bool) error {
 	if runner.authPaused {
 		return ErrAuthentication
 	}
-	if runner.queue.Len() > 0 {
-		if err := runner.flushOne(ctx); err != nil {
+	if runner.hasPendingDelivery() {
+		if err := runner.deliverCurrent(ctx); err != nil {
 			return err
 		}
 		return configErr
@@ -315,26 +330,33 @@ func (runner *Runner) executeCommand(ctx context.Context, command protocol.Comma
 		if err != nil {
 			return "failed", nil, "collection_failed", safeError(err)
 		}
+		if err := runner.store.Replace(raw); err != nil {
+			return "failed", nil, "collection_failed", safeError(err)
+		}
+		if err := runner.markCollection(); err != nil {
+			return "failed", nil, "last_collection_failed", safeError(err)
+		}
+		runner.deliveryPending = true
 		receipt, outcome, err := runner.api.UploadSnapshot(ctx, raw)
-		switch outcome {
-		case transport.Accepted:
-			if err != nil {
-				return "failed", nil, "snapshot_failed", safeError(err)
-			}
-			runner.lastCollection = runner.now().UTC()
+		switch {
+		case outcome == transport.Accepted && err == nil:
+			runner.deliveryPending = false
 			result, _ := json.Marshal(map[string]string{"sample_id": metadata.SampleID, "snapshot_status": receipt.Status})
 			return "succeeded", result, "", ""
-		case transport.Authentication:
+		case outcome == transport.Accepted && err != nil:
+			return "failed", nil, "delivery_pending", safeError(err)
+		case outcome == transport.Authentication:
 			runner.authPaused = true
 			return "failed", nil, "authentication_failed", "authentication failed"
-		case transport.Permanent:
+		case outcome == transport.Permanent:
+			// The server rejected the snapshot: drop it from the store.
+			_ = runner.store.Delete()
+			runner.deliveryPending = false
 			return "failed", nil, "snapshot_rejected", "snapshot rejected"
 		default:
-			if queueErr := runner.queue.Enqueue(raw); queueErr != nil {
-				return "failed", nil, "queue_failed", safeError(queueErr)
-			}
-			runner.lastCollection = runner.now().UTC()
-			return "failed", nil, "delivery_pending", "snapshot queued for delivery"
+			// Delivery stays pending: the snapshot remains the current
+			// one and is redelivered on later cycles.
+			return "failed", nil, "delivery_pending", "snapshot delivery pending"
 		}
 	case "config":
 		result, _ := json.Marshal(map[string]int{"config_revision": runner.config.ConfigRevision})
@@ -452,39 +474,46 @@ func (runner *Runner) collectAndFlush(ctx context.Context) error {
 		runner.writeHealth("collection_error", "collection_failed")
 		return err
 	}
-	if err := runner.queue.Enqueue(raw); err != nil {
-		runner.writeHealth("queue_error", "queue_failed")
+	if err := runner.store.Replace(raw); err != nil {
+		runner.writeHealth("snapshot_store_error", "snapshot_store_failed")
 		return err
 	}
-	runner.lastCollection = runner.now().UTC()
-	runner.writeHealth("queued", "")
-	return runner.flushOne(ctx)
+	if err := runner.markCollection(); err != nil {
+		runner.writeHealth("last_collection_error", "last_collection_failed")
+		return err
+	}
+	// The new current snapshot must be delivered; redelivery attempts
+	// continue until the server accepts it.
+	runner.deliveryPending = true
+	return runner.deliverCurrent(ctx)
 }
 
-func (runner *Runner) flushOne(ctx context.Context) error {
-	raw := runner.queue.Peek()
+// deliverCurrent uploads the current snapshot until the server accepts it.
+// A transient failure keeps the snapshot in the store and reports a pending
+// delivery so the next cycle redelivers the same actual snapshot.
+func (runner *Runner) deliverCurrent(ctx context.Context) error {
+	raw := runner.store.Current()
 	if raw == nil {
 		return nil
 	}
 	_, outcome, err := runner.api.UploadSnapshot(ctx, raw)
-	switch outcome {
-	case transport.Accepted:
-		if err != nil {
-			runner.writeHealth("retrying", diagnostic.Classify(err))
-			return fmt.Errorf("%w: %w", ErrDeliveryPending, err)
-		}
-		if err := runner.queue.Accept(); err != nil {
-			return err
-		}
+	switch {
+	case outcome == transport.Accepted && err == nil:
+		runner.deliveryPending = false
 		runner.writeHealth("accepted", "")
 		return nil
-	case transport.Permanent:
-		if err := runner.queue.Reject("http_permanent"); err != nil {
+	case outcome == transport.Accepted && err != nil:
+		runner.writeHealth("retrying", diagnostic.Classify(err))
+		return fmt.Errorf("%w: %w", ErrDeliveryPending, err)
+	case outcome == transport.Permanent:
+		// The server rejected the snapshot: drop it from the local store.
+		if err := runner.store.Delete(); err != nil {
 			return err
 		}
+		runner.deliveryPending = false
 		runner.writeHealth("rejected", "snapshot_rejected")
 		return nil
-	case transport.Authentication:
+	case outcome == transport.Authentication:
 		runner.authPaused = true
 		runner.writeHealth("authentication_error", diagnostic.AuthenticationError)
 		if err == nil {
@@ -500,6 +529,25 @@ func (runner *Runner) flushOne(ctx context.Context) error {
 	}
 }
 
+// markCollection persists the last collection time.
+func (runner *Runner) markCollection() error {
+	runner.lastCollection = runner.now().UTC()
+	if err := lastcollection.Save(runner.lastCollectionPath, runner.lastCollection); err != nil {
+		return err
+	}
+	return nil
+}
+
+// storeSize returns the number of snapshots retained in the local store.
+// Only one actual snapshot can be stored; a redelivery target counts as
+// one when present.
+func (runner *Runner) storeSize() int {
+	if runner.store.Current() != nil {
+		return 1
+	}
+	return 0
+}
+
 func (runner *Runner) diagnosticsReport(serverReachable bool) protocol.DiagnosticReport {
 	errorsCopy := append([]protocol.DiagnosticError(nil), runner.lastErrors...)
 	if errorsCopy == nil {
@@ -509,7 +557,7 @@ func (runner *Runner) diagnosticsReport(serverReachable bool) protocol.Diagnosti
 		AgentVersion:    runner.version,
 		ConfigHash:      runner.configHash(),
 		ServerReachable: serverReachable,
-		QueueSize:       runner.queue.Len(),
+		QueueSize:       runner.storeSize(),
 		LastErrors:      errorsCopy,
 	}
 }
@@ -539,7 +587,7 @@ func (runner *Runner) writeHealth(state, errorCode string) {
 	status := health.Status{
 		AgentVersion:  runner.version,
 		State:         state,
-		QueueCount:    runner.queue.Len(),
+		QueueCount:    runner.storeSize(),
 		LastErrorCode: errorCode,
 		UpdatedAt:     runner.now().UTC(),
 	}

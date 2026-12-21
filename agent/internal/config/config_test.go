@@ -32,7 +32,6 @@ func validConfig(t *testing.T) Config {
 		ConfigRevision: 1,
 		VerifyTLS:      true,
 		Enabled:        true,
-		QueueLimit:     DefaultQueueLimit,
 		LogLevel:       DefaultLogLevel,
 	}
 }
@@ -113,7 +112,6 @@ func TestValidateRejectsUnsafeConfiguration(t *testing.T) {
 		"bad org id":          func(c *Config) { c.OrgID = "not-a-uuid" },
 		"bad binding":         func(c *Config) { c.DepartmentID = "nope" },
 		"empty queue path":    func(c *Config) { c.QueuePath = " " },
-		"queue limit":         func(c *Config) { c.QueueLimit = 0 },
 		"log level":           func(c *Config) { c.LogLevel = "trace" },
 		"revision":            func(c *Config) { c.ConfigRevision = -1 },
 		"bad schedule": func(c *Config) {
@@ -161,7 +159,7 @@ func TestApplyRemoteUpdatesRevisionAndSchedule(t *testing.T) {
 			IntervalSeconds: &interval, Timezone: "UTC", JitterSeconds: 10, Enabled: true,
 		},
 		Commands: []protocol.Command{},
-		Limits:   protocol.Limits{PollSeconds: 60, SnapshotBytes: 4 << 20, QueueBytes: 64 << 20, ResultBytes: 65536},
+		Limits:   protocol.Limits{PollSeconds: 60, SnapshotBytes: 4 << 20, ResultBytes: 65536},
 	}
 	updated, err := ApplyRemote(configuration, remote)
 	if err != nil {

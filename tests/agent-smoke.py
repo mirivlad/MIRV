@@ -253,6 +253,7 @@ al=admin("/agents?org_id="+orgA)
 assert {x["id"] for x in al} >= {agent1,agent2}
 ad=admin("/agents/"+agent1)
 assert ad["effective_schedule"]["scope_type"]=="global"
+assert isinstance(ad["versions"],list) and len(ad["versions"])>=1
 ah=admin("/agents/"+agent1+"/history")
 assert len(ah)>=1
 ov=admin("/agents/overview?org_id="+orgA)
@@ -289,6 +290,30 @@ expect("/api/v1/agents/schedules",403,"POST",{"scope_type":"global","kind":"time
 sw=admin("/agents/schedules/"+sc["id"]+"/write",200,"POST",{"action":"update","kind":"cron","cron":"0 3 * * *","version":sc["version"],"request_key":rkey("schw")})
 assert sw["kind"]=="cron" and sw["cron"]=="0 3 * * *"
 admin("/agents/schedules/"+sc["id"]+"/write",200,"POST",{"action":"delete","version":sw["version"],"request_key":rkey("schd")})
+# invalid timezone and short cron are rejected by the server-side validator
+expect("/api/v1/agents/schedules",400,"POST",{"scope_type":"org","org_id":orgA,"kind":"time","time_of_day":"04:00","timezone":"Local","request_key":rkey("schtz")},csrf=True,error="invalid_input")
+expect("/api/v1/agents/schedules",400,"POST",{"scope_type":"org","org_id":orgA,"kind":"cron","cron":"0 3 * *","request_key":rkey("schshort")},csrf=True,error="invalid_input")
+expect("/api/v1/agents/schedules",400,"POST",{"scope_type":"org","org_id":orgA,"kind":"time","time_of_day":"04:00","timezone":"Nope/Nope","request_key":rkey("schtz2")},csrf=True,error="invalid_input")
+# a valid cron with the Sunday union (0 and 7) and a non-UTC timezone is accepted
+sc_sun=admin("/agents/schedules",200,"POST",{"scope_type":"org","org_id":orgA,"kind":"cron","cron":"0 3 * * 0","timezone":"Asia/Irkutsk","jitter_seconds":0,"request_key":rkey("schsun")})
+assert sc_sun["kind"]=="cron" and sc_sun["cron"]=="0 3 * * 0" and sc_sun["timezone"]=="Asia/Irkutsk"
+admin("/agents/schedules/"+sc_sun["id"]+"/write",200,"POST",{"action":"delete","version":sc_sun["version"],"request_key":rkey("schsundel")})
+# priority: group (agent1 is a member) beats org/global; agent-level beats group
+gsch=admin("/agents/schedules",200,"POST",{"scope_type":"group","scope_id":g["id"],"org_id":orgA,"kind":"interval","interval_seconds":7200,"timezone":"UTC","enabled":True,"request_key":rkey("schgrp")})
+ad=admin("/agents/"+agent1)
+assert ad["effective_schedule"]["scope_type"]=="group"
+asch=admin("/agents/schedules",200,"POST",{"scope_type":"agent","scope_id":agent1,"org_id":orgA,"kind":"interval","interval_seconds":1800,"timezone":"UTC","enabled":True,"request_key":rkey("schagent")})
+ad=admin("/agents/"+agent1)
+assert ad["effective_schedule"]["scope_type"]=="agent"
+assert ad["effective_schedule"]["interval_seconds"]==1800
+# disabled override: the highest priority disabled schedule still wins
+adow=admin("/agents/schedules/"+asch["id"]+"/write",200,"POST",{"action":"update","enabled":False,"version":asch["version"],"request_key":rkey("schagentoff")})
+assert adow["enabled"] is False
+ad=admin("/agents/"+agent1)
+assert ad["effective_schedule"]["scope_type"]=="agent" and ad["effective_schedule"]["enabled"] is False
+# cleanup the probe schedules
+admin("/agents/schedules/"+asch["id"]+"/write",200,"POST",{"action":"delete","version":adow["version"],"request_key":rkey("schagentdel")})
+admin("/agents/schedules/"+gsch["id"]+"/write",200,"POST",{"action":"delete","version":gsch["version"],"request_key":rkey("schgriddel")})
 print("schedules ok")
 
 # Policy

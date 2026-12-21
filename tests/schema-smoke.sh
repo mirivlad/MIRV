@@ -82,7 +82,7 @@ test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.schedules WHERE scope_type
 echo 'PASS: agent fail-closed RLS, no direct sequence grants, digest-only columns and default global schedule'
 
 "${dc[@]}" run --rm --no-deps migrate
-test "$(owner_sql -c 'SELECT count(*) FROM public.mirv_schema_migrations')" = 38
+test "$(owner_sql -c 'SELECT count(*) FROM public.mirv_schema_migrations')" = 39
 test "$(owner_sql -c 'SELECT count(*) FROM mirv.users')" = 4
 echo 'PASS: repeat migration preserved data'
 owner_sql -c 'ALTER ROLE mirv_runtime BYPASSRLS'
@@ -98,9 +98,133 @@ if "${dc[@]}" run --rm --no-deps migrate; then echo 'Modified migration accepted
 owner_sql -c "UPDATE public.mirv_schema_migrations SET checksum='$checksum' WHERE version=1"
 curl --fail --silent "$base/readyz" >/dev/null
 echo 'PASS: modified migration history rejected by migration and readiness'
-owner_sql -c "INSERT INTO public.mirv_schema_migrations(version,checksum) VALUES(39,'future')"
+owner_sql -c "INSERT INTO public.mirv_schema_migrations(version,checksum) VALUES(40,'future')"
 if "${dc[@]}" run --rm --no-deps migrate; then echo 'Future schema accepted' >&2; exit 1; fi
 test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$base/readyz")" = 503
-owner_sql -c "DELETE FROM public.mirv_schema_migrations WHERE version=39"
+owner_sql -c "DELETE FROM public.mirv_schema_migrations WHERE version=40"
 curl --fail --silent "$base/readyz" >/dev/null
 echo 'PASS: future schema refused by older binary'
+# Agent schedule hardening SQL checks (task 220)
+AS_ORG='40000000-0000-4000-8000-000000000001'
+AS_A1='40000000-0000-4000-8000-000000000002'
+AS_A2='40000000-0000-4000-8000-000000000003'
+AS_A3='40000000-0000-4000-8000-000000000004'
+AS_A4='40000000-0000-4000-8000-000000000005'
+AS_A5='40000000-0000-4000-8000-000000000006'
+AS_G='40000000-0000-4000-8000-000000000007'
+owner_sql <<'SQL'
+INSERT INTO mirv.organizations(id,name) VALUES ('40000000-0000-4000-8000-000000000001','ASChk');
+INSERT INTO mirv_agent.agents(id,org_id,hostname,os,arch,agent_version,capabilities,enrolled_at) VALUES
+ ('40000000-0000-4000-8000-000000000002','40000000-0000-4000-8000-000000000001','as-a1','linux','amd64','1.0.0','[]'::jsonb,'2026-01-01 00:00:00+00'::timestamptz),
+ ('40000000-0000-4000-8000-000000000003','40000000-0000-4000-8000-000000000001','as-a2','linux','amd64','1.0.0','[]'::jsonb,'2026-01-01 00:00:00+00'::timestamptz),
+ ('40000000-0000-4000-8000-000000000004','40000000-0000-4000-8000-000000000001','as-a3','linux','amd64','1.0.0','[]'::jsonb,'2026-01-01 00:00:00+00'::timestamptz),
+ ('40000000-0000-4000-8000-000000000005','40000000-0000-4000-8000-000000000001','as-a4','linux','amd64','1.0.0','[]'::jsonb,'2026-01-01 00:00:00+00'::timestamptz),
+ ('40000000-0000-4000-8000-000000000006','40000000-0000-4000-8000-000000000001','as-a5','linux','amd64','1.0.0','[]'::jsonb,'2026-01-01 00:00:00+00'::timestamptz)
+ON CONFLICT (id) DO NOTHING;
+INSERT INTO mirv_agent.groups(id,org_id,name,description) VALUES ('40000000-0000-4000-8000-000000000007','40000000-0000-4000-8000-000000000001','ASChkGroup','')
+ON CONFLICT (id) DO NOTHING;
+INSERT INTO mirv_agent.group_members(agent_id,org_id,group_id) VALUES
+ ('40000000-0000-4000-8000-000000000002','40000000-0000-4000-8000-000000000001','40000000-0000-4000-8000-000000000007'),
+ ('40000000-0000-4000-8000-000000000006','40000000-0000-4000-8000-000000000001','40000000-0000-4000-8000-000000000007')
+ON CONFLICT DO NOTHING;
+INSERT INTO mirv_agent.schedules(scope_type,scope_id,org_id,kind,interval_seconds,time_of_day,cron_expr,timezone,jitter_seconds,enabled) VALUES
+ ('org','40000000-0000-4000-8000-000000000001','40000000-0000-4000-8000-000000000001','interval',3600,NULL,NULL,'UTC',0,true),
+ ('group','40000000-0000-4000-8000-000000000007','40000000-0000-4000-8000-000000000001','interval',7200,NULL,NULL,'UTC',0,true),
+ ('agent','40000000-0000-4000-8000-000000000002','40000000-0000-4000-8000-000000000001','interval',1800,NULL,NULL,'UTC',0,true),
+ ('agent','40000000-0000-4000-8000-000000000004','40000000-0000-4000-8000-000000000001','cron',NULL,NULL,'0 12 * * *','UTC',0,true),
+ ('agent','40000000-0000-4000-8000-000000000005','40000000-0000-4000-8000-000000000001','cron',NULL,NULL,'0 12 1 * *','UTC',0,true)
+ON CONFLICT DO NOTHING;
+SQL
+# a freshly enrolled agent is never_seen until its first authenticated poll
+test "$(owner_sql -c "SELECT (mirv_agent.core_json('$AS_A1')::jsonb->>'status')")" = never_seen
+# cron_valid matrix
+test "$(owner_sql -c "SELECT mirv_agent.cron_valid('0 3 * * *')")" = t
+test "$(owner_sql -c "SELECT mirv_agent.cron_valid('*/5 * * * *')")" = t
+test "$(owner_sql -c "SELECT mirv_agent.cron_valid('0 3 * * 0')")" = t
+test "$(owner_sql -c "SELECT mirv_agent.cron_valid('0 3 * * 7')")" = t
+test "$(owner_sql -c "SELECT mirv_agent.cron_valid('1-5 9-17 * * *')")" = t
+test "$(owner_sql -c "SELECT mirv_agent.cron_valid('bad')")" = f
+test "$(owner_sql -c "SELECT mirv_agent.cron_valid('60 * * * *')")" = f
+test "$(owner_sql -c "SELECT mirv_agent.cron_valid('* * * *')")" = f
+test "$(owner_sql -c "SELECT mirv_agent.cron_valid('*/0 * * * *')")" = f
+test "$(owner_sql -c "SELECT mirv_agent.cron_valid('5-1 * * * *')")" = f
+test "$(owner_sql -c "SELECT mirv_agent.cron_valid('0 0 * * 8')")" = f
+test "$(owner_sql -c "SELECT mirv_agent.cron_valid('')")" = f
+# timezone_valid matrix
+test "$(owner_sql -c "SELECT mirv_agent.timezone_valid('UTC')")" = t
+test "$(owner_sql -c "SELECT mirv_agent.timezone_valid('Asia/Irkutsk')")" = t
+test "$(owner_sql -c "SELECT mirv_agent.timezone_valid('Local')")" = f
+test "$(owner_sql -c "SELECT mirv_agent.timezone_valid('Nope/Nope')")" = f
+test "$(owner_sql -c "SELECT mirv_agent.timezone_valid('')")" = f
+test "$(owner_sql -c "SELECT mirv_agent.timezone_valid('/etc')")" = f
+# cron_match Sunday union (2026-01-04 is Sunday)
+test "$(owner_sql -c "SELECT mirv_agent.cron_match('0 12 * * 0','2026-01-04 12:00:00+00'::timestamptz,'UTC')")" = t
+test "$(owner_sql -c "SELECT mirv_agent.cron_match('0 12 * * 1','2026-01-04 12:00:00+00'::timestamptz,'UTC')")" = f
+test "$(owner_sql -c "SELECT mirv_agent.cron_match('0 12 * * 7','2026-01-04 12:00:00+00'::timestamptz,'UTC')")" = t
+test "$(owner_sql -c "SELECT mirv_agent.cron_match('0 12 * * 0','2026-01-05 12:00:00+00'::timestamptz,'UTC')")" = f
+# cron_prev
+test "$(owner_sql -c "SELECT (mirv_agent.cron_prev('0 12 * * *','2026-01-04 15:00:00+00'::timestamptz,'UTC') = '2026-01-04 12:00:00+00'::timestamptz)")" = t
+test "$(owner_sql -c "SELECT (mirv_agent.cron_prev('0 12 * * *','2026-01-04 08:00:00+00'::timestamptz,'UTC') = '2026-01-03 12:00:00+00'::timestamptz)")" = t
+test "$(owner_sql -c "SELECT (mirv_agent.cron_prev('30 9 * * *','2026-01-04 08:00:00+00'::timestamptz,'UTC') = '2026-01-03 09:30:00+00'::timestamptz)")" = t
+# strict trigger rejects invalid cron/timezone and unknown scope
+owner_sql <<'SQL'
+DO $$ BEGIN
+  INSERT INTO mirv_agent.schedules(scope_type,scope_id,org_id,kind,cron_expr,timezone,jitter_seconds,enabled)
+  VALUES('global',NULL,NULL,'cron','bad cron','UTC',0,true);
+  RAISE EXCEPTION 'invalid cron accepted';
+EXCEPTION WHEN OTHERS THEN NULL;
+END $$;
+DO $$ BEGIN
+  INSERT INTO mirv_agent.schedules(scope_type,scope_id,org_id,kind,time_of_day,timezone,jitter_seconds,enabled)
+  VALUES('global',NULL,NULL,'time','03:00','Local',0,true);
+  RAISE EXCEPTION 'invalid timezone accepted';
+EXCEPTION WHEN OTHERS THEN NULL;
+END $$;
+DO $$ BEGIN
+  INSERT INTO mirv_agent.schedules(scope_type,scope_id,org_id,kind,time_of_day,timezone,jitter_seconds,enabled)
+  VALUES('group','00000000-0000-0000-0000-000000000000','40000000-0000-4000-8000-000000000001','time','03:00','UTC',0,true);
+  RAISE EXCEPTION 'invalid scope accepted';
+EXCEPTION WHEN OTHERS THEN NULL;
+END $$;
+SQL
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.schedules WHERE cron_expr='bad cron' OR timezone='Local'")" = 0
+# priority: agent > group > org > global
+test "$(owner_sql -c "SELECT (s->>'scope_type') FROM mirv_agent.effective_schedule('$AS_A1') s")" = agent
+test "$(owner_sql -c "SELECT (s->>'interval_seconds') FROM mirv_agent.effective_schedule('$AS_A1') s")" = 1800
+test "$(owner_sql -c "SELECT (s->>'scope_type') FROM mirv_agent.effective_schedule('$AS_A5') s")" = group
+test "$(owner_sql -c "SELECT (s->>'interval_seconds') FROM mirv_agent.effective_schedule('$AS_A5') s")" = 7200
+test "$(owner_sql -c "SELECT (s->>'scope_type') FROM mirv_agent.effective_schedule('$AS_A2') s")" = org
+# disabled override: highest priority disabled still wins
+owner_sql -c "UPDATE mirv_agent.schedules SET enabled=false WHERE scope_type='agent' AND scope_id='$AS_A1';"
+test "$(owner_sql -c "SELECT (s->>'scope_type') FROM mirv_agent.effective_schedule('$AS_A1') s")" = agent
+test "$(owner_sql -c "SELECT (s->>'enabled') FROM mirv_agent.effective_schedule('$AS_A1') s")" = false
+# scheduler_tick S1: p_now=2026-01-01 02:00:00+00; disabled agent1 yields nothing,
+# org interval (A2) -> 2 commands, group interval (A5) -> 1, cron agents nothing yet
+owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-01 02:00:00+00'::timestamptz);"
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands")" = 3
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A1'")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2'")" = 2
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A5'")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A3'")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A4'")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM (SELECT DISTINCT agent_id,schedule_id,scheduled_for FROM mirv_agent.commands) d")" = 3
+# restart with the same p_now must not duplicate
+owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-01 02:00:00+00'::timestamptz);"
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands")" = 3
+# scheduler_tick S2: p_now=2026-01-05 10:00:00+00; cron catch-up materializes
+# only the latest missed daily occurrence (2026-01-04 12:00) and drops
+# the monthly-anchored one older than 26h; interval schedules cap at 5 each
+owner_sql <<'SQL'
+DELETE FROM mirv_agent.command_events;
+DELETE FROM mirv_agent.commands;
+SQL
+owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 10:00:00+00'::timestamptz);"
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands")" = 11
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A1'")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2'")" = 5
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A5'")" = 5
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A3'")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A4'")" = 0
+test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.commands WHERE agent_id='$AS_A3'")" = '2026-01-04 12:00:00+00'
+test "$(owner_sql -c "SELECT count(*) FROM (SELECT DISTINCT agent_id,schedule_id,scheduled_for FROM mirv_agent.commands) d")" = 11
+echo 'PASS: agent schedule cron/timezone/priority/disabled/scheduler tick checks'

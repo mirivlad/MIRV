@@ -19,6 +19,7 @@ import (
 	"github.com/mirivlad/MIRV/agent/internal/health"
 	"github.com/mirivlad/MIRV/agent/internal/journal"
 	"github.com/mirivlad/MIRV/agent/internal/protocol"
+	agentSchedule "github.com/mirivlad/MIRV/agent/internal/schedule"
 	"github.com/mirivlad/MIRV/agent/internal/transport"
 	"github.com/mirivlad/MIRV/agent/internal/update"
 )
@@ -162,6 +163,7 @@ func (runner *Runner) cycle(ctx context.Context, forceCollection bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	var configErr error
 	if runner.configDue() {
 		runner.lastConfigPull = runner.now().UTC()
 		if err := runner.refreshConfig(ctx); err != nil {
@@ -171,7 +173,9 @@ func (runner *Runner) cycle(ctx context.Context, forceCollection bool) error {
 				return fmt.Errorf("%w: %w", ErrAuthentication, err)
 			}
 			runner.writeHealth("retrying", diagnostic.Classify(err))
-			return err
+			// Keep the cached schedule active as a fallback while the server
+			// is unreachable instead of dropping scheduled collection.
+			configErr = err
 		}
 	}
 	if !runner.config.Enabled {
@@ -182,12 +186,18 @@ func (runner *Runner) cycle(ctx context.Context, forceCollection bool) error {
 		return ErrAuthentication
 	}
 	if runner.queue.Len() > 0 {
-		return runner.flushOne(ctx)
+		if err := runner.flushOne(ctx); err != nil {
+			return err
+		}
+		return configErr
 	}
 	if forceCollection || runner.collectionDue() {
-		return runner.collectAndFlush(ctx)
+		if err := runner.collectAndFlush(ctx); err != nil {
+			return err
+		}
+		return configErr
 	}
-	return nil
+	return configErr
 }
 
 // Run loops until context cancellation and never listens on a port.
@@ -568,16 +578,52 @@ func (runner *Runner) configDue() bool {
 	return runner.now().UTC().Sub(runner.lastConfigPull) >= time.Duration(seconds)*time.Second
 }
 
+func (runner *Runner) scheduleSpec() (agentSchedule.Spec, bool) {
+	schedule := runner.config.Schedule
+	if schedule == nil {
+		return agentSchedule.Spec{}, false
+	}
+	spec := agentSchedule.Spec{
+		ID:            schedule.ID,
+		ScopeType:     schedule.ScopeType,
+		AgentID:       runner.config.AgentID,
+		Kind:          schedule.Kind,
+		Timezone:      schedule.Timezone,
+		JitterSeconds: schedule.JitterSeconds,
+		Enabled:       schedule.Enabled,
+	}
+	if schedule.ScopeID != nil {
+		spec.ScopeID = *schedule.ScopeID
+	}
+	if schedule.IntervalSeconds != nil {
+		spec.IntervalSeconds = *schedule.IntervalSeconds
+	}
+	if schedule.TimeOfDay != nil {
+		spec.TimeOfDay = *schedule.TimeOfDay
+	}
+	if schedule.Cron != nil {
+		spec.Cron = *schedule.Cron
+	}
+	return spec, true
+}
+
 func (runner *Runner) collectionDue() bool {
+	now := runner.now().UTC()
+	spec, hasSchedule := runner.scheduleSpec()
+	if !hasSchedule {
+		if runner.lastCollection.IsZero() {
+			return true
+		}
+		return now.Sub(runner.lastCollection) >= 24*time.Hour
+	}
+	if !spec.Enabled {
+		return false
+	}
 	if runner.lastCollection.IsZero() {
 		return true
 	}
-	interval := 24 * time.Hour
-	if runner.config.Schedule != nil && runner.config.Schedule.Enabled && runner.config.Schedule.Kind == "interval" &&
-		runner.config.Schedule.IntervalSeconds != nil && *runner.config.Schedule.IntervalSeconds > 0 {
-		interval = time.Duration(*runner.config.Schedule.IntervalSeconds) * time.Second
-	}
-	return runner.now().UTC().Sub(runner.lastCollection) >= interval
+	due, err := spec.Due(now, runner.lastCollection)
+	return err == nil && due
 }
 
 func (runner *Runner) pollDelay() time.Duration {

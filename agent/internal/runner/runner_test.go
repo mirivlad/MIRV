@@ -15,6 +15,7 @@ import (
 	"github.com/mirivlad/MIRV/agent/internal/health"
 	"github.com/mirivlad/MIRV/agent/internal/protocol"
 	"github.com/mirivlad/MIRV/agent/internal/queue"
+	agentSchedule "github.com/mirivlad/MIRV/agent/internal/schedule"
 	"github.com/mirivlad/MIRV/agent/internal/transport"
 	"github.com/mirivlad/MIRV/agent/internal/update"
 )
@@ -497,6 +498,134 @@ func TestDisabledAgentDoesNotCollectOrDeliver(t *testing.T) {
 	status, err := health.New(environment.config.QueuePath).Read()
 	if err != nil || status.State != "disabled" {
 		t.Fatalf("health = %+v, %v", status, err)
+	}
+}
+
+func TestIntervalScheduleFallbackCollectsWhileServerUnavailable(t *testing.T) {
+	interval := 300
+	environment := newEnvironment(t, func(configuration *config.Config) {
+		configuration.Schedule = &protocol.Schedule{
+			ID: testCommandID, ScopeType: "agent", Kind: "interval",
+			IntervalSeconds: &interval, Timezone: "UTC", Enabled: true,
+		}
+	}, nil, nil)
+	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return protocol.RemoteConfig{}, false, errors.New("network down")
+	}
+	if err := environment.runner.Cycle(context.Background()); err == nil {
+		t.Fatal("expected refresh error while server is unavailable")
+	}
+	if len(environment.api.uploads) != 1 || environment.queue.Len() != 0 {
+		t.Fatalf("fallback collection uploads=%d queue=%d", len(environment.api.uploads), environment.queue.Len())
+	}
+	environment.now = environment.now.Add(299 * time.Second)
+	if err := environment.runner.Cycle(context.Background()); err == nil {
+		t.Fatal("expected refresh error")
+	}
+	if len(environment.api.uploads) != 1 {
+		t.Fatal("fallback collected before cached interval elapsed")
+	}
+	environment.now = environment.now.Add(time.Second)
+	if err := environment.runner.Cycle(context.Background()); err != nil {
+		t.Fatalf("cycle at interval due without config poll: %v", err)
+	}
+	if len(environment.api.uploads) != 2 {
+		t.Fatalf("fallback did not collect at cached interval: uploads=%d", len(environment.api.uploads))
+	}
+}
+
+func TestDisabledScheduleOverrideSuppressesFallbackCollection(t *testing.T) {
+	interval := 60
+	scopeID := testOrgID
+	environment := newEnvironment(t, func(configuration *config.Config) {
+		configuration.Schedule = &protocol.Schedule{
+			ID: testCommandID, ScopeType: "org", ScopeID: &scopeID, Kind: "interval",
+			IntervalSeconds: &interval, Timezone: "UTC", Enabled: false,
+		}
+	}, nil, nil)
+	if err := environment.runner.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(environment.api.uploads) != 0 || environment.queue.Len() != 0 {
+		t.Fatalf("disabled schedule collected: uploads=%d queue=%d", len(environment.api.uploads), environment.queue.Len())
+	}
+}
+
+func TestCachedRemoteCronScheduleFallbackAndJitter(t *testing.T) {
+	environment := newEnvironment(t, nil, nil, nil)
+	cron := "0 0 * * *"
+	jitter := 120
+	scopeID := testOrgID
+	remote := remoteConfig(2)
+	remote.Schedule = &protocol.Schedule{
+		ID: testCommandID, ScopeType: "org", ScopeID: &scopeID, Kind: "cron",
+		Cron: &cron, Timezone: "Europe/Moscow", JitterSeconds: jitter, Enabled: true,
+	}
+	var failPull bool
+	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		if failPull {
+			return protocol.RemoteConfig{}, false, errors.New("server down")
+		}
+		return remote, true, nil
+	}
+	if err := environment.runner.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(environment.api.uploads) != 1 {
+		t.Fatalf("initial collection uploads=%d", len(environment.api.uploads))
+	}
+	persisted, err := config.Load(filepath.Join(filepath.Dir(environment.config.QueuePath), "config.json"))
+	if err != nil || persisted.Schedule == nil || persisted.Schedule.Kind != "cron" || *persisted.Schedule.Cron != cron {
+		t.Fatalf("cached schedule not persisted: %+v, %v", persisted.Schedule, err)
+	}
+	// 1970-01-02 00:00 MSK = 1970-01-01 21:00 UTC.
+	candidate := time.Date(1970, 1, 1, 21, 0, 0, 0, time.UTC)
+	spec := agentSchedule.Spec{
+		ID: testCommandID, ScopeType: "org", ScopeID: testOrgID, AgentID: testAgentID,
+		Kind: "cron", Cron: cron, Timezone: "Europe/Moscow", JitterSeconds: jitter, Enabled: true,
+	}
+	jitterDelay := spec.Jitter(candidate)
+	failPull = true
+	environment.now = candidate.Add(jitterDelay - time.Second)
+	if environment.runner.collectionDue() {
+		t.Fatal("cron fallback due before deterministic jitter elapsed")
+	}
+	environment.now = candidate.Add(jitterDelay)
+	if !environment.runner.collectionDue() {
+		t.Fatal("cron fallback not due after deterministic jitter elapsed")
+	}
+	if err := environment.runner.Cycle(context.Background()); err == nil {
+		t.Fatal("expected refresh error while server is unavailable")
+	}
+	if len(environment.api.uploads) != 2 {
+		t.Fatalf("cron fallback did not collect: uploads=%d", len(environment.api.uploads))
+	}
+}
+
+func TestTimeScheduleUsesTimezone(t *testing.T) {
+	timeOfDay := "03:00"
+	environment := newEnvironment(t, func(configuration *config.Config) {
+		configuration.Schedule = &protocol.Schedule{
+			ID: testCommandID, ScopeType: "global", Kind: "time",
+			TimeOfDay: &timeOfDay, Timezone: "Europe/Moscow", JitterSeconds: 0, Enabled: true,
+		}
+	}, nil, nil)
+	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return protocol.RemoteConfig{}, false, errors.New("network down")
+	}
+	// 2026-12-19 04:00 Europe/Moscow (01:00 UTC): the next run is Dec 20
+	// 03:00 Europe/Moscow = 2026-12-20 00:00 UTC.
+	environment.now = time.Date(2026, 12, 19, 1, 0, 0, 0, time.UTC)
+	if err := environment.runner.Cycle(context.Background()); err == nil {
+		t.Fatal("expected refresh error")
+	}
+	environment.now = time.Date(2026, 12, 19, 23, 59, 59, 0, time.UTC)
+	if environment.runner.collectionDue() {
+		t.Fatal("time schedule due at 02:59:59 Europe/Moscow")
+	}
+	environment.now = time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+	if !environment.runner.collectionDue() {
+		t.Fatal("time schedule not due at 03:00 Europe/Moscow")
 	}
 }
 

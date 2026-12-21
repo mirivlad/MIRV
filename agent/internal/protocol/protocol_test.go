@@ -84,6 +84,22 @@ func TestScheduleValidation(t *testing.T) {
 	if cron.Validate() == nil {
 		t.Fatal("invalid cron accepted")
 	}
+	for _, expression := range []string{"60 * * * *", "* 24 * * *", "* * * * 8", "5-2 * * * *", "*/0 * * * *"} {
+		cron.Cron = &expression
+		if cron.Validate() == nil {
+			t.Fatalf("out-of-range cron accepted: %q", expression)
+		}
+	}
+	validCron := "*/15 0-23/2 1,15 1-12 5-7"
+	cron.Cron = &validCron
+	if err := cron.Validate(); err != nil {
+		t.Fatalf("valid ranged cron rejected: %v", err)
+	}
+	badZone := cron
+	badZone.Timezone = "Mars/Olympus"
+	if badZone.Validate() == nil {
+		t.Fatal("invalid timezone accepted")
+	}
 }
 
 func TestCommandValidation(t *testing.T) {

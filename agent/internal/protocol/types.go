@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	agentSchedule "github.com/mirivlad/MIRV/agent/internal/schedule"
 )
 
 const (
@@ -171,17 +173,13 @@ func (schedule Schedule) Validate() error {
 			return ErrInvalidSchedule
 		}
 	case "cron":
-		if schedule.Cron == nil {
-			return ErrInvalidSchedule
-		}
-		fields := strings.Fields(*schedule.Cron)
-		if len(fields) != 5 || len(*schedule.Cron) > 128 {
+		if schedule.Cron == nil || agentSchedule.ValidateCron(*schedule.Cron) != nil {
 			return ErrInvalidSchedule
 		}
 	default:
 		return ErrInvalidSchedule
 	}
-	if schedule.Timezone == "" || len(schedule.Timezone) > 64 || strings.ContainsAny(schedule.Timezone, "\x00\r\n\t") {
+	if !agentSchedule.ValidTimezone(schedule.Timezone) {
 		return ErrInvalidSchedule
 	}
 	if schedule.JitterSeconds < 0 || schedule.JitterSeconds > 3600 {

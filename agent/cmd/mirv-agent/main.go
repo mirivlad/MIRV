@@ -105,7 +105,7 @@ func executeCollect(arguments []string, stdout, stderr io.Writer) int {
 		_, _ = stdout.Write([]byte("\n"))
 		return exitSuccess
 	}
-	if err := atomicfile.Write(filepath.Clean(*outputPath), append(raw, '\n'), 0600); err != nil {
+	if err := atomicfile.Write(filepath.Clean(*outputPath), append(raw, '\n'), 0600); err != nil && !atomicfile.Committed(err) {
 		fmt.Fprintln(stderr, "snapshot output failed")
 		return exitRuntime
 	}

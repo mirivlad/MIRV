@@ -331,5 +331,8 @@ func WriteConfigAtomic(path string, configuration config.Config) error {
 	if err != nil {
 		return errors.New("encode configuration failed")
 	}
-	return atomicfile.Write(path, encoded, 0600)
+	if err := atomicfile.Write(path, encoded, 0600); err != nil && !atomicfile.Committed(err) {
+		return err
+	}
+	return nil
 }

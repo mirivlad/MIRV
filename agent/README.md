@@ -27,13 +27,17 @@ Implemented:
 - Enrollment exchange from a protected one-time bootstrap file, atomic config
   write and bootstrap deletion only after durable configuration.
 - Single actual snapshot store: each new snapshot atomically replaces the
-  current one (disk write/delete completes before memory changes, atomic
-  rename, 0600), pending delivery never blocks a due collection and a new
-  snapshot replaces the pending one, legacy FIFO `queue.json` arrays migrate
-  atomically to the newest snapshot, redelivery of the current snapshot
-  without duplicates by sample_id, negotiated snapshot/result limits
-  enforced locally, persisted last collection time, and command journal with
-  duplicate replay.
+  current one (atomic rename is the commit point; pre-commit failures keep
+  the previous snapshot, post-commit sync warnings are applied and reported
+  so memory and disk never diverge, 0600), pending delivery never blocks a
+  due collection and a new snapshot replaces the pending one, legacy FIFO
+  `queue.json` arrays migrate atomically to the newest snapshot, confirmed
+  delivery is persisted by sample_id and digest in `snapshot-delivery.json`
+  so restart does not re-upload a confirmed snapshot while undelivered
+  snapshots are redelivered with the same sample_id, mandatory `Once`
+  succeeds only after confirmed acceptance, negotiated snapshot/result limits
+  are enforced locally, persisted last collection time, and command journal
+  with duplicate replay.
 - Bounded, redacted snapshot v1 collectors for Linux (amd64/arm64) and Windows
   (modern and legacy amd64): system/SMBIOS/BIOS/baseboard/chassis, CPU, DIMM,
   disks/volumes, GPUs, NICs, EDID monitors, OS, software, USB/Bluetooth/printer
@@ -75,7 +79,7 @@ runtime integration.
 | Windows install/state | `%ProgramFiles%\MIRV\Agent`, `%ProgramData%\MIRV\Agent` |
 | Windows service | `MirvAgent` |
 | API namespace | `/api/v1/mirv-agent/*` |
-| State files | `queue.json` (the single actual snapshot; a legacy FIFO JSON array is migrated to the newest snapshot), `last-collection.json`, `command-journal.json`, `health.json`, `update-state.json` beside `queue_path` |
+| State files | `queue.json` (the single actual snapshot; a legacy FIFO JSON array is migrated to the newest snapshot), `last-collection.json`, `snapshot-delivery.json` (confirmed delivery keyed by sample_id and digest), `command-journal.json`, `health.json`, `update-state.json` beside `queue_path` |
 
 ## Target OS and toolchain baseline
 
@@ -124,13 +128,17 @@ manual (`workflow_dispatch`) and is not triggered by branch pushes.
 ## Tests
 
 Unit tests cover config permissions (`0600`) and Windows ACL compilation,
-strict JSON decoding plus legacy `queue_limit` acceptance, atomic replacement,
+strict JSON decoding plus legacy `queue_limit` acceptance, atomic replacement
+with pre-commit/post-commit failure injection and real-file-change checks,
 single-snapshot replacement with fault injection (disk write/delete failures)
 and legacy FIFO JSON-array migration, pending delivery not blocking due
 collection, multi-day offline/restart recovery delivering only the latest
-snapshot, redelivery/duplicate receipts without duplicate sample_id or
-duplicate collection for one scheduled command, negotiated snapshot/result
-limits, persisted last collection with failure consistency, command journal
+snapshot, persisted delivery state across restart/crash/replacement with no
+re-upload of confirmed snapshots, mandatory `Once` rejecting permanent/local
+limit/inventory failures, redelivery/duplicate receipts without duplicate
+sample_id or duplicate collection for one scheduled command, negotiated
+snapshot/result limits, persisted last collection with failure consistency
+including committed warnings, command journal
 replay, health/diagnostic redaction, transport TLS enforcement, same-origin
 redirect limits, timeout, backoff, response limits, 401/403 negative paths,
 snapshot status classification, enrollment success/failure, collector

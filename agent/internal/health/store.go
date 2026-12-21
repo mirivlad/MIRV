@@ -53,7 +53,7 @@ func (store Store) Write(status Status) error {
 	if err != nil {
 		return fmt.Errorf("encode health status: %w", err)
 	}
-	if err := atomicfile.Write(store.path, contents, 0600); err != nil {
+	if err := atomicfile.Write(store.path, contents, 0600); err != nil && !atomicfile.Committed(err) {
 		return fmt.Errorf("write health status: %w", err)
 	}
 	return nil

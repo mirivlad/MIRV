@@ -8,16 +8,24 @@ import (
 	"path/filepath"
 )
 
+// replace is the atomic commit point. It only renames the prepared temporary
+// file; the parent directory is synced separately after the commit.
 func replace(temporaryPath, destination string) error {
 	if err := os.Rename(temporaryPath, destination); err != nil {
 		return fmt.Errorf("replace destination: %w", err)
 	}
-	directory, err := os.Open(filepath.Dir(destination))
+	return nil
+}
+
+// syncDirectory makes the rename durable. A failure here happens after the
+// commit point and is reported as a post-commit warning.
+func syncDirectory(directory string) error {
+	handle, err := os.Open(filepath.Clean(directory))
 	if err != nil {
 		return fmt.Errorf("open parent directory: %w", err)
 	}
-	defer directory.Close()
-	if err := directory.Sync(); err != nil {
+	defer handle.Close()
+	if err := handle.Sync(); err != nil {
 		return fmt.Errorf("sync parent directory: %w", err)
 	}
 	return nil

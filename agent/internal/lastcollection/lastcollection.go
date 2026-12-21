@@ -51,3 +51,10 @@ func Save(path string, last time.Time) error {
 	}
 	return nil
 }
+
+// Committed reports whether err was returned after the last-collection file
+// was already replaced. The saved time is visible and the caller must update
+// its in-memory copy.
+func Committed(err error) bool {
+	return atomicfile.Committed(err)
+}

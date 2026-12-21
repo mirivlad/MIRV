@@ -190,7 +190,10 @@ func (store Store) write(record Record) error {
 	if err != nil {
 		return fmt.Errorf("encode update state: %w", err)
 	}
-	return atomicfile.Write(store.path, contents, 0600)
+	if err := atomicfile.Write(store.path, contents, 0600); err != nil && !atomicfile.Committed(err) {
+		return err
+	}
+	return nil
 }
 
 func isTerminal(state string) bool {

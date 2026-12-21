@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mirivlad/MIRV/agent/internal/atomicfile"
 	"github.com/mirivlad/MIRV/agent/internal/protocol"
 )
 
@@ -378,6 +379,196 @@ func TestOpenRejectsCorruptOrOversizedSingleObject(t *testing.T) {
 			}
 			if string(preserved) != string(contents) {
 				t.Fatal("invalid store object was modified")
+			}
+		})
+	}
+}
+
+func TestDeliveredStatePersistsAcrossReopenAndReplacementClearsIt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "queue.json")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := newStoreSnapshot(t, testStoreSampleID)
+	if err := store.Replace(first); err != nil {
+		t.Fatal(err)
+	}
+	if store.Delivered() {
+		t.Fatal("new snapshot marked delivered before upload")
+	}
+	if err := store.MarkDelivered(testStoreSampleID); err != nil {
+		t.Fatal(err)
+	}
+	if !store.Delivered() {
+		t.Fatal("confirmed snapshot not marked delivered")
+	}
+	if _, err := os.Stat(DeliveryPath(path)); err != nil {
+		t.Fatalf("delivery state not persisted: %v", err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reopened.Delivered() {
+		t.Fatal("confirmed delivery lost across restart")
+	}
+	second := newStoreSnapshot(t, "99999999-9999-4999-8999-999999999999")
+	if err := reopened.Replace(second); err != nil {
+		t.Fatal(err)
+	}
+	if reopened.Delivered() {
+		t.Fatal("replacement snapshot inherited delivered state")
+	}
+	reopenedAgain, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reopenedAgain.Delivered() {
+		t.Fatal("replacement snapshot was persisted as delivered")
+	}
+}
+
+func TestMarkDeliveredRejectsMismatchedSampleID(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "queue.json")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Replace(newStoreSnapshot(t, testStoreSampleID)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MarkDelivered("99999999-9999-4999-8999-999999999999"); err == nil {
+		t.Fatal("mismatched sample id accepted")
+	}
+	if store.Delivered() {
+		t.Fatal("mismatched sample id marked snapshot delivered")
+	}
+}
+
+func TestDeleteRemovesDeliveryState(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "queue.json")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Replace(newStoreSnapshot(t, testStoreSampleID)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MarkDelivered(testStoreSampleID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Delete(); err != nil {
+		t.Fatal(err)
+	}
+	if store.Delivered() {
+		t.Fatal("deleted snapshot still marked delivered")
+	}
+	if _, err := os.Stat(DeliveryPath(path)); !os.IsNotExist(err) {
+		t.Fatalf("delivery state remains after delete: %v", err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reopened.Current() != nil || reopened.Delivered() {
+		t.Fatal("reopened store retained deleted snapshot or delivery state")
+	}
+}
+
+func TestReplaceCommittedWarningUpdatesMemoryAndDisk(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "queue.json")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := newStoreSnapshot(t, testStoreSampleID)
+	if err := store.Replace(first); err != nil {
+		t.Fatal(err)
+	}
+	second := newStoreSnapshot(t, "99999999-9999-4999-8999-999999999999")
+	store.write = func(path string, data []byte, mode os.FileMode) error {
+		if err := os.WriteFile(path, data, mode); err != nil {
+			return err
+		}
+		return &atomicfile.CommittedError{Err: errors.New("directory sync failed")}
+	}
+	err = store.Replace(second)
+	if !Committed(err) {
+		t.Fatalf("Replace error = %v, want committed warning", err)
+	}
+	if current := store.Current(); string(current) != string(second) {
+		t.Fatal("memory not updated after committed Replace")
+	}
+	contents, readErr := os.ReadFile(path)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if string(contents) != string(second) {
+		t.Fatal("disk not updated after committed Replace")
+	}
+}
+
+func TestDeleteCommittedWarningClearsMemoryAndDisk(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "queue.json")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := newStoreSnapshot(t, testStoreSampleID)
+	if err := store.Replace(snapshot); err != nil {
+		t.Fatal(err)
+	}
+	store.remove = func(path string) error {
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+		return &atomicfile.CommittedError{Err: errors.New("directory sync failed")}
+	}
+	err = store.Delete()
+	if !Committed(err) {
+		t.Fatalf("Delete error = %v, want committed warning", err)
+	}
+	if store.Current() != nil {
+		t.Fatal("memory retained snapshot after committed Delete")
+	}
+	if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
+		t.Fatalf("snapshot file remains after committed Delete: %v", statErr)
+	}
+}
+
+func TestStaleOrCorruptDeliveryRecordKeepsSnapshotUndelivered(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+	}{
+		{name: "invalid json", content: "not-json"},
+		{name: "wrong sample id", content: `{"sample_id":"99999999-9999-4999-8999-999999999999","sha256":"` + snapshotDigest(newStoreSnapshot(t, testStoreSampleID)) + `","delivered":true}`},
+		{name: "wrong digest", content: `{"sample_id":"` + testStoreSampleID + `","sha256":"0000","delivered":true}`},
+		{name: "not delivered", content: `{"sample_id":"` + testStoreSampleID + `","sha256":"` + snapshotDigest(newStoreSnapshot(t, testStoreSampleID)) + `","delivered":false}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "queue.json")
+			store, err := Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Replace(newStoreSnapshot(t, testStoreSampleID)); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(DeliveryPath(path), []byte(tc.content), 0600); err != nil {
+				t.Fatal(err)
+			}
+			reopened, err := Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if reopened.Current() == nil {
+				t.Fatal("snapshot lost with delivery record")
+			}
+			if reopened.Delivered() {
+				t.Fatal("stale or corrupt delivery record marked snapshot delivered")
 			}
 		})
 	}

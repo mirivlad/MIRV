@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mirivlad/MIRV/agent/internal/atomicfile"
 	"github.com/mirivlad/MIRV/agent/internal/config"
 	"github.com/mirivlad/MIRV/agent/internal/health"
 	"github.com/mirivlad/MIRV/agent/internal/lastcollection"
@@ -1458,5 +1459,333 @@ func TestFailedLastCollectionSaveDuringInventoryKeepsStateConsistent(t *testing.
 	}
 	if environment.runner.hasPendingDelivery() || !environment.runner.lastCollection.Equal(environment.now) {
 		t.Fatal("recovered state is inconsistent")
+	}
+}
+
+type committedWarningStore struct {
+	*snapshot.Store
+	commitReplace bool
+	commitDelete  bool
+	commitMark    bool
+}
+
+func (store *committedWarningStore) Replace(raw []byte) error {
+	if err := store.Store.Replace(raw); err != nil {
+		return err
+	}
+	if store.commitReplace {
+		return &atomicfile.CommittedError{Err: errors.New("directory sync failed")}
+	}
+	return nil
+}
+
+func (store *committedWarningStore) Delete() error {
+	if err := store.Store.Delete(); err != nil {
+		return err
+	}
+	if store.commitDelete {
+		return &atomicfile.CommittedError{Err: errors.New("directory sync failed")}
+	}
+	return nil
+}
+
+func (store *committedWarningStore) MarkDelivered(sampleID string) error {
+	if err := store.Store.MarkDelivered(sampleID); err != nil {
+		return err
+	}
+	if store.commitMark {
+		return &atomicfile.CommittedError{Err: errors.New("directory sync failed")}
+	}
+	return nil
+}
+
+func restartEnvironment(t *testing.T, environment *testEnvironment, now time.Time, collector HostCollector, api *fakeAPI) (*Runner, *snapshot.Store) {
+	t.Helper()
+	restartedStore, err := snapshot.Open(environment.config.QueuePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if collector == nil {
+		collector = fakeCollector{}
+	}
+	if api.pullFn == nil {
+		api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+			return remoteConfig(1), false, nil
+		}
+	}
+	restarted, err := New(Dependencies{
+		Snapshot: restartedStore, API: api, Collector: collector,
+		Config: environment.config, ConfigPath: filepath.Join(filepath.Dir(environment.config.QueuePath), "config.json"),
+		Version: "0.5.0", Commit: "abc", Artifact: "linux-amd64",
+		Now: func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return restarted, restartedStore
+}
+
+func TestOnceFailsOnPermanentRejection(t *testing.T) {
+	environment := newEnvironment(t, nil, nil, nil)
+	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return remoteConfig(1), false, nil
+	}
+	environment.api.uploadFn = func(context.Context, []byte) (transport.SnapshotReceipt, transport.Outcome, error) {
+		return transport.SnapshotReceipt{}, transport.Permanent, errors.New("rejected")
+	}
+	if err := environment.runner.Once(context.Background(), true); !errors.Is(err, ErrDeliveryUnconfirmed) {
+		t.Fatalf("Once error = %v, want ErrDeliveryUnconfirmed", err)
+	}
+	if environment.store.Current() != nil || environment.runner.hasPendingDelivery() {
+		t.Fatal("permanently rejected snapshot left pending state")
+	}
+}
+
+func TestOnceFailsWhenInventoryCommandCannotConfirmDelivery(t *testing.T) {
+	inventory := protocol.Command{CommandID: testCommandID, Kind: "inventory", Reason: "schedule", LeaseToken: "lease-1", Payload: json.RawMessage(`{}`)}
+	cases := []struct {
+		name      string
+		collector func(t *testing.T) HostCollector
+		limited   bool
+		reject    bool
+		uploadErr error
+	}{
+		{
+			name: "collection failure",
+			collector: func(t *testing.T) HostCollector {
+				return &failingOnceCollector{message: "collect failed"}
+			},
+		},
+		{
+			name: "local snapshot limit",
+			collector: func(t *testing.T) HostCollector {
+				return &sliceCollector{raws: [][]byte{largeSnapshotRawForTest(t)}}
+			},
+			limited: true,
+		},
+		{
+			name: "permanent rejection",
+			collector: func(t *testing.T) HostCollector {
+				return fakeCollector{}
+			},
+			reject:    true,
+			uploadErr: errors.New("rejected"),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			environment := newEnvironment(t, nil, nil, nil)
+			environment.runner.collector = tc.collector(t)
+			remote := remoteConfig(2, inventory)
+			if tc.limited {
+				raw := environment.runner.collector.(*sliceCollector).raws[0]
+				remote.Limits = protocol.Limits{PollSeconds: 60, SnapshotBytes: len(raw) - 1, ResultBytes: 65536}
+			}
+			environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+				return remote, true, nil
+			}
+			if tc.reject {
+				environment.api.uploadFn = func(context.Context, []byte) (transport.SnapshotReceipt, transport.Outcome, error) {
+					return transport.SnapshotReceipt{}, transport.Permanent, tc.uploadErr
+				}
+			}
+			if err := environment.runner.Once(context.Background(), true); !errors.Is(err, ErrDeliveryUnconfirmed) {
+				t.Fatalf("Once error = %v, want ErrDeliveryUnconfirmed", err)
+			}
+			if len(environment.api.resultStates) != 1 || environment.api.resultStates[0] != "failed" {
+				t.Fatalf("inventory result states = %+v", environment.api.resultStates)
+			}
+			if environment.runner.hasPendingDelivery() {
+				t.Fatal("failed inventory left pending delivery")
+			}
+		})
+	}
+}
+
+func TestConfirmedDeliverySurvivesRestartWithoutReupload(t *testing.T) {
+	environment := newEnvironment(t, nil, nil, nil)
+	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return remoteConfig(1), false, nil
+	}
+	if err := environment.runner.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(environment.api.uploads) != 1 || !environment.store.Delivered() {
+		t.Fatalf("initial delivery uploads=%d delivered=%v", len(environment.api.uploads), environment.store.Delivered())
+	}
+	api := &fakeAPI{}
+	restarted, restartedStore := restartEnvironment(t, environment, environment.now.Add(time.Hour), nil, api)
+	if restarted.hasPendingDelivery() || !restartedStore.Delivered() {
+		t.Fatal("restart treated a confirmed snapshot as pending")
+	}
+	if err := restarted.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(api.uploads) != 0 {
+		t.Fatalf("restart re-uploaded a confirmed snapshot: %d uploads", len(api.uploads))
+	}
+}
+
+func TestUnconfirmedSnapshotRedeliveredAfterRestartWithSameSampleID(t *testing.T) {
+	environment := newEnvironment(t, nil, nil, nil)
+	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return remoteConfig(1), false, nil
+	}
+	environment.api.uploadFn = func(context.Context, []byte) (transport.SnapshotReceipt, transport.Outcome, error) {
+		return transport.SnapshotReceipt{}, transport.Retry, errors.New("offline")
+	}
+	if err := environment.runner.Cycle(context.Background()); !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("initial cycle error = %v", err)
+	}
+	firstUpload := append([]byte(nil), environment.api.uploads[0]...)
+	api := &fakeAPI{}
+	api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return remoteConfig(1), false, nil
+	}
+	restarted, restartedStore := restartEnvironment(t, environment, environment.now.Add(time.Minute), nil, api)
+	if !restarted.hasPendingDelivery() {
+		t.Fatal("restart lost pending delivery for an undelivered snapshot")
+	}
+	if err := restarted.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(api.uploads) != 1 || string(api.uploads[0]) != string(firstUpload) {
+		t.Fatalf("post-restart delivery did not repeat the same snapshot")
+	}
+	if !restartedStore.Delivered() || restarted.hasPendingDelivery() {
+		t.Fatal("post-restart delivery state inconsistent")
+	}
+	// A second restart must not upload the now-confirmed snapshot again.
+	apiAgain := &fakeAPI{}
+	restartedAgain, _ := restartEnvironment(t, environment, environment.now.Add(2*time.Minute), nil, apiAgain)
+	if err := restartedAgain.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(apiAgain.uploads) != 0 {
+		t.Fatal("confirmed snapshot was re-uploaded after second restart")
+	}
+}
+
+func TestCrashBeforeDeliveryStateWriteRedeliversSameSnapshot(t *testing.T) {
+	environment := newEnvironment(t, nil, nil, nil)
+	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return remoteConfig(1), false, nil
+	}
+	if err := environment.runner.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(environment.api.uploads) != 1 {
+		t.Fatalf("initial uploads = %d", len(environment.api.uploads))
+	}
+	// Simulate a crash after the server accepted the snapshot but before the
+	// delivery record reached disk.
+	if err := os.Remove(snapshot.DeliveryPath(environment.config.QueuePath)); err != nil {
+		t.Fatal(err)
+	}
+	api := &fakeAPI{}
+	restarted, _ := restartEnvironment(t, environment, environment.now.Add(time.Minute), nil, api)
+	if !restarted.hasPendingDelivery() {
+		t.Fatal("missing delivery state did not keep snapshot pending")
+	}
+	if err := restarted.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(api.uploads) != 1 || string(api.uploads[0]) != string(environment.api.uploads[0]) {
+		t.Fatal("crash recovery did not redeliver the same snapshot")
+	}
+}
+
+func TestRestartAfterSnapshotReplacementDeliversNewSnapshot(t *testing.T) {
+	environment := newEnvironment(t, nil, nil, nil)
+	snapshots := [][]byte{
+		snapshotRawForTest(t, testSampleID),
+		snapshotRawForTest(t, "77777777-7777-4777-8777-777777777777"),
+	}
+	environment.runner.collector = &sliceCollector{raws: snapshots[:1]}
+	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return remoteConfig(1), false, nil
+	}
+	if err := environment.runner.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	api := &fakeAPI{}
+	collector := &sliceCollector{raws: snapshots[1:]}
+	restarted, restartedStore := restartEnvironment(t, environment, environment.now.Add(24*time.Hour), collector, api)
+	if err := restarted.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(api.uploads) != 1 || string(api.uploads[0]) != string(snapshots[1]) {
+		t.Fatalf("replacement snapshot after restart was not delivered once")
+	}
+	if string(restartedStore.Current()) != string(snapshots[1]) || !restartedStore.Delivered() {
+		t.Fatal("replacement snapshot state inconsistent")
+	}
+	apiAgain := &fakeAPI{}
+	restartedAgain, _ := restartEnvironment(t, environment, environment.now.Add(25*time.Hour), nil, apiAgain)
+	if err := restartedAgain.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(apiAgain.uploads) != 0 {
+		t.Fatal("replacement snapshot was re-uploaded after restart")
+	}
+}
+
+func TestCommittedStoreWarningsStillDeliverSnapshot(t *testing.T) {
+	environment := newEnvironment(t, nil, nil, nil)
+	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return remoteConfig(1), false, nil
+	}
+	warningStore := &committedWarningStore{Store: environment.store, commitReplace: true, commitMark: true}
+	environment.runner.store = warningStore
+	if err := environment.runner.Once(context.Background(), true); err != nil {
+		t.Fatalf("Once failed despite committed snapshot: %v", err)
+	}
+	if len(environment.api.uploads) != 1 || environment.runner.hasPendingDelivery() || !warningStore.Delivered() {
+		t.Fatal("committed snapshot warning broke delivery state")
+	}
+	if string(environment.store.Current()) == "" {
+		t.Fatal("committed snapshot missing")
+	}
+
+	rejectEnvironment := newEnvironment(t, nil, nil, nil)
+	rejectEnvironment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return remoteConfig(1), false, nil
+	}
+	rejectEnvironment.api.uploadFn = func(context.Context, []byte) (transport.SnapshotReceipt, transport.Outcome, error) {
+		return transport.SnapshotReceipt{}, transport.Permanent, errors.New("rejected")
+	}
+	rejectStore := &committedWarningStore{Store: rejectEnvironment.store, commitDelete: true}
+	rejectEnvironment.runner.store = rejectStore
+	if err := rejectEnvironment.runner.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if rejectStore.Current() != nil || rejectEnvironment.runner.hasPendingDelivery() {
+		t.Fatal("committed delete warning left rejected snapshot pending")
+	}
+}
+
+func TestCommittedLastCollectionWarningStillDelivers(t *testing.T) {
+	environment := newEnvironment(t, nil, nil, nil)
+	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return remoteConfig(1), false, nil
+	}
+	environment.runner.saveLastCollection = func(path string, last time.Time) error {
+		if err := lastcollection.Save(path, last); err != nil {
+			return err
+		}
+		return &atomicfile.CommittedError{Err: errors.New("directory sync failed")}
+	}
+	if err := environment.runner.Once(context.Background(), true); err != nil {
+		t.Fatalf("Once failed despite committed lastCollection: %v", err)
+	}
+	if !environment.runner.lastCollection.Equal(environment.now) {
+		t.Fatalf("lastCollection = %v, want committed time %v", environment.runner.lastCollection, environment.now)
+	}
+	persisted, err := lastcollection.Load(lastcollection.Path(environment.config.QueuePath))
+	if err != nil || !persisted.Equal(environment.now) {
+		t.Fatalf("persisted lastCollection = %v, %v", persisted, err)
+	}
+	if len(environment.api.uploads) != 1 || environment.runner.hasPendingDelivery() {
+		t.Fatal("committed lastCollection warning broke delivery")
 	}
 }

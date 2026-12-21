@@ -177,7 +177,10 @@ func WriteAtomic(path string, configuration Config) error {
 	if err != nil {
 		return fmt.Errorf("encode config: %w", err)
 	}
-	return atomicfile.Write(path, encoded, 0600)
+	if err := atomicfile.Write(path, encoded, 0600); err != nil && !atomicfile.Committed(err) {
+		return err
+	}
+	return nil
 }
 
 // ApplyRemote returns an updated configuration for a validated remote poll

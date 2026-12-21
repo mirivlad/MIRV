@@ -130,7 +130,7 @@ func (journal *Journal) persistLocked() error {
 	if err != nil {
 		return fmt.Errorf("encode command journal: %w", err)
 	}
-	if err := atomicfile.Write(journal.path, contents, 0600); err != nil {
+	if err := atomicfile.Write(journal.path, contents, 0600); err != nil && !atomicfile.Committed(err) {
 		return fmt.Errorf("persist command journal: %w", err)
 	}
 	return nil

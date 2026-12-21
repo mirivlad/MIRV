@@ -1,12 +1,13 @@
 -- TMS #229: single actual snapshot contract and no-catch-up scheduling.
 -- Removes the removed queue_bytes limit from the server config response.
--- Restores interval, time and cron scheduling without catch-up: a tick only
--- materializes the next future occurrence (strictly after p_now) when no
--- future occurrence is already pending. Missed occurrences are skipped
--- without stopping future ones. Command expiry is relative to delivery
--- (deliver_after + 2 hours), not to the tick time. Deduplication by
--- (agent_id, schedule_id, scheduled_for), jitter, events and disabled rules
--- are preserved.
+-- Restores interval, time and cron scheduling without catch-up and with
+-- coalescing: a tick materializes only the next future occurrence (strictly
+-- after p_now) when no scheduled command for that rule is active (queued,
+-- delivered, accepted or running). Missed occurrences are skipped without
+-- stopping future ones, and active/manual/executing commands are never
+-- canceled. Command expiry is relative to delivery (deliver_after + 2 hours),
+-- not to the tick time. Deduplication by (agent_id, schedule_id,
+-- scheduled_for), jitter, events and disabled rules are preserved.
 CREATE FUNCTION mirv_agent.cron_next(p_expr text,p_start timestamptz,p_tz text) RETURNS timestamptz
  LANGUAGE plpgsql STABLE SET search_path=pg_catalog AS $$
  DECLARE parts text[]; local_start timestamp; local_day timestamp; day_offset integer;
@@ -56,6 +57,17 @@ CREATE OR REPLACE FUNCTION mirv_agent.scheduler_tick(p_now timestamptz DEFAULT c
   sid:=nullif(sch->>'id','')::uuid;
   jitter:=coalesce((sch->>'jitter_seconds')::integer,0);
   SELECT max(c.scheduled_for) INTO last_for FROM mirv_agent.commands c WHERE c.agent_id=ag.id AND c.schedule_id=sid;
+  -- Coalesce scheduled commands: one active scheduled inventory (queued,
+  -- delivered, accepted or running) is the single pending occurrence for
+  -- this schedule. Do not create another one while it is active, even if its
+  -- scheduled_for is already in the past but it has not expired yet. This
+  -- prevents backlog for offline agents and short intervals without
+  -- canceling manual or already executing commands. Expired commands are
+  -- excluded by the expiry update above.
+  CONTINUE WHEN EXISTS (
+   SELECT 1 FROM mirv_agent.commands c
+   WHERE c.agent_id=ag.id AND c.schedule_id=sid
+    AND c.state IN ('queued','delivered','accepted','running'));
   -- A future occurrence is already pending: never pile up future commands
   -- on repeated ticks. Once p_now reaches it, the next future one may be
   -- materialized while missed older occurrences remain skipped.

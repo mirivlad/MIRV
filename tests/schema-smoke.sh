@@ -262,12 +262,82 @@ test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE expires_at 
 test "$(owner_sql -c "SELECT count(*) FROM (SELECT DISTINCT agent_id,schedule_id,scheduled_for FROM mirv_agent.commands) d")" = 5
 owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 10:00:00+00'::timestamptz);"
 test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands")" = 5
-# after the next occurrence time passes, the following future one is
-# materialized without reviving old missed occurrences
-owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 11:00:00+00'::timestamptz);"
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2' AND scheduled_for='2026-01-05 12:00:00+00'")" = 1
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2' AND scheduled_for < '2026-01-05 11:00:00+00'")" = 0
+# Offline coalescing with a short interval: while the agent is offline the
+# queued 11:00 occurrence for A2 stays active until deliver_after+2h=13:00.
+# Repeated ticks at 10:30, 11:00, 12:00 and 12:30 must not accumulate a
+# backlog of scheduled commands that are overdue but not expired yet.
+for tick_at in '2026-01-05 10:30:00+00' '2026-01-05 11:00:00+00' '2026-01-05 12:00:00+00' '2026-01-05 12:30:00+00'; do
+  owner_sql -c "SELECT mirv_agent.scheduler_tick('$tick_at'::timestamptz);"
+  test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands")" = 5
+  test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2'")" = 1
+  test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.commands WHERE agent_id='$AS_A2'")" = '2026-01-05 11:00:00+00'
+done
+# At 13:00 the queued 11:00 occurrence expires (deliver_after+2h). Exactly
+# one future A2 occurrence (14:00) is materialized; missed ones are skipped.
+owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 13:00:00+00'::timestamptz);"
 test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2'")" = 2
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2' AND state='expired' AND scheduled_for='2026-01-05 11:00:00+00'")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2' AND state='queued' AND scheduled_for='2026-01-05 14:00:00+00'")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2' AND state IN ('queued','delivered','accepted','running')")" = 1
+owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 13:00:00+00'::timestamptz);"
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2'")" = 2
+# At 14:00 the other schedules also expire and move to their next future
+# occurrence, while A2 still has its active 14:00 command (coalesced).
+owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 14:00:00+00'::timestamptz);"
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2'")" = 2
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A5' AND scheduled_for='2026-01-05 16:00:00+00'")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A3' AND scheduled_for='2026-01-06 12:00:00+00'")" = 1
+# Reconnect/executing: while the scheduled 14:00 inventory is running, the
+# scheduler must not cancel it or materialize another one.
+owner_sql -c "UPDATE mirv_agent.commands SET state='running',version=version+1 WHERE agent_id='$AS_A2' AND scheduled_for='2026-01-05 14:00:00+00'::timestamptz;"
+owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 14:00:00+00'::timestamptz);"
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2'")" = 2
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2' AND state='running' AND scheduled_for='2026-01-05 14:00:00+00'")" = 1
+# Reconnect/complete: the agent finishes that inventory. The next tick
+# materializes one following future occurrence (15:00) without a duplicate
+# collection or reviving missed occurrences.
+owner_sql -c "UPDATE mirv_agent.commands SET state='succeeded',version=version+1 WHERE agent_id='$AS_A2' AND scheduled_for='2026-01-05 14:00:00+00'::timestamptz;"
+owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 14:00:00+00'::timestamptz);"
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2' AND scheduled_for='2026-01-05 15:00:00+00'")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2' AND scheduled_for < '2026-01-05 11:00:00+00'")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2'")" = 3
+owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 14:00:00+00'::timestamptz);"
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2'")" = 3
+# Coalescing never cancels a manual command.
+owner_sql -c "INSERT INTO mirv_agent.commands(org_id,agent_id,kind,reason,payload) VALUES ('$AS_ORG','$AS_A2','inventory','manual','{}'::jsonb);"
+owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 14:00:00+00'::timestamptz);"
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2' AND reason='manual' AND state='queued'")" = 1
+owner_sql <<'SQL'
+DELETE FROM mirv_agent.command_events WHERE command_id IN (SELECT id FROM mirv_agent.commands WHERE reason='manual' AND agent_id='40000000-0000-4000-8000-000000000003');
+DELETE FROM mirv_agent.commands WHERE reason='manual' AND agent_id='40000000-0000-4000-8000-000000000003';
+SQL
+# Jitter remains deterministic per agent/schedule/candidate and coalesced:
+# an offline schedule with jitter gets one active command, same deliver_after
+# on a repeated materialization, and expiry relative to delivery.
+AS_A7='40000000-0000-4000-8000-000000000009'
+owner_sql <<SQL
+INSERT INTO mirv_agent.agents(id,org_id,hostname,os,arch,agent_version,capabilities,enrolled_at) VALUES
+ ('$AS_A7','$AS_ORG','as-a7','linux','amd64','1.0.0','[]'::jsonb,'2026-01-05 00:00:00+00'::timestamptz)
+ON CONFLICT (id) DO NOTHING;
+INSERT INTO mirv_agent.schedules(scope_type,scope_id,org_id,kind,interval_seconds,timezone,jitter_seconds,enabled) VALUES
+ ('agent','$AS_A7','$AS_ORG','interval',3600,'UTC',300,true)
+ON CONFLICT DO NOTHING;
+SQL
+owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 10:00:00+00'::timestamptz);"
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A7'")" = 1
+test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.commands WHERE agent_id='$AS_A7'")" = '2026-01-05 11:00:00+00'
+test "$(owner_sql -c "SELECT (deliver_after >= scheduled_for AND deliver_after <= scheduled_for + interval '5 minutes') FROM mirv_agent.commands WHERE agent_id='$AS_A7'")" = t
+test "$(owner_sql -c "SELECT (deliver_after = scheduled_for + make_interval(secs=>(abs(('x'||substr(md5(agent_id::text||schedule_id::text||scheduled_for::text),1,8))::bit(32)::int)::bigint % 301)::double precision)) FROM mirv_agent.commands WHERE agent_id='$AS_A7'")" = t
+test "$(owner_sql -c "SELECT (expires_at = deliver_after + interval '2 hours') FROM mirv_agent.commands WHERE agent_id='$AS_A7'")" = t
+jitter_deliver="$(owner_sql -c "SELECT deliver_after FROM mirv_agent.commands WHERE agent_id='$AS_A7'")"
+owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 10:00:00+00'::timestamptz);"
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A7'")" = 1
+owner_sql <<SQL
+DELETE FROM mirv_agent.command_events WHERE command_id IN (SELECT id FROM mirv_agent.commands WHERE agent_id='$AS_A7');
+DELETE FROM mirv_agent.commands WHERE agent_id='$AS_A7';
+SQL
+owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 10:00:00+00'::timestamptz);"
+test "$(owner_sql -c "SELECT deliver_after FROM mirv_agent.commands WHERE agent_id='$AS_A7'")" = "$jitter_deliver"
 # server contract no longer advertises queue_bytes
 test "$(owner_sql -c "SELECT pg_get_functiondef('mirv_agent.agent_config(bytea,integer)'::regprocedure) NOT LIKE '%queue_bytes%'")" = t
-echo 'PASS: agent schedule cron/timezone/priority/disabled/scheduler tick without catch-up'
+echo 'PASS: agent schedule cron/timezone/priority/disabled/scheduler tick without catch-up and coalescing'

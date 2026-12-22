@@ -91,14 +91,19 @@ func TestStateStoreMachineAndReconcile(t *testing.T) {
 	if _, _, err := stale.Accept(testCommandID, manifest, now); err != nil {
 		t.Fatal(err)
 	}
-	if err := stale.Advance(testCommandID, StateDownloading, "", now); err != nil {
+	for _, state := range []string{StateDownloading, StateInstalling} {
+		if err := stale.Advance(testCommandID, state, "", now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := stale.SetAwaitingRestart(testCommandID, "lease-token", now); err != nil {
 		t.Fatal(err)
 	}
-	if err := stale.ReconcileInstalled("0.6.0", "linux-amd64", now); err != nil {
+	if err := stale.ReconcileInstalled("0.6.0", "linux-amd64", now, manifest.SHA256); err != nil {
 		t.Fatal(err)
 	}
 	reconciled, err := stale.Read()
-	if err != nil || reconciled.State != StateSucceeded {
+	if err != nil || reconciled.State != StateSucceeded || !reconciled.ResultPending || reconciled.LeaseToken != "lease-token" {
 		t.Fatalf("ReconcileInstalled = %+v, %v", reconciled, err)
 	}
 	if err := stale.Advance(testCommandID, StateFailed, "download_failed", now); !errors.Is(err, ErrInvalidTransition) {
@@ -163,26 +168,41 @@ func TestManagerFailsClosedWithoutVerifierAndRunsWithInjectedVerifier(t *testing
 		return nil
 	}
 	result, err = manager.Process(context.Background(), command)
-	if err != nil || result.Outcome != "failed" || result.DetailCode != "restart_pending" || !applied {
+	if err != nil || !result.IsPending() || result.Outcome != OutcomeAwaitingRestart || result.DetailCode != "restart_pending" || !applied {
 		t.Fatalf("applied update result = %+v, err = %v, applied = %v", result, err, applied)
 	}
 	state, err := store.Read()
-	if err != nil || state.State != StateAwaitingRestart {
+	if err != nil || state.State != StateAwaitingRestart || state.SHA256 != manifest.SHA256 || !state.ResultPending || state.LeaseToken != "lease" {
 		t.Fatalf("post-apply state = %+v, err = %v, want awaiting_restart", state, err)
 	}
+	if _, ok, err := manager.PendingResult(); err != nil || ok {
+		t.Fatalf("pending result before restart = ok %v err %v", ok, err)
+	}
 	replayed, err := manager.Process(context.Background(), command)
-	if err != nil || replayed.Outcome != "failed" || replayed.DetailCode != "restart_pending" {
+	if err != nil || !replayed.IsPending() || replayed.Outcome != OutcomeAwaitingRestart {
 		t.Fatalf("replayed pending update result = %+v, err = %v", replayed, err)
 	}
-	// A restart with the expected version/artifact confirms success during
-	// startup reconciliation, then the repeated command reports succeeded.
+	// A restart with the expected version/artifact/actual binary SHA-256
+	// confirms success during startup reconciliation, then the repeated
+	// command reports succeeded without re-applying.
 	manager.InstalledVersion = "0.6.0"
+	manager.RunningSHA256 = manifest.SHA256
 	if err := manager.Reconcile(time.Unix(0, 0).UTC()); err != nil {
 		t.Fatal(err)
 	}
 	confirmed, err := store.Read()
 	if err != nil || confirmed.State != StateSucceeded {
 		t.Fatalf("reconciled state = %+v, err = %v", confirmed, err)
+	}
+	pending, ok, err := manager.PendingResult()
+	if err != nil || !ok || pending.CommandID != testCommandID || pending.LeaseToken != "lease" || pending.Result.Outcome != "succeeded" {
+		t.Fatalf("post-restart pending result = %+v ok=%v err=%v", pending, ok, err)
+	}
+	if err := manager.MarkResultDelivered(testCommandID, time.Unix(1, 0).UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := manager.PendingResult(); err != nil || ok {
+		t.Fatalf("pending result after delivery = ok %v err %v", ok, err)
 	}
 	replayed, err = manager.Process(context.Background(), command)
 	if err != nil || replayed.Outcome != "succeeded" {
@@ -206,7 +226,7 @@ func TestManagerRestartMismatchIsDiagnosedAndRetryable(t *testing.T) {
 		InstalledVersion: "0.5.0", Artifact: "linux-amd64", OS: "linux", Arch: "amd64", Now: now,
 	}
 	result, err := manager.Process(context.Background(), command)
-	if err != nil || result.Outcome != "failed" || result.DetailCode != "restart_pending" {
+	if err != nil || !result.IsPending() || result.Outcome != OutcomeAwaitingRestart {
 		t.Fatalf("initial update result = %+v, err = %v", result, err)
 	}
 	// Crash/restart still running the old version: startup reconciliation
@@ -222,11 +242,15 @@ func TestManagerRestartMismatchIsDiagnosedAndRetryable(t *testing.T) {
 	if err != nil || replayed.Outcome != "failed" || replayed.DetailCode != "restart_mismatch" {
 		t.Fatalf("replayed mismatch result = %+v, err = %v", replayed, err)
 	}
+	pending, ok, err := manager.PendingResult()
+	if err != nil || !ok || pending.Result.Outcome != "failed" || pending.Result.DetailCode != "restart_mismatch" {
+		t.Fatalf("mismatch pending result = %+v ok=%v err=%v", pending, ok, err)
+	}
 	// A fresh authorized command can retry after the diagnosed failure.
 	retryCommand := command
 	retryCommand.CommandID = "33333333-3333-4333-8333-333333333333"
 	result, err = manager.Process(context.Background(), retryCommand)
-	if err != nil || result.Outcome != "failed" || result.DetailCode != "restart_pending" {
+	if err != nil || !result.IsPending() || result.Outcome != OutcomeAwaitingRestart {
 		t.Fatalf("retry result = %+v, err = %v", result, err)
 	}
 	// Different artifact with the target version is also diagnosed.
@@ -282,9 +306,16 @@ func TestManagerRejectsPlatformArtifactVersionAndSignatureFailures(t *testing.T)
 	}
 	already := base
 	already.InstalledVersion = "0.6.0"
+	already.RunningSHA256 = manifest.SHA256
 	result, err := already.Process(context.Background(), command)
 	if err != nil || result.Outcome != "succeeded" || result.DetailCode != "already_installed" {
 		t.Fatalf("already installed result = %+v, err = %v", result, err)
+	}
+	wrongBinary := already
+	wrongBinary.RunningSHA256 = strings.Repeat("b", 64)
+	result, err = wrongBinary.Process(context.Background(), command)
+	if err != nil || result.Outcome != "failed" || result.DetailCode != "binary_mismatch" {
+		t.Fatalf("already installed binary mismatch = %+v, err = %v", result, err)
 	}
 }
 

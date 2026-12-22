@@ -80,19 +80,43 @@ func assertTestPIDGonePid(t *testing.T, pid int) {
 	}
 }
 
-func TestRunBoundedCommandControlledTimeoutKillsDescendants(t *testing.T) {
-	pidFile := filepath.Join(t.TempDir(), "child.pid")
-	ctx, cancel := context.WithTimeout(withControlledProcesses(context.Background()), 250*time.Millisecond)
+func TestRunBoundedCommandControlledTimeoutAbortsWithoutGroupSignal(t *testing.T) {
+	directory := t.TempDir()
+	shellPIDFile := filepath.Join(directory, "shell.pid")
+	childPIDFile := filepath.Join(directory, "child.pid")
+	ctx, cancel := context.WithTimeout(withControlledProcesses(context.Background()), 400*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	_, err := runBoundedCommand(ctx, maxCommandBytes, "sh", "-c", `sleep 30 & echo $! > "$1"; wait`, "sh", pidFile)
+	_, err := runBoundedCommand(ctx, maxCommandBytes, "sh", "-c", `echo $$ > "$1"; sleep 30 & echo $! > "$2"; wait`, "sh", shellPIDFile, childPIDFile)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("controlled timeout error = %v, want context.DeadlineExceeded", err)
 	}
-	if time.Since(start) > 3*time.Second {
-		t.Fatalf("controlled timeout did not cancel promptly: %s", time.Since(start))
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("controlled timeout did not abort promptly: %s", elapsed)
 	}
-	assertPIDGone(t, pidFile)
+	if fatal := collectionFatal(ctx); fatal == nil {
+		t.Fatal("controlled timeout did not mark the collection fatal")
+	}
+	shellPID := readPIDFile(t, shellPIDFile)
+	childPID := readPIDFile(t, childPIDFile)
+	defer func() {
+		_ = syscall.Kill(shellPID, syscall.SIGKILL)
+		_ = syscall.Kill(childPID, syscall.SIGKILL)
+	}()
+	// A controlled command runs in the worker's own group and must never
+	// signal or escape it; only the parent terminates the isolated worker.
+	if err := syscall.Kill(childPID, 0); err != nil {
+		t.Fatalf("controlled timeout signaled the inherited group child: %v", err)
+	}
+
+	fatalCtx := withControlledProcesses(context.Background())
+	output, err := runBoundedCommand(fatalCtx, 16, "sh", "-c", "printf '012345678901234567890123456789'")
+	if err != errCommandOutput || len(output) != 0 {
+		t.Fatalf("controlled oversize result=%q err=%v, want errCommandOutput", output, err)
+	}
+	if fatal := collectionFatal(fatalCtx); fatal == nil {
+		t.Fatal("controlled overflow did not mark the collection fatal")
+	}
 }
 
 func assertPIDGone(t *testing.T, pidFile string) {

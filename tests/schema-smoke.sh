@@ -82,7 +82,7 @@ test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.schedules WHERE scope_type
 echo 'PASS: agent fail-closed RLS, no direct sequence grants, digest-only columns and default global schedule'
 
 "${dc[@]}" run --rm --no-deps migrate
-test "$(owner_sql -c 'SELECT count(*) FROM public.mirv_schema_migrations')" = 40
+test "$(owner_sql -c 'SELECT count(*) FROM public.mirv_schema_migrations')" = 41
 test "$(owner_sql -c 'SELECT count(*) FROM mirv.users')" = 4
 echo 'PASS: repeat migration preserved data'
 owner_sql -c 'ALTER ROLE mirv_runtime BYPASSRLS'
@@ -98,10 +98,10 @@ if "${dc[@]}" run --rm --no-deps migrate; then echo 'Modified migration accepted
 owner_sql -c "UPDATE public.mirv_schema_migrations SET checksum='$checksum' WHERE version=1"
 curl --fail --silent "$base/readyz" >/dev/null
 echo 'PASS: modified migration history rejected by migration and readiness'
-owner_sql -c "INSERT INTO public.mirv_schema_migrations(version,checksum) VALUES(41,'future')"
+owner_sql -c "INSERT INTO public.mirv_schema_migrations(version,checksum) VALUES(42,'future')"
 if "${dc[@]}" run --rm --no-deps migrate; then echo 'Future schema accepted' >&2; exit 1; fi
 test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$base/readyz")" = 503
-owner_sql -c "DELETE FROM public.mirv_schema_migrations WHERE version=41"
+owner_sql -c "DELETE FROM public.mirv_schema_migrations WHERE version=42"
 curl --fail --silent "$base/readyz" >/dev/null
 echo 'PASS: future schema refused by older binary'
 # Agent schedule hardening SQL checks (task 220)
@@ -647,3 +647,54 @@ echo 'PASS: effective schedule change cancels only stale queued commands with ev
 # server contract no longer advertises queue_bytes
 test "$(owner_sql -c "SELECT pg_get_functiondef('mirv_agent.agent_config(bytea,integer)'::regprocedure) NOT LIKE '%queue_bytes%'")" = t
 echo 'PASS: agent schedule cron/timezone/priority/disabled/scheduler tick without catch-up and coalescing'
+# Command lease renewal through the existing accepted/running status call
+# (migration 041): only the current lease token of an active accepted/running
+# command may renew an elapsed lease, and command_result remains strict until
+# renewal. Delivered commands still cannot renew an elapsed lease.
+owner_sql <<'SQL'
+BEGIN;
+INSERT INTO mirv.organizations(id,name) VALUES ('50000000-0000-4000-8000-000000000097','Lease Renewal');
+INSERT INTO mirv_agent.agents(id,org_id,hostname,os,arch,agent_version,capabilities,enrolled_at) VALUES
+ ('50000000-0000-4000-8000-000000000107','50000000-0000-4000-8000-000000000097','lease-a1','linux','amd64','1.0.0','[]'::jsonb,now());
+INSERT INTO mirv_agent.agent_credentials(id,org_id,agent_id,digest,state) VALUES
+ ('50000000-0000-4000-8000-000000000117','50000000-0000-4000-8000-000000000097','50000000-0000-4000-8000-000000000107',sha256(convert_to('lease-credential','UTF8')),'active');
+INSERT INTO mirv_agent.commands(id,org_id,agent_id,kind,reason,payload,state,lease_token_digest,lease_expires_at,expires_at) VALUES
+ ('50000000-0000-4000-8000-000000000501','50000000-0000-4000-8000-000000000097','50000000-0000-4000-8000-000000000107','config','manual','{}'::jsonb,'running',sha256(convert_to('lease-active','UTF8')),now()-interval '1 hour',now()+interval '1 day'),
+ ('50000000-0000-4000-8000-000000000502','50000000-0000-4000-8000-000000000097','50000000-0000-4000-8000-000000000107','config','manual','{}'::jsonb,'delivered',sha256(convert_to('lease-delivered','UTF8')),now()-interval '1 hour',now()+interval '1 day'),
+ ('50000000-0000-4000-8000-000000000503','50000000-0000-4000-8000-000000000097','50000000-0000-4000-8000-000000000107','config','manual','{}'::jsonb,'running',sha256(convert_to('lease-cancel','UTF8')),now()-interval '1 hour',now()+interval '1 day');
+UPDATE mirv_agent.commands SET cancel_requested=true WHERE id='50000000-0000-4000-8000-000000000503';
+DO $$
+DECLARE renewed timestamptz; out jsonb;
+BEGIN
+ -- expired running lease cannot post a result before renewal
+ BEGIN
+  PERFORM mirv_agent.command_result(sha256(convert_to('lease-credential','UTF8')),'50000000-0000-4000-8000-000000000501','lease-active','succeeded','{"config_revision":1}'::jsonb,NULL,NULL);
+  RAISE EXCEPTION 'expired result accepted';
+ EXCEPTION WHEN SQLSTATE 'M0015' THEN NULL; END;
+ -- wrong token, delayed delivered command and cancel-requested command cannot renew
+ BEGIN
+  PERFORM mirv_agent.command_status(sha256(convert_to('lease-credential','UTF8')),'50000000-0000-4000-8000-000000000501','wrong-token','running',NULL);
+  RAISE EXCEPTION 'wrong renewal token accepted';
+ EXCEPTION WHEN SQLSTATE 'M0015' THEN NULL; END;
+ BEGIN
+  PERFORM mirv_agent.command_status(sha256(convert_to('lease-credential','UTF8')),'50000000-0000-4000-8000-000000000502','lease-delivered','running',NULL);
+  RAISE EXCEPTION 'delivered expired lease renewed';
+ EXCEPTION WHEN SQLSTATE 'M0015' THEN NULL; END;
+ BEGIN
+  PERFORM mirv_agent.command_status(sha256(convert_to('lease-credential','UTF8')),'50000000-0000-4000-8000-000000000503','lease-cancel','running',NULL);
+  RAISE EXCEPTION 'cancel-requested lease renewed';
+ EXCEPTION WHEN SQLSTATE 'M0015' THEN NULL; END;
+ -- existing running status call renews an accepted/running lease
+ out:=mirv_agent.command_status(sha256(convert_to('lease-credential','UTF8')),'50000000-0000-4000-8000-000000000501','lease-active','running',NULL);
+ IF out->>'state'<>'running' OR out->>'replayed'<>'false' THEN RAISE EXCEPTION 'renewal response %',out; END IF;
+ SELECT lease_expires_at INTO renewed FROM mirv_agent.commands WHERE id='50000000-0000-4000-8000-000000000501';
+ IF renewed IS NULL OR renewed<=now()+interval '4 minutes' THEN RAISE EXCEPTION 'lease not renewed: %',renewed; END IF;
+ -- terminal result is accepted once and then replayed with the same payload
+ out:=mirv_agent.command_result(sha256(convert_to('lease-credential','UTF8')),'50000000-0000-4000-8000-000000000501','lease-active','succeeded','{"config_revision":1}'::jsonb,NULL,NULL);
+ IF out->>'replayed'<>'false' THEN RAISE EXCEPTION 'result response %',out; END IF;
+ out:=mirv_agent.command_result(sha256(convert_to('lease-credential','UTF8')),'50000000-0000-4000-8000-000000000501','lease-active','succeeded','{"config_revision":1}'::jsonb,NULL,NULL);
+ IF out->>'replayed'<>'true' THEN RAISE EXCEPTION 'result replay response %',out; END IF;
+END $$;
+ROLLBACK;
+SQL
+echo 'PASS: command lease renewal via existing status supports expired active leases only and preserves strict results'

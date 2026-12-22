@@ -130,6 +130,11 @@ func New(dependencies Dependencies) (*Runner, error) {
 		return nil, err
 	}
 	startedAt := dependencies.Now().UTC()
+	if reconciler, ok := dependencies.Updater.(interface{ Reconcile(time.Time) error }); ok {
+		if err := reconciler.Reconcile(startedAt); err != nil {
+			return nil, err
+		}
+	}
 	lastCollectionPath := lastcollection.Path(dependencies.Config.QueuePath)
 	lastCollection, err := lastcollection.Load(lastCollectionPath)
 	if err != nil {
@@ -209,6 +214,14 @@ func (runner *Runner) cycle(ctx context.Context, forceCollection bool) error {
 	runner.collectedThisCycle = false
 	runner.deliveryAttemptedThisCycle = false
 	runner.acceptedThisCycle = false
+	if err := runner.deliverPendingUpdate(ctx); err != nil {
+		if isAuthError(err) {
+			runner.authPaused = true
+			runner.writeHealth("authentication_error", diagnostic.AuthenticationError)
+			return fmt.Errorf("%w: %w", ErrAuthentication, err)
+		}
+		return err
+	}
 	var configErr error
 	if runner.configDue() {
 		runner.lastConfigPull = runner.now().UTC()
@@ -366,31 +379,34 @@ func (runner *Runner) processCommand(ctx context.Context, command protocol.Comma
 		}
 		return err
 	}
-	state, result, errorCode, errorMessage := runner.executeCommand(ctx, command)
+	state, result, errorCode, errorMessage, pending := runner.executeCommand(ctx, command)
 	if errorCode == "authentication_failed" {
 		return transport.ErrAuthentication
+	}
+	if pending {
+		return nil
 	}
 	return runner.finishCommand(ctx, command, state, result, errorCode, errorMessage)
 }
 
-func (runner *Runner) executeCommand(ctx context.Context, command protocol.Command) (string, json.RawMessage, string, string) {
+func (runner *Runner) executeCommand(ctx context.Context, command protocol.Command) (string, json.RawMessage, string, string, bool) {
 	switch command.Kind {
 	case "inventory":
 		runner.collectedThisCycle = true
 		raw, err := runner.collector.CollectRaw(ctx, "agent", runner.config.AgentID)
 		if err != nil {
-			return "failed", nil, "collection_failed", safeError(err)
+			return "failed", nil, "collection_failed", safeError(err), false
 		}
 		if len(raw) > runner.snapshotLimit() {
-			return "failed", nil, "collection_failed", "snapshot exceeds negotiated size limit"
+			return "failed", nil, "collection_failed", "snapshot exceeds negotiated size limit", false
 		}
 		metadata, err := protocol.ParseSnapshotMetadata(raw)
 		if err != nil || metadata.Source != "agent" {
-			return "failed", nil, "collection_failed", "invalid snapshot metadata"
+			return "failed", nil, "collection_failed", "invalid snapshot metadata", false
 		}
 		if err := runner.store.Replace(raw); err != nil {
 			if !snapshot.Committed(err) {
-				return "failed", nil, "collection_failed", safeError(err)
+				return "failed", nil, "collection_failed", safeError(err), false
 			}
 			runner.rememberError("snapshot_store_warning")
 		}
@@ -402,7 +418,7 @@ func (runner *Runner) executeCommand(ctx context.Context, command protocol.Comma
 		runner.deliveryAttemptedThisCycle = true
 		if err := runner.markCollection(); err != nil {
 			if !lastcollection.Committed(err) {
-				return "failed", nil, "last_collection_failed", safeError(err)
+				return "failed", nil, "last_collection_failed", safeError(err), false
 			}
 			runner.rememberError("last_collection_warning")
 		}
@@ -411,71 +427,89 @@ func (runner *Runner) executeCommand(ctx context.Context, command protocol.Comma
 		case outcome == transport.Accepted && err == nil:
 			if markErr := runner.store.MarkDelivered(metadata.SampleID); markErr != nil {
 				if !snapshot.Committed(markErr) {
-					return "failed", nil, "delivery_pending", safeError(markErr)
+					return "failed", nil, "delivery_pending", safeError(markErr), false
 				}
 				runner.rememberError("delivery_state_warning")
 			}
 			runner.deliveryPending = false
 			runner.acceptedThisCycle = true
 			result, _ := json.Marshal(map[string]string{"sample_id": metadata.SampleID, "snapshot_status": receipt.Status})
-			return "succeeded", result, "", ""
+			return "succeeded", result, "", "", false
 		case outcome == transport.Accepted && err != nil:
-			return "failed", nil, "delivery_pending", safeError(err)
+			return "failed", nil, "delivery_pending", safeError(err), false
 		case outcome == transport.Authentication:
 			runner.authPaused = true
-			return "failed", nil, "authentication_failed", "authentication failed"
+			return "failed", nil, "authentication_failed", "authentication failed", false
 		case outcome == transport.Permanent:
 			// The server rejected the snapshot: drop it from the store and
 			// retain pending state if removal fails so disk and memory stay
 			// consistent.
 			if err := runner.store.Delete(); err != nil {
 				if !snapshot.Committed(err) {
-					return "failed", nil, "snapshot_store_failed", safeError(err)
+					return "failed", nil, "snapshot_store_failed", safeError(err), false
 				}
 				runner.rememberError("snapshot_store_warning")
 			}
 			runner.deliveryPending = false
-			return "failed", nil, "snapshot_rejected", "snapshot rejected"
+			return "failed", nil, "snapshot_rejected", "snapshot rejected", false
 		default:
 			// Delivery stays pending: the snapshot remains the current
 			// one and is redelivered on later cycles.
-			return "failed", nil, "delivery_pending", "snapshot delivery pending"
+			return "failed", nil, "delivery_pending", "snapshot delivery pending", false
 		}
 	case "config":
 		result, _ := json.Marshal(map[string]int{"config_revision": runner.config.ConfigRevision})
-		return "succeeded", result, "", ""
+		return "succeeded", result, "", "", false
 	case "diagnostics":
 		report := runner.diagnosticsReport(true)
 		if err := report.Validate(); err != nil {
-			return "failed", nil, "diagnostics_failed", "invalid diagnostics report"
+			return "failed", nil, "diagnostics_failed", "invalid diagnostics report", false
 		}
 		if err := runner.api.SendDiagnostics(ctx, report); err != nil {
 			if isAuthError(err) {
 				runner.authPaused = true
-				return "failed", nil, "authentication_failed", "authentication failed"
+				return "failed", nil, "authentication_failed", "authentication failed", false
 			}
-			return "failed", nil, "diagnostics_failed", safeError(err)
+			return "failed", nil, "diagnostics_failed", safeError(err), false
 		}
 		result, _ := json.Marshal(report)
-		return "succeeded", result, "", ""
+		return "succeeded", result, "", "", false
 	case "update":
 		if runner.updater == nil {
-			return "failed", nil, "update_unavailable", "update scaffold unavailable"
+			return "failed", nil, "update_unavailable", "update scaffold unavailable", false
 		}
 		updateResult, err := runner.updater.Process(ctx, command)
+		if updateResult.IsPending() {
+			if err != nil {
+				if atomicfile.Committed(err) {
+					runner.rememberError("update_state_committed_warning")
+				} else {
+					return "failed", nil, "update_failed", safeError(err), false
+				}
+			}
+			// The applied update stays pending until an actual restart and
+			// startup reconciliation. Do not journal or send a terminal result.
+			return "", nil, "", "", true
+		}
 		if err != nil {
 			if errors.Is(err, protocol.ErrInvalidCommand) {
-				return "failed", nil, "invalid_update", "invalid update command"
+				return "failed", nil, "invalid_update", "invalid update command", false
 			}
-			return "failed", nil, "update_failed", safeError(err)
+			if atomicfile.Committed(err) {
+				runner.rememberError("update_state_committed_warning")
+			}
+			return "failed", nil, "update_failed", safeError(err), false
+		}
+		if updateResult.IsPending() {
+			return "", nil, "", "", true
 		}
 		result, err := json.Marshal(updateResult)
 		if err != nil || len(result) > runner.resultLimit() {
-			return "failed", nil, "update_failed", "encode update result"
+			return "failed", nil, "update_failed", "encode update result", false
 		}
-		return "succeeded", result, "", ""
+		return "succeeded", result, "", "", false
 	default:
-		return "failed", nil, "unsupported_command", "unsupported command"
+		return "failed", nil, "unsupported_command", "unsupported command", false
 	}
 }
 

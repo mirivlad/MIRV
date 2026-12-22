@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/mirivlad/MIRV/agent/internal/atomicfile"
@@ -33,17 +34,21 @@ var (
 	ErrUpdateInProgress  = errors.New("another update is in progress")
 	ErrInvalidTransition = errors.New("invalid update transition")
 	detailCodePattern    = regexp.MustCompile(`^[a-z0-9_.-]{1,64}$`)
+	sha256Pattern        = regexp.MustCompile(`^[a-f0-9]{64}$`)
 )
 
 // Record is the durable update state stored beside the queue. It never
 // contains credentials or server URLs.
 type Record struct {
-	CommandID  string `json:"command_id"`
-	Version    string `json:"version"`
-	Artifact   string `json:"artifact"`
-	State      string `json:"state"`
-	DetailCode string `json:"detail_code,omitempty"`
-	UpdatedAt  string `json:"updated_at"`
+	CommandID     string `json:"command_id"`
+	Version       string `json:"version"`
+	Artifact      string `json:"artifact"`
+	SHA256        string `json:"sha256,omitempty"`
+	State         string `json:"state"`
+	DetailCode    string `json:"detail_code,omitempty"`
+	LeaseToken    string `json:"lease_token,omitempty"`
+	ResultPending bool   `json:"result_pending,omitempty"`
+	UpdatedAt     string `json:"updated_at"`
 }
 
 // Store owns update-state.json beside the durable queue.
@@ -84,9 +89,13 @@ func (store Store) Accept(commandID string, manifest protocol.UpdateManifest, no
 	current, err := store.Read()
 	if err == nil {
 		if current.CommandID == commandID {
+			if current.Version != manifest.Version || current.Artifact != manifest.Artifact ||
+				(current.SHA256 != "" && current.SHA256 != manifest.SHA256) {
+				return Record{}, false, ErrInvalidCommand
+			}
 			return current, false, nil
 		}
-		if current.State != StateSucceeded && current.State != StateFailed && current.State != StateRolledBack {
+		if !isTerminal(current.State) {
 			return Record{}, false, ErrUpdateInProgress
 		}
 	} else if !os.IsNotExist(err) {
@@ -96,6 +105,7 @@ func (store Store) Accept(commandID string, manifest protocol.UpdateManifest, no
 		CommandID: commandID,
 		Version:   manifest.Version,
 		Artifact:  manifest.Artifact,
+		SHA256:    manifest.SHA256,
 		State:     StateAccepted,
 		UpdatedAt: now.UTC().Format(time.RFC3339),
 	}
@@ -145,7 +155,7 @@ func (store Store) Advance(commandID, next, detailCode string, now time.Time) er
 // identity may confirm an awaiting_restart update as succeeded; an observed
 // mismatch is recorded as a diagnostic failure instead of trusting the state
 // file alone.
-func (store Store) ReconcileInstalled(version, artifact string, now time.Time) error {
+func (store Store) ReconcileInstalled(version, artifact string, now time.Time, runningSHA256 ...string) error {
 	record, err := store.Read()
 	if os.IsNotExist(err) {
 		return nil
@@ -153,28 +163,80 @@ func (store Store) ReconcileInstalled(version, artifact string, now time.Time) e
 	if err != nil {
 		return err
 	}
-	if isTerminal(record.State) {
+	if isTerminal(record.State) || record.State != StateAwaitingRestart {
 		return nil
 	}
+	digest := ""
+	if len(runningSHA256) > 0 {
+		digest = runningSHA256[0]
+	}
 	sameArtifact := record.Artifact == artifact
-	confirmed := sameArtifact && (record.Version == version || IsUpgrade(record.Version, version))
-	if confirmed {
+	sameVersion := record.Version == version
+	sameBinary := sha256Pattern.MatchString(digest) && record.SHA256 != "" && record.SHA256 == digest
+	if sameArtifact && sameVersion && sameBinary {
 		record.State = StateSucceeded
 		record.DetailCode = ""
 		record.UpdatedAt = now.UTC().Format(time.RFC3339)
 		return store.write(record)
 	}
-	if record.State == StateAwaitingRestart {
-		record.State = StateFailed
-		if !sameArtifact {
-			record.DetailCode = "artifact_mismatch"
-		} else {
-			record.DetailCode = "restart_mismatch"
-		}
-		record.UpdatedAt = now.UTC().Format(time.RFC3339)
-		return store.write(record)
+	record.State = StateFailed
+	switch {
+	case !sameArtifact:
+		record.DetailCode = "artifact_mismatch"
+	case !sameVersion:
+		record.DetailCode = "restart_mismatch"
+	default:
+		record.DetailCode = "binary_mismatch"
 	}
-	return nil
+	record.UpdatedAt = now.UTC().Format(time.RFC3339)
+	return store.write(record)
+}
+
+// SetAwaitingRestart records the verified-and-applied update together with the
+// still-active command lease needed to deliver its single terminal result after
+// the host restarts. No terminal result is persisted before that restart.
+func (store Store) SetAwaitingRestart(commandID, leaseToken string, now time.Time) error {
+	record, err := store.Read()
+	if err != nil {
+		return err
+	}
+	if record.CommandID != commandID {
+		return ErrInvalidCommand
+	}
+	if record.State != StateInstalling {
+		return ErrInvalidTransition
+	}
+	if !validLeaseToken(leaseToken) {
+		return ErrInvalidCommand
+	}
+	record.State = StateAwaitingRestart
+	record.DetailCode = ""
+	record.LeaseToken = leaseToken
+	record.ResultPending = true
+	record.UpdatedAt = now.UTC().Format(time.RFC3339)
+	return store.write(record)
+}
+
+// MarkResultDelivered clears the post-restart result outbox only after the
+// server accepted the terminal result (or confirmed it already has it).
+func (store Store) MarkResultDelivered(commandID string, now time.Time) error {
+	record, err := store.Read()
+	if err != nil {
+		return err
+	}
+	if record.CommandID != commandID {
+		return ErrInvalidCommand
+	}
+	if !record.ResultPending {
+		return nil
+	}
+	if record.State == StateAwaitingRestart || !isTerminal(record.State) {
+		return ErrInvalidTransition
+	}
+	record.ResultPending = false
+	record.LeaseToken = ""
+	record.UpdatedAt = now.UTC().Format(time.RFC3339)
+	return store.write(record)
 }
 
 // Validate checks the persisted record shape.
@@ -192,10 +254,30 @@ func (record Record) Validate() error {
 	if record.DetailCode != "" && !detailCodePattern.MatchString(record.DetailCode) {
 		return ErrInvalidCommand
 	}
+	if record.SHA256 != "" && !sha256Pattern.MatchString(record.SHA256) {
+		return ErrInvalidCommand
+	}
+	if record.LeaseToken != "" && !validLeaseToken(record.LeaseToken) {
+		return ErrInvalidCommand
+	}
+	if record.ResultPending {
+		if record.LeaseToken == "" {
+			return ErrInvalidCommand
+		}
+		switch record.State {
+		case StateAwaitingRestart, StateSucceeded, StateFailed, StateRolledBack:
+		default:
+			return ErrInvalidCommand
+		}
+	}
 	if _, err := time.Parse(time.RFC3339, record.UpdatedAt); err != nil {
 		return ErrInvalidCommand
 	}
 	return nil
+}
+
+func validLeaseToken(value string) bool {
+	return len(value) >= 1 && len(value) <= 256 && !strings.ContainsRune(value, 0)
 }
 
 func (store Store) write(record Record) error {

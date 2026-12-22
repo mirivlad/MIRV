@@ -3,6 +3,8 @@ package update
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +14,7 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/mirivlad/MIRV/agent/internal/atomicfile"
 	"github.com/mirivlad/MIRV/agent/internal/protocol"
 )
 
@@ -37,11 +40,30 @@ func (function VerifierFunc) Verify(manifest protocol.UpdateManifest) error {
 	return function(manifest)
 }
 
-// Result is the fixed command result payload for an update command.
+// OutcomeAwaitingRestart marks a pending update that must not be persisted or
+// sent as a terminal command result before the host actually restarts.
+const OutcomeAwaitingRestart = "awaiting_restart"
+
+// Result is the fixed command result payload for an update command. Pending
+// results are local progress only and are never sent on the wire.
 type Result struct {
 	Version    string `json:"version"`
 	Outcome    string `json:"outcome"`
 	DetailCode string `json:"detail_code,omitempty"`
+}
+
+// IsPending reports whether the update is still awaiting an actual restart
+// and therefore has no terminal command result yet.
+func (result Result) IsPending() bool {
+	return result.Outcome == OutcomeAwaitingRestart
+}
+
+// PendingResult is one reconciled terminal result whose delivery must be
+// retried idempotently with the original command lease.
+type PendingResult struct {
+	CommandID  string
+	LeaseToken string
+	Result     Result
 }
 
 // Handoff is the strict request file shape accepted by apply-update.
@@ -69,6 +91,8 @@ type Manager struct {
 	Artifact         string
 	OS               string
 	Arch             string
+	RunningSHA256    string
+	ExecutableSHA256 func() (string, error)
 	Apply            func(context.Context, string, protocol.UpdateManifest, string) error
 	Now              func() time.Time
 }
@@ -89,6 +113,22 @@ func (manager Manager) Process(ctx context.Context, command protocol.Command) (R
 	if manager.Now != nil {
 		now = manager.Now
 	}
+	// A repeated delivery of the same command after apply/restart is answered
+	// from the durable record without re-verifying the artifact or re-applying.
+	if record, readErr := manager.Store.Read(); readErr == nil && record.CommandID == command.CommandID {
+		if record.Version != manifest.Version || record.Artifact != manifest.Artifact ||
+			(record.SHA256 != "" && record.SHA256 != manifest.SHA256) {
+			return fail("update_mismatch")
+		}
+		switch record.State {
+		case StateAwaitingRestart:
+			return pendingResult(record.Version), nil
+		case StateSucceeded, StateFailed, StateRolledBack:
+			return resultForRecord(record), nil
+		}
+	} else if readErr != nil && !os.IsNotExist(readErr) {
+		return Result{}, readErr
+	}
 	osName := manager.OS
 	if osName == "" {
 		osName = runtime.GOOS
@@ -103,17 +143,6 @@ func (manager Manager) Process(ctx context.Context, command protocol.Command) (R
 	if manager.Artifact != "" && manager.Artifact != "development" && manifest.Artifact != manager.Artifact {
 		return fail("artifact_mismatch")
 	}
-	if manager.InstalledVersion != "" {
-		if manifest.Version == manager.InstalledVersion {
-			return Result{Version: manifest.Version, Outcome: "succeeded", DetailCode: "already_installed"}, nil
-		}
-		if !IsUpgrade(manager.InstalledVersion, manifest.Version) {
-			return fail("downgrade_refused")
-		}
-		if !SatisfiesMinimum(manager.InstalledVersion, manifest.MinVersion) {
-			return fail("min_version_not_met")
-		}
-	}
 	if manager.Verifier == nil {
 		return fail("signature_verification_unavailable")
 	}
@@ -122,6 +151,21 @@ func (manager Manager) Process(ctx context.Context, command protocol.Command) (R
 			return fail("signature_verification_unavailable")
 		}
 		return fail("signature_invalid")
+	}
+	if manager.InstalledVersion != "" {
+		if manifest.Version == manager.InstalledVersion {
+			digest, err := manager.runningSHA256()
+			if err != nil || digest != manifest.SHA256 {
+				return fail("binary_mismatch")
+			}
+			return Result{Version: manifest.Version, Outcome: "succeeded", DetailCode: "already_installed"}, nil
+		}
+		if !IsUpgrade(manager.InstalledVersion, manifest.Version) {
+			return fail("downgrade_refused")
+		}
+		if !SatisfiesMinimum(manager.InstalledVersion, manifest.MinVersion) {
+			return fail("min_version_not_met")
+		}
 	}
 	record, accepted, err := manager.Store.Accept(command.CommandID, manifest, now().UTC())
 	if err != nil {
@@ -169,9 +213,10 @@ func (manager Manager) Process(ctx context.Context, command protocol.Command) (R
 	}
 	if record.State == StateAwaitingRestart {
 		// The applied artifact only becomes the running identity after the
-		// host restarts. Never report success from the local state file
-		// alone; remain pending until startup reconciliation verifies it.
-		return Result{Version: record.Version, Outcome: "failed", DetailCode: "restart_pending"}, nil
+		// host restarts. Never report success or terminal failure from the
+		// local state file alone; remain pending until startup reconciliation
+		// verifies the actually running binary.
+		return pendingResult(record.Version), nil
 	}
 	if record.State == StateInstalling {
 		if manager.Apply == nil {
@@ -197,19 +242,99 @@ func (manager Manager) Process(ctx context.Context, command protocol.Command) (R
 			}
 			return fail("apply_failed")
 		}
-		if err := manager.Store.Advance(command.CommandID, StateAwaitingRestart, "", now().UTC()); err != nil {
+		if err := manager.Store.SetAwaitingRestart(command.CommandID, command.LeaseToken, now().UTC()); err != nil {
+			if atomicfile.Committed(err) {
+				return pendingResult(manifest.Version), err
+			}
 			return Result{}, err
 		}
-		return Result{Version: manifest.Version, Outcome: "failed", DetailCode: "restart_pending"}, nil
+		return pendingResult(manifest.Version), nil
 	}
-	return Result{Version: manifest.Version, Outcome: "failed", DetailCode: "update_failed"}, nil
+	return fail("update_failed")
 }
 
-// Reconcile verifies persisted update state against the running process
-// identity at startup, confirming awaiting_restart only after an actual
-// restart with the expected version/artifact.
+func pendingResult(version string) Result {
+	return Result{Version: version, Outcome: OutcomeAwaitingRestart, DetailCode: "restart_pending"}
+}
+
+// Reconcile verifies persisted update state against the actually running
+// process identity at startup, confirming awaiting_restart only after an
+// actual restart with the expected version, artifact and binary SHA-256.
 func (manager Manager) Reconcile(now time.Time) error {
-	return manager.Store.ReconcileInstalled(manager.InstalledVersion, manager.Artifact, now)
+	digest, err := manager.runningSHA256()
+	if err != nil {
+		// Fail closed: an unavailable running binary hash cannot confirm success.
+		return manager.Store.ReconcileInstalled(manager.InstalledVersion, manager.Artifact, now, "")
+	}
+	return manager.Store.ReconcileInstalled(manager.InstalledVersion, manager.Artifact, now, digest)
+}
+
+// runningSHA256 returns the SHA-256 of the actually running executable.
+func (manager Manager) runningSHA256() (string, error) {
+	if manager.RunningSHA256 != "" {
+		if !sha256Pattern.MatchString(manager.RunningSHA256) {
+			return "", errors.New("invalid running binary digest")
+		}
+		return manager.RunningSHA256, nil
+	}
+	if manager.ExecutableSHA256 != nil {
+		digest, err := manager.ExecutableSHA256()
+		if err != nil {
+			return "", err
+		}
+		if !sha256Pattern.MatchString(digest) {
+			return "", errors.New("invalid running binary digest")
+		}
+		return digest, nil
+	}
+	return ExecutableSHA256()
+}
+
+// ExecutableSHA256 hashes the running executable file for restart confirmation.
+func ExecutableSHA256() (string, error) {
+	executable, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("locate running executable: %w", err)
+	}
+	file, err := os.Open(executable)
+	if err != nil {
+		return "", fmt.Errorf("open running executable: %w", err)
+	}
+	defer file.Close()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return "", fmt.Errorf("hash running executable: %w", err)
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+// PendingResult returns the single post-restart terminal result that still
+// needs idempotent delivery with its original command lease.
+func (manager Manager) PendingResult() (PendingResult, bool, error) {
+	record, err := manager.Store.Read()
+	if os.IsNotExist(err) {
+		return PendingResult{}, false, nil
+	}
+	if err != nil {
+		return PendingResult{}, false, err
+	}
+	if !record.ResultPending || record.State == StateAwaitingRestart {
+		return PendingResult{}, false, nil
+	}
+	if !validLeaseToken(record.LeaseToken) {
+		return PendingResult{}, false, ErrInvalidCommand
+	}
+	return PendingResult{
+		CommandID:  record.CommandID,
+		LeaseToken: record.LeaseToken,
+		Result:     resultForRecord(record),
+	}, true, nil
+}
+
+// MarkResultDelivered clears the pending terminal result after the server
+// accepted it (or an idempotent replay confirmed it already has it).
+func (manager Manager) MarkResultDelivered(commandID string, now time.Time) error {
+	return manager.Store.MarkResultDelivered(commandID, now)
 }
 
 func resultForRecord(record Record) Result {
@@ -219,7 +344,7 @@ func resultForRecord(record Record) Result {
 	case StateSucceeded:
 		return Result{Version: record.Version, Outcome: "succeeded", DetailCode: record.DetailCode}
 	case StateAwaitingRestart:
-		return Result{Version: record.Version, Outcome: "failed", DetailCode: "restart_pending"}
+		return pendingResult(record.Version)
 	default:
 		detail := record.DetailCode
 		if detail == "" {

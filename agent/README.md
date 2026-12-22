@@ -54,12 +54,21 @@ Implemented:
   network or recursive startup); the parent owns the real deadline, bounded
   stdout/stderr, canonical JSON validation and snapshot persistence so the
   previous snapshot survives failures. Unix workers are separate process
-  groups killed with `SIGKILL` and reaped with bounded `/proc` cleanup;
-  Windows workers are assigned to a Job Object with `KILL_ON_JOB_CLOSE` before
-  collection starts, fail closed when isolation fails, and stay Go 1.20
-  compatible (cross-built, not runtime-verified in CI). Repeated timeouts do
-  not leak goroutines, descriptors, handles or processes; an unreapable
-  worker degrades collection until reaped. Registry enumeration accepts
+  groups: termination signals the whole group (`kill(-pgid, SIGKILL)`)
+  and never signals individual scanned PIDs, so a reused PID/PGID cannot
+  be signaled; the Linux worker PID/process-group ID is pinned with
+  `pidfd_open` while containment is pending, `/proc` is used only to
+  classify members of the one owned process group (live vs zombies,
+  bounded), and any uncertainty fails closed. The reservation is held
+  until the whole group is gone (SIGKILL alone does not mean the group
+  exited), an unreapable worker degrades collection until reaped, and a
+  single bounded reaper (20ms..500ms backoff) drives the wait. Windows
+  workers are assigned to a Job Object with `KILL_ON_JOB_CLOSE` before
+  collection starts, job containment (`ActiveProcesses==0`) is checked
+  before the handle is released, fail closed when isolation fails, and
+  stay Go 1.20 compatible (cross-built, not runtime-verified in CI).
+  Repeated timeouts do not leak goroutines, descriptors, handles or
+  processes. Registry enumeration accepts
   partial names with `io.EOF`, rejects other errors, caps names, and all
   directory/source reads and child process trees are bounded.
 - Offline `mirv-agent collect --output` requires no URL or credential, writes
@@ -81,10 +90,13 @@ Implemented:
   size and SHA-256 verification, semantic version checks and fail-closed
   signature boundary. Applying an update persists `awaiting_restart` and
   reports pending; startup reconciliation verifies the actually running
-  version/artifact before reporting success or diagnosing mismatch, and
-  repeated commands do not re-apply. Signed Ed25519 trust, privileged
-  replacement and rollback belong to stage #221; `apply-update` fails closed
-  in this stage.
+  version/artifact/binary SHA-256 before reporting success or diagnosing
+  mismatch, and the single reconciled terminal result is delivered once
+  with idempotent retry (replay accepted) using the original command
+  lease, renewing an expired active lease via the existing status
+  transition; repeated commands do not re-apply. Signed Ed25519 trust,
+  privileged replacement and rollback belong to stage #221;
+  `apply-update` fails closed in this stage.
 - Secret-safe health state and diagnostics redaction.
 - CLI: `run`, `check`, `once`, `enroll`, `collect`, `apply-update`, `version`.
 - Linux service templates: `packaging/linux/mirv-agent.service` (systemd) and
@@ -173,7 +185,8 @@ redirect limits, timeout, backoff, response limits, 401/403 negative paths,
 snapshot status classification, enrollment success/failure, collector output
 plus worker-isolated real timeout/cancellation, inherited-output and
 output-bound cleanup, repeated-cancellation leak checks, degraded-state
-blocking and recovery, bounded `/proc`/directory/registry partial-EOF checks,
+blocking and recovery, bounded own-PGID `/proc` classification plus
+directory/registry partial-EOF checks,
 update state/download/version/awaiting-restart crash-restart reconciliation
 and mismatch diagnosis, fail-closed manager behavior, runner
 command/delivery/auth flows, and CLI exit codes. The Windows ACL test

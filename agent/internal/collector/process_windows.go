@@ -4,7 +4,6 @@ package collector
 
 import (
 	"errors"
-	"os"
 	"os/exec"
 	"sync"
 	"unsafe"
@@ -12,10 +11,26 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// windowsJobAccounting mirrors JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+// which x/sys/windows does not declare. QueryInformationJobObject confirms
+// ActiveProcesses==0 before a Job Object handle is released.
+type windowsJobAccounting struct {
+	TotalUserTime             uint64
+	TotalKernelTime           uint64
+	ThisPeriodTotalUserTime   uint64
+	ThisPeriodTotalKernelTime uint64
+	TotalPageFaultCount       uint32
+	TotalProcesses            uint32
+	ActiveProcesses           uint32
+	TotalTerminatedProcesses  uint32
+}
+
 type windowsJob struct {
-	mu     sync.Mutex
-	handle windows.Handle
-	closed bool
+	mu                 sync.Mutex
+	handle             windows.Handle
+	closed             bool
+	assigned           bool
+	terminateRequested bool
 }
 
 type platformProcess struct {
@@ -55,12 +70,9 @@ func afterStartPlatformProcess(command *exec.Cmd, platform *platformProcess, con
 	if controlled {
 		return nil
 	}
-	if platform.job == nil || platform.job.handle == 0 || command == nil || command.Process == nil {
+	if platform.job == nil || command == nil || command.Process == nil {
 		return errors.New("process isolation unavailable")
 	}
-	// The worker blocks on its stdin startup gate before executing any
-	// collector code; assignment therefore completes before descendants can
-	// be created. Fail closed when assignment cannot be verified.
 	process, err := windows.OpenProcess(
 		windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE,
 		false,
@@ -69,7 +81,22 @@ func afterStartPlatformProcess(command *exec.Cmd, platform *platformProcess, con
 	if err != nil {
 		return err
 	}
+	platform.job.mu.Lock()
+	if platform.job.closed || platform.job.handle == 0 {
+		platform.job.mu.Unlock()
+		_ = windows.CloseHandle(process)
+		return errors.New("process isolation job closed")
+	}
 	assignErr := windows.AssignProcessToJobObject(platform.job.handle, process)
+	if assignErr == nil {
+		platform.job.assigned = true
+		// Cancellation may race startup before assignment. Re-apply the
+		// termination request to the now-assigned job.
+		if platform.job.terminateRequested {
+			_ = windows.TerminateJobObject(platform.job.handle, 1)
+		}
+	}
+	platform.job.mu.Unlock()
 	closeErr := windows.CloseHandle(process)
 	if assignErr != nil {
 		return assignErr
@@ -77,29 +104,53 @@ func afterStartPlatformProcess(command *exec.Cmd, platform *platformProcess, con
 	return closeErr
 }
 
-func terminatePlatformProcess(command *exec.Cmd, platform *platformProcess, controlled bool) error {
-	if command == nil || command.Process == nil {
+func terminatePlatformProcess(_ *exec.Cmd, platform *platformProcess, controlled bool) error {
+	if controlled {
 		return nil
 	}
-	var firstErr error
-	if !controlled && platform != nil && platform.job != nil {
-		// Keep the job handle alive for the duration of the termination call;
-		// closePlatformProcess serializes on the same lock and is idempotent.
-		platform.job.mu.Lock()
-		if !platform.job.closed && platform.job.handle != 0 {
-			if err := windows.TerminateJobObject(platform.job.handle, 1); err != nil {
-				firstErr = err
-			}
-		}
-		platform.job.mu.Unlock()
+	if platform == nil || platform.job == nil {
+		return errors.New("process isolation unavailable")
 	}
-	if err := command.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) && firstErr == nil {
-		firstErr = err
+	platform.job.mu.Lock()
+	defer platform.job.mu.Unlock()
+	if platform.job.closed || platform.job.handle == 0 {
+		return errors.New("process isolation job closed")
 	}
-	return firstErr
+	platform.job.terminateRequested = true
+	if err := windows.TerminateJobObject(platform.job.handle, 1); err != nil {
+		return err
+	}
+	return nil
 }
 
-func killControlledDescendants(int) error { return nil }
+func containmentGonePlatform(platform *platformProcess) (bool, error) {
+	if platform == nil || platform.job == nil {
+		return false, errors.New("process isolation unavailable")
+	}
+	platform.job.mu.Lock()
+	defer platform.job.mu.Unlock()
+	return jobEmptyLocked(platform.job)
+}
+
+func jobEmptyLocked(job *windowsJob) (bool, error) {
+	if job.closed {
+		return true, nil
+	}
+	if job.handle == 0 {
+		return false, errors.New("process isolation unavailable")
+	}
+	var accounting windowsJobAccounting
+	if err := windows.QueryInformationJobObject(
+		job.handle,
+		windows.JobObjectBasicAccountingInformation,
+		uintptr(unsafe.Pointer(&accounting)),
+		uint32(unsafe.Sizeof(accounting)),
+		nil,
+	); err != nil {
+		return false, err
+	}
+	return accounting.ActiveProcesses == 0, nil
+}
 
 func closePlatformProcess(platform *platformProcess) error {
 	if platform == nil || platform.job == nil {
@@ -110,11 +161,21 @@ func closePlatformProcess(platform *platformProcess) error {
 	if platform.job.closed {
 		return nil
 	}
-	platform.job.closed = true
 	if platform.job.handle == 0 {
+		platform.job.closed = true
 		return nil
 	}
-	err := windows.CloseHandle(platform.job.handle)
-	platform.job.handle = 0
+	empty, err := jobEmptyLocked(platform.job)
+	if err != nil {
+		return err
+	}
+	if !empty {
+		return errProcessContainmentPending
+	}
+	err = windows.CloseHandle(platform.job.handle)
+	if err == nil {
+		platform.job.handle = 0
+		platform.job.closed = true
+	}
 	return err
 }

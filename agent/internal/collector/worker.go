@@ -35,13 +35,37 @@ var (
 	errSnapshotOutput    = errors.New("snapshot output exceeds bound")
 )
 
-var workerReapGrace = processWaitDelay
+var (
+	workerReapGrace     = processWaitDelay
+	workerReaperMinWait = 20 * time.Millisecond
+	workerReaperMaxWait = 500 * time.Millisecond
+)
 
-// workerRuntime keeps at most one outstanding worker wait operation so
-// repeated timeouts cannot accumulate child processes or background goroutines.
+type workerCleanup struct {
+	process *managedProcess
+	reaped  <-chan struct{}
+	stop    chan struct{}
+	stopped sync.Once
+}
+
+func newWorkerCleanup(process *managedProcess, reaped <-chan struct{}) *workerCleanup {
+	return &workerCleanup{process: process, reaped: reaped, stop: make(chan struct{})}
+}
+
+func (cleanup *workerCleanup) closeStop() {
+	if cleanup == nil {
+		return
+	}
+	cleanup.stopped.Do(func() { close(cleanup.stop) })
+}
+
+// workerRuntime keeps at most one outstanding collection worker and one
+// bounded reaper. A reservation is released only after the entire process
+// group/job is confirmed empty and the leader has been reaped.
 type workerRuntime struct {
 	mu          sync.Mutex
 	outstanding bool
+	cleanup     *workerCleanup
 }
 
 func (state *workerRuntime) reserve() bool {
@@ -62,8 +86,82 @@ func (state *workerRuntime) release() {
 		return
 	}
 	state.mu.Lock()
+	cleanup := state.cleanup
+	state.cleanup = nil
 	state.outstanding = false
 	state.mu.Unlock()
+	if cleanup != nil {
+		cleanup.closeStop()
+	}
+}
+
+func (state *workerRuntime) registerReaper(cleanup *workerCleanup) bool {
+	if state == nil || cleanup == nil {
+		return false
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.cleanup == cleanup {
+		return false
+	}
+	if state.cleanup != nil {
+		// An earlier cleanup still owns the reservation; never start a second
+		// reaper or release it from this attempt.
+		return false
+	}
+	state.cleanup = cleanup
+	return true
+}
+
+func (state *workerRuntime) finishCleanup(cleanup *workerCleanup) {
+	if state == nil || cleanup == nil {
+		return
+	}
+	state.mu.Lock()
+	if state.cleanup != nil && state.cleanup != cleanup {
+		state.mu.Unlock()
+		return
+	}
+	state.cleanup = nil
+	state.outstanding = false
+	state.mu.Unlock()
+	cleanup.closeStop()
+}
+
+func (state *workerRuntime) startReaper(cleanup *workerCleanup) {
+	if !state.registerReaper(cleanup) {
+		return
+	}
+	go func() {
+		delay := workerReaperMinWait
+		timer := time.NewTimer(0)
+		defer timer.Stop()
+		for {
+			select {
+			case <-cleanup.stop:
+				return
+			case <-timer.C:
+			}
+			reaped := false
+			select {
+			case <-cleanup.reaped:
+				reaped = true
+			default:
+			}
+			done, _ := cleanup.process.cleanupStep()
+			if reaped && done {
+				state.finishCleanup(cleanup)
+				return
+			}
+			if delay < workerReaperMaxWait {
+				delay *= 2
+				if delay > workerReaperMaxWait {
+					delay = workerReaperMaxWait
+				}
+			}
+			timer.Reset(delay)
+		}
+	}()
 }
 
 func (collector Collector) collectViaWorker(ctx context.Context, source, agentID string) (protocol.Snapshot, error) {
@@ -79,7 +177,7 @@ func (collector Collector) collectViaWorker(ctx context.Context, source, agentID
 		return protocol.Snapshot{}, fmt.Errorf("%w: previous collection worker has not exited", ErrCollectorDegraded)
 	}
 	released := false
-	release := func() {
+	releaseImmediate := func() {
 		if !released {
 			released = true
 			state.release()
@@ -88,7 +186,7 @@ func (collector Collector) collectViaWorker(ctx context.Context, source, agentID
 	collectCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
-		release()
+		releaseImmediate()
 		return protocol.Snapshot{}, err
 	}
 	executable := collector.workerPath
@@ -96,7 +194,7 @@ func (collector Collector) collectViaWorker(ctx context.Context, source, agentID
 		var err error
 		executable, err = os.Executable()
 		if err != nil {
-			release()
+			releaseImmediate()
 			return protocol.Snapshot{}, err
 		}
 	}
@@ -120,27 +218,41 @@ func (collector Collector) collectViaWorker(ctx context.Context, source, agentID
 	command.Stderr = stderr
 	stdin, err := command.StdinPipe()
 	if err != nil {
-		release()
+		releaseImmediate()
 		return protocol.Snapshot{}, err
 	}
 	defer stdin.Close()
 	process, err := prepareManagedProcess(command, false)
 	if err != nil {
-		release()
+		releaseImmediate()
 		return protocol.Snapshot{}, err
 	}
 	command.WaitDelay = processWaitDelay
 	if err := process.start(); err != nil {
-		release()
+		releaseImmediate()
 		return protocol.Snapshot{}, err
 	}
 	done := make(chan error, 1)
+	reaped := make(chan struct{})
 	go func() {
 		waitErr := process.wait()
-		state.release()
 		done <- waitErr
+		close(reaped)
 	}()
+	cleanup := newWorkerCleanup(process, reaped)
+	holdForReaper := func() {
+		released = true
+		state.startReaper(cleanup)
+	}
 	finish := func(waitErr error, ready bool) (protocol.Snapshot, error) {
+		if errors.Is(waitErr, errProcessContainmentPending) {
+			holdForReaper()
+			return protocol.Snapshot{}, fmt.Errorf("%w: %v", ErrCollectorDegraded, waitErr)
+		}
+		if !released {
+			released = true
+			state.finishCleanup(cleanup)
+		}
 		if stdout.overflowed() {
 			return protocol.Snapshot{}, errSnapshotOutput
 		}
@@ -161,14 +273,24 @@ func (collector Collector) collectViaWorker(ctx context.Context, source, agentID
 		}
 		return validateWorkerSnapshot(stdout.Bytes(), source, agentID, collector.Version, collector.CollectorVersion)
 	}
+	waitReaped := func() (error, bool) {
+		select {
+		case err := <-done:
+			return err, true
+		default:
+			return nil, false
+		}
+	}
 	failAndReap := func() (protocol.Snapshot, error) {
 		_ = process.terminate()
 		timer := time.NewTimer(workerReapGrace)
 		defer timer.Stop()
 		select {
-		case waitErr := <-done:
+		case <-reaped:
+			waitErr := <-done
 			return finish(waitErr, false)
 		case <-timer.C:
+			holdForReaper()
 			return protocol.Snapshot{}, fmt.Errorf("%w: %w", ErrCollectorDegraded, collectCtx.Err())
 		}
 	}
@@ -176,22 +298,26 @@ func (collector Collector) collectViaWorker(ctx context.Context, source, agentID
 	case <-stdout.Ready():
 		_, _ = stdin.Write([]byte{'1'})
 		_ = stdin.Close()
-	case waitErr := <-done:
+	case <-reaped:
+		waitErr, _ := waitReaped()
 		return finish(waitErr, false)
 	case <-collectCtx.Done():
 		return failAndReap()
 	}
 	select {
-	case waitErr := <-done:
+	case <-reaped:
+		waitErr, _ := waitReaped()
 		return finish(waitErr, true)
 	case <-collectCtx.Done():
 		_ = process.terminate()
 		timer := time.NewTimer(workerReapGrace)
 		defer timer.Stop()
 		select {
-		case waitErr := <-done:
+		case <-reaped:
+			waitErr := <-done
 			return finish(waitErr, true)
 		case <-timer.C:
+			holdForReaper()
 			return protocol.Snapshot{}, fmt.Errorf("%w: %w", ErrCollectorDegraded, collectCtx.Err())
 		}
 	}

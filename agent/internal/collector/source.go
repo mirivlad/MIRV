@@ -278,6 +278,9 @@ func (wrapper *contextSource) readlink(logicalPath string) (string, error) {
 
 func (wrapper *contextSource) command(ctx context.Context, name string, args ...string) ([]byte, error) {
 	if err := wrapper.ctx.Err(); err != nil {
+		if fatal := collectionFatal(wrapper.ctx); fatal != nil {
+			return nil, fatal
+		}
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -285,12 +288,18 @@ func (wrapper *contextSource) command(ctx context.Context, name string, args ...
 	}
 	data, err := wrapper.source.command(ctx, name, args...)
 	if err != nil {
+		if fatal := collectionFatal(wrapper.ctx); fatal != nil {
+			return nil, fatal
+		}
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if err := wrapper.ctx.Err(); err != nil {
+		if fatal := collectionFatal(wrapper.ctx); fatal != nil {
+			return nil, fatal
+		}
 		return nil, err
 	}
 	return data, nil
@@ -493,17 +502,53 @@ func interfaceAddresses(networkInterface net.Interface) []string {
 }
 
 type controlledProcessesKey struct{}
+type collectionControlKey struct{}
+
+type collectionControl struct {
+	mu     sync.Mutex
+	fatal  error
+	cancel context.CancelCauseFunc
+}
 
 // withControlledProcesses marks a worker collection context. Internal
 // commands must remain in the worker's process group/Job Object so the parent
 // can terminate the whole tree on timeout.
 func withControlledProcesses(ctx context.Context) context.Context {
-	return context.WithValue(ctx, controlledProcessesKey{}, true)
+	cancelCtx, cancel := context.WithCancelCause(ctx)
+	control := &collectionControl{cancel: cancel}
+	cancelCtx = context.WithValue(cancelCtx, controlledProcessesKey{}, true)
+	return context.WithValue(cancelCtx, collectionControlKey{}, control)
 }
 
 func controlledProcesses(ctx context.Context) bool {
 	controlled, _ := ctx.Value(controlledProcessesKey{}).(bool)
 	return controlled
+}
+
+func markCollectionFatal(ctx context.Context, err error) {
+	if err == nil {
+		return
+	}
+	control, _ := ctx.Value(collectionControlKey{}).(*collectionControl)
+	if control == nil {
+		return
+	}
+	control.mu.Lock()
+	if control.fatal == nil {
+		control.fatal = err
+		control.cancel(err)
+	}
+	control.mu.Unlock()
+}
+
+func collectionFatal(ctx context.Context) error {
+	control, _ := ctx.Value(collectionControlKey{}).(*collectionControl)
+	if control == nil {
+		return nil
+	}
+	control.mu.Lock()
+	defer control.mu.Unlock()
+	return control.fatal
 }
 
 type boundedCommandOutput struct {
@@ -543,10 +588,11 @@ func runBoundedCommand(ctx context.Context, limit int64, name string, args ...st
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	controlled := controlledProcesses(ctx)
 	commandCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	command := exec.CommandContext(commandCtx, name, args...)
-	process, err := prepareManagedProcess(command, controlledProcesses(ctx))
+	process, err := prepareManagedProcess(command, controlled)
 	if err != nil {
 		return nil, err
 	}
@@ -566,12 +612,49 @@ func runBoundedCommand(ctx context.Context, limit int64, name string, args ...st
 	waitResult := func(waitErr error) ([]byte, error) {
 		data, overflow := output.result()
 		if overflow {
+			if controlled {
+				markCollectionFatal(ctx, errCommandOutput)
+			}
 			return nil, errCommandOutput
 		}
 		if err := ctx.Err(); err != nil {
+			if controlled {
+				markCollectionFatal(ctx, err)
+			}
+			if fatal := collectionFatal(ctx); fatal != nil {
+				return nil, fatal
+			}
+			return nil, err
+		}
+		if err := commandCtx.Err(); err != nil {
+			if controlled {
+				markCollectionFatal(ctx, err)
+			}
+			if fatal := collectionFatal(ctx); fatal != nil {
+				return nil, fatal
+			}
 			return nil, err
 		}
 		if waitErr != nil {
+			if controlled {
+				var exitErr *exec.ExitError
+				if !errors.As(waitErr, &exitErr) || exitErr.ExitCode() < 0 {
+					markCollectionFatal(ctx, waitErr)
+				}
+			}
+			if controlled && errors.Is(waitErr, exec.ErrWaitDelay) {
+				markCollectionFatal(ctx, waitErr)
+				return nil, waitErr
+			}
+			if errors.Is(waitErr, errProcessContainmentPending) {
+				if controlled {
+					markCollectionFatal(ctx, waitErr)
+				}
+				return nil, waitErr
+			}
+			if fatal := collectionFatal(ctx); fatal != nil {
+				return nil, fatal
+			}
 			return nil, waitErr
 		}
 		return data, nil
@@ -580,14 +663,33 @@ func runBoundedCommand(ctx context.Context, limit int64, name string, args ...st
 	case waitErr := <-done:
 		return waitResult(waitErr)
 	case <-commandCtx.Done():
+		cause := commandCtx.Err()
+		if ctx.Err() != nil {
+			cause = ctx.Err()
+		}
+		if _, overflow := output.result(); overflow {
+			cause = errCommandOutput
+		}
+		if controlled {
+			// Never signal the worker's own group. Abort the whole
+			// collection; the parent will terminate the isolated worker.
+			markCollectionFatal(ctx, cause)
+			return nil, cause
+		}
 		_ = process.terminate()
-		timer := time.NewTimer(processWaitDelay)
+		timer := time.NewTimer(commandCleanupWait)
 		defer timer.Stop()
 		select {
 		case waitErr := <-done:
+			if err := commandCtx.Err(); err != nil {
+				if _, overflow := output.result(); overflow {
+					return nil, errCommandOutput
+				}
+				return nil, cause
+			}
 			return waitResult(waitErr)
 		case <-timer.C:
-			return nil, commandCtx.Err()
+			return nil, errProcessContainmentPending
 		}
 	}
 }

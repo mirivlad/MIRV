@@ -91,6 +91,9 @@ func (collector Collector) Collect(ctx context.Context, source, agentID string) 
 }
 
 func (collector Collector) collectDirect(ctx context.Context, collectorSource platformSource, source, agentID string) (protocol.Snapshot, error) {
+	if fatal := collectionFatal(ctx); fatal != nil {
+		return protocol.Snapshot{}, fatal
+	}
 	if err := ctx.Err(); err != nil {
 		return protocol.Snapshot{}, err
 	}
@@ -166,6 +169,9 @@ func (collector Collector) collectDirect(ctx context.Context, collectorSource pl
 		collector.collectLinux(ctx, contextualSource, nowUTC, hostname, arch, &snapshot, diags)
 	default:
 		collector.collectMinimalFallback(osName, arch, &snapshot, diags)
+	}
+	if fatal := collectionFatal(ctx); fatal != nil {
+		return protocol.Snapshot{}, fatal
 	}
 	if err := ctx.Err(); err != nil {
 		return protocol.Snapshot{}, err

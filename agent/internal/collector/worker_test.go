@@ -91,6 +91,10 @@ func runWorkerTestMode(arguments []string) int {
 		var buffer [1]byte
 		_, _ = reader.Read(buffer[:])
 		return 1
+	case "controlled-timeout":
+		return runControlledFatalTest("timeout")
+	case "controlled-overflow":
+		return runControlledFatalTest("overflow")
 	case "invalid":
 		_, _ = io.WriteString(os.Stdout, "not-json")
 		return workerExitSuccess
@@ -99,6 +103,25 @@ func runWorkerTestMode(arguments []string) int {
 	default:
 		return workerExitInvalid
 	}
+}
+
+func runControlledFatalTest(mode string) int {
+	ctx := withControlledProcesses(context.Background())
+	if mode == "timeout" {
+		commandCtx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
+		defer cancel()
+		pidFile := os.Getenv(workerTestChildPIDEnv)
+		_, err := runBoundedCommand(commandCtx, maxCommandBytes, "sh", "-c", `sleep 30 & echo $! > "$1"; wait`, "sh", pidFile)
+		if !errors.Is(err, context.DeadlineExceeded) || collectionFatal(ctx) == nil {
+			return workerExitInvalid
+		}
+		return workerExitRuntime
+	}
+	output, err := runBoundedCommand(ctx, 16, "sh", "-c", "printf '012345678901234567890123456789'")
+	if err != errCommandOutput || len(output) != 0 || collectionFatal(ctx) == nil {
+		return workerExitInvalid
+	}
+	return workerExitRuntime
 }
 
 func spawnSleepHelper() error {

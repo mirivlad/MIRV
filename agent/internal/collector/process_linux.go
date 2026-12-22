@@ -4,11 +4,14 @@ package collector
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strconv"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -16,26 +19,70 @@ const (
 	maxProcessStatBytes   = 4096
 )
 
-// killControlledDescendants terminates descendants of root without signaling
-// the worker's process group: internal commands remain in the worker group so
-// the parent can kill the whole group, but a timed-out command must not leave
-// children behind while the worker continues collecting.
-func killControlledDescendants(rootPID int) error {
-	if rootPID <= 0 {
+// unixLifecycleHooks isolates group verification for tests. Production code
+// only signals the owned process group (-pgid), never individual scanned PIDs.
+type unixLifecycleHooksType struct {
+	terminateGroup func(pgid int) error
+	groupGone      func(pgid int) (bool, error)
+	groupMembers   func(pgid int) (live, zombies int, uncertain bool)
+}
+
+var unixLifecycleHooks unixLifecycleHooksType
+
+func init() {
+	unixLifecycleHooks = unixLifecycleHooksType{
+		terminateGroup: func(pgid int) error { return syscall.Kill(-pgid, syscall.SIGKILL) },
+		groupGone:      linuxGroupGone,
+		groupMembers:   linuxGroupMembers,
+	}
+}
+
+// openProcessIdentity pins the leader's numeric PID with a pidfd. While the
+// descriptor is open the kernel cannot recycle that PID number, so the worker
+// process-group ID (leader PID) cannot be reused by an unrelated group before
+// containment is confirmed and the descriptor is closed. Kernels without
+// pidfd_open fall back to process-group verification and the documented
+// limitation.
+func openProcessIdentity(pid int) (int, error) {
+	if pid <= 0 {
+		return -1, errors.New("invalid process identity")
+	}
+	fd, err := unix.PidfdOpen(pid, 0)
+	if err == nil {
+		return fd, nil
+	}
+	if errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EINVAL) {
+		return -1, nil
+	}
+	return -1, err
+}
+
+func closeProcessIdentity(fd int) error {
+	if fd < 0 {
 		return nil
 	}
-	children := make(map[int][]int)
+	return unix.Close(fd)
+}
+
+// linuxGroupMembers inspects /proc only to classify members of one owned
+// process group. It never signals scanned PIDs. Zombies are counted
+// separately from live processes; unreadable or malformed evidence is
+// reported as uncertain so callers fail closed.
+func linuxGroupMembers(pgid int) (live, zombies int, uncertain bool) {
+	if pgid <= 0 {
+		return 0, 0, true
+	}
 	directory, err := os.Open("/proc")
 	if err != nil {
-		return nil
+		return 0, 0, true
 	}
-	entries, err := directory.ReadDir(maxProcessScanEntries + 1)
+	entries, readErr := directory.ReadDir(maxProcessScanEntries + 1)
 	_ = directory.Close()
-	if err != nil && !errors.Is(err, io.EOF) {
-		return nil
+	if readErr != nil && !errors.Is(readErr, io.EOF) {
+		return 0, 0, true
 	}
 	if len(entries) > maxProcessScanEntries {
-		entries = entries[:maxProcessScanEntries]
+		return 0, 0, true
 	}
 	for _, entry := range entries {
 		if !entry.IsDir() {
@@ -47,49 +94,68 @@ func killControlledDescendants(rootPID int) error {
 		}
 		stat, err := readBoundedProcStat("/proc/" + entry.Name() + "/stat")
 		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			uncertain = true
 			continue
 		}
 		// The comm field is parenthesized and may contain spaces or ')'.
 		text := string(stat)
 		end := strings.LastIndexByte(text, ')')
 		if end < 0 || end+2 >= len(text) {
+			uncertain = true
 			continue
 		}
 		fields := strings.Fields(text[end+2:])
-		if len(fields) < 2 {
+		if len(fields) < 3 {
+			uncertain = true
 			continue
 		}
-		ppid, err := strconv.Atoi(fields[1])
+		processGroup, err := strconv.Atoi(fields[2])
 		if err != nil {
+			uncertain = true
 			continue
 		}
-		children[ppid] = append(children[ppid], pid)
-	}
-	var descendants []int
-	queue := []int{rootPID}
-	seen := map[int]bool{rootPID: true}
-	for len(queue) > 0 {
-		current := queue[0]
-		queue = queue[1:]
-		for _, child := range children[current] {
-			if seen[child] {
-				continue
-			}
-			seen[child] = true
-			descendants = append(descendants, child)
-			queue = append(queue, child)
+		if processGroup != pgid {
+			continue
+		}
+		switch fields[0] {
+		case "Z", "X", "x":
+			zombies++
+		default:
+			live++
 		}
 	}
-	var firstErr error
-	// Kill leaves first, then ancestors, so no descendant is reparented before
-	// it is recorded and signaled.
-	for index := len(descendants) - 1; index >= 0; index-- {
-		if err := syscall.Kill(descendants[index], syscall.SIGKILL); err != nil &&
-			!errors.Is(err, syscall.ESRCH) && firstErr == nil {
-			firstErr = err
-		}
+	return live, zombies, uncertain
+}
+
+func linuxGroupGone(pgid int) (bool, error) {
+	if pgid <= 0 {
+		return false, errors.New("invalid process group")
 	}
-	return firstErr
+	err := syscall.Kill(-pgid, 0)
+	if errors.Is(err, syscall.ESRCH) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("process group %d probe failed: %w", pgid, err)
+	}
+	live, zombies, uncertain := unixLifecycleHooks.groupMembers(pgid)
+	if uncertain {
+		return false, fmt.Errorf("process group %d membership uncertain", pgid)
+	}
+	if live == 0 && zombies == 0 {
+		// The group exists according to kill(0) but no member was found.
+		// Treat that as uncertain and keep the reservation held.
+		return false, fmt.Errorf("process group %d exists without observable members", pgid)
+	}
+	// Live members (including D-state) and unreaped zombies both keep the
+	// group identity alive; keep the reservation held until kill(0) reports
+	// ESRCH. Signals are never sent to individual scanned PIDs.
+	_ = live
+	_ = zombies
+	return false, nil
 }
 
 func readBoundedProcStat(path string) ([]byte, error) {

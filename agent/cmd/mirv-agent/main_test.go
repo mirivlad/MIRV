@@ -124,11 +124,16 @@ func TestConfiguredStartupReconcilesAwaitingRestartState(t *testing.T) {
 	defer server.Close()
 	configPath := validTestConfig(t, server.URL)
 	statePath := filepath.Join(filepath.Dir(configPath), "update-state.json")
+	digest, err := update.ExecutableSHA256()
+	if err != nil {
+		t.Fatal(err)
+	}
 	writeState := func(version, artifact string) {
 		t.Helper()
 		record := update.Record{
-			CommandID: testCommandID, Version: version, Artifact: artifact,
-			State: update.StateAwaitingRestart, UpdatedAt: time.Unix(0, 0).UTC().Format(time.RFC3339),
+			CommandID: testCommandID, Version: version, Artifact: artifact, SHA256: digest,
+			State: update.StateAwaitingRestart, LeaseToken: "lease-token", ResultPending: true,
+			UpdatedAt: time.Unix(0, 0).UTC().Format(time.RFC3339),
 		}
 		raw, err := json.Marshal(record)
 		if err != nil {

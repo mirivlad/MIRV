@@ -4,54 +4,73 @@ package collector
 
 import (
 	"errors"
-	"os"
 	"os/exec"
 	"syscall"
 )
 
 type platformProcess struct {
-	job uintptr
+	pgid     int
+	identity int
 }
 
 func preparePlatformProcess(command *exec.Cmd, controlled bool) (platformProcess, error) {
-	if !controlled {
-		command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if controlled {
+		// Internal commands inherit the worker's process group. Never create
+		// a nested group that could escape the parent's group termination.
+		return platformProcess{identity: -1}, nil
 	}
-	return platformProcess{}, nil
+	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	return platformProcess{identity: -1}, nil
 }
 
-func afterStartPlatformProcess(*exec.Cmd, *platformProcess, bool) error {
-	return nil
-}
-
-func terminatePlatformProcess(command *exec.Cmd, _ *platformProcess, controlled bool) error {
-	if command == nil || command.Process == nil {
+func afterStartPlatformProcess(command *exec.Cmd, platform *platformProcess, controlled bool) error {
+	if controlled {
 		return nil
 	}
-	if controlled {
-		descendantErr := killControlledDescendants(command.Process.Pid)
-		err := command.Process.Kill()
-		if errors.Is(err, os.ErrProcessDone) {
-			return descendantErr
-		}
-		if err != nil {
-			return err
-		}
-		return descendantErr
+	if command == nil || command.Process == nil || command.Process.Pid <= 0 {
+		return errors.New("process isolation unavailable")
 	}
-	pid := command.Process.Pid
-	var killErr error
-	if pid > 0 {
-		if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
-			killErr = err
-		}
+	platform.pgid = command.Process.Pid
+	identity, err := openProcessIdentity(command.Process.Pid)
+	if err != nil {
+		return err
 	}
-	if err := command.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) && killErr == nil {
-		killErr = err
-	}
-	return killErr
+	platform.identity = identity
+	return nil
 }
 
-func closePlatformProcess(*platformProcess) error {
+func terminatePlatformProcess(command *exec.Cmd, platform *platformProcess, controlled bool) error {
+	if controlled {
+		return nil
+	}
+	pgid := 0
+	if platform != nil {
+		pgid = platform.pgid
+	}
+	if pgid <= 0 && command != nil && command.Process != nil {
+		pgid = command.Process.Pid
+	}
+	if pgid <= 0 {
+		return errors.New("process containment identity unavailable")
+	}
+	if err := unixLifecycleHooks.terminateGroup(pgid); err != nil && !errors.Is(err, syscall.ESRCH) {
+		return err
+	}
 	return nil
+}
+
+func containmentGonePlatform(platform *platformProcess) (bool, error) {
+	if platform == nil || platform.pgid <= 0 {
+		return false, errors.New("process containment identity unavailable")
+	}
+	return unixLifecycleHooks.groupGone(platform.pgid)
+}
+
+func closePlatformProcess(platform *platformProcess) error {
+	if platform == nil || platform.identity < 0 {
+		return nil
+	}
+	identity := platform.identity
+	platform.identity = -1
+	return closeProcessIdentity(identity)
 }

@@ -228,12 +228,18 @@ without re-execution. `lease_token` is required on all calls below.
   - `config`: `{config_revision}`;
   - `diagnostics`: only the fixed safe fields of section 4.6;
   - `update`: `{version, outcome: succeeded|rolled_back|failed, detail_code?}`.
-    A successful apply persists `awaiting_restart` and reports
-    `failed/restart_pending`; the local state file alone never yields
-    `succeeded`. Startup reconciliation verifies the actually running version
-    and artifact, confirming `succeeded` only on a match and recording
-    `failed/restart_mismatch` or `failed/artifact_mismatch` otherwise; repeated
-    commands report the reconciled state without re-applying.
+    A successful apply persists `awaiting_restart` and keeps the command
+    result pending (`outcome: awaiting_restart`, `detail_code:
+    restart_pending`); no terminal result is persisted or sent before the
+    host actually restarts. Startup reconciliation verifies the actually
+    running version, artifact and binary SHA-256, confirming `succeeded`
+    only on a match and recording `failed/restart_mismatch`,
+    `failed/artifact_mismatch` or `failed/binary_mismatch` otherwise. The
+    single reconciled terminal result is then delivered exactly once with
+    idempotent retry (an identical replay is accepted), using the original
+    command lease; an elapsed active lease is renewed through the existing
+    accepted/running status transition. Repeated commands report the
+    reconciled state without re-applying.
 
 Command bodies are fixed and validated: `inventory` reason
 `enroll|schedule|manual|bulk`; `config` empty; `diagnostics` fixed checks
@@ -560,6 +566,14 @@ added explicitly before implementation and tested for existing tokens.
   The privileged update helper (Linux systemd path/service, Windows service)
   revalidates the signed command/manifest before applying. Wrong signature,
   bad hash, oversize, old version and rollback failure are mandatory tests.
+  Stage boundary: signed Ed25519 trust and the privileged replacement/rollback
+  helper belong to stage #221; in this stage `apply-update` fails closed and
+  no production wiring can reach `awaiting_restart`. The
+  `awaiting_restart` persistence, startup reconciliation against the
+  actually running version/artifact/binary SHA-256, and the single
+  post-restart terminal result delivery (idempotent replay, lease renewal
+  through the existing accepted/running status transition) are covered by
+  injected-apply tests.
 
 ## 7. Snapshot JSON Schema v1
 
@@ -617,28 +631,37 @@ Section facts:
 - `virtualization`: hypervisor, type physical/vm/container/unknown,
   instance/provider id when present.
 
-Unknown facts must be `null` or absent, never `0`/`false`. Known fields are
+Unknown facts must be `null` or absent, never `0` or `false`; known fields
 type/format/length/range validated; unknown future properties are tolerated
 in v1 and ignored by older servers; backward compatibility uses capability
 negotiation rather than breaking v1. Collectors never collect documents,
-browse history, passwords, license keys, process command lines or arbitrary
-files; production collection is isolated in one short-lived same-binary
+browse history, passwords, process command lines or arbitrary files;
+production collection is isolated in one short-lived same-binary
 `collect-worker` child process whose strict startup gate and allowlisted
-environment exclude configuration/credentials and recursive collection. The
-parent owns the real deadline, bounded stdout/stderr and canonical JSON
-validation/persistence, preserving the previous snapshot on failure. On Unix
-the worker is a separate process group terminated with `SIGKILL` and reaped
-with bounded `/proc` scans; on Windows it is assigned to a Job Object with
-`KILL_ON_JOB_CLOSE` before the startup gate opens, failing closed if isolation
-or termination cannot be established (Go 1.20 compatible, no unbounded
-`taskkill`). Repeated timeouts must not accumulate goroutines, descriptors,
-handles or child processes; an unreapable worker degrades collection and
-blocks new workers until it exits. Registry subkey enumeration accepts the
-partial result returned with `io.EOF`, rejects other errors and caps names;
-all source reads, directory listings and internal command trees are bounded
-and command child processes are terminated with their descendants. Windows
-runtime isolation is only claimed by the legacy cross-build, not executed in
-CI.
+environment exclude configuration/credentials and recursive collection.
+The parent owns the real deadline, bounded stdout/stderr and canonical
+JSON validation/persistence, preserving the previous snapshot on failure.
+On Unix the worker is a separate process group: termination signals the
+whole group (`kill(-pgid, SIGKILL)`) and never signals individual scanned
+PIDs, so a reused PID/PGID cannot be signaled. The Linux worker
+PID/process-group ID is pinned with `pidfd_open` while containment is
+pending; `/proc` is used only to classify members of the one owned process
+group (live vs zombies, bounded entries), and any uncertainty fails
+closed. The reservation is held until the whole group is gone —
+`SIGKILL` alone does not mean the group exited (D-state members keep the
+reservation) — and an unreapable worker degrades collection and blocks
+new workers until it exits; a single bounded reaper (20ms..500ms backoff)
+drives that wait. On Windows the worker is assigned to a Job Object with
+`KILL_ON_JOB_CLOSE` before the startup gate opens, and job containment
+(`ActiveProcesses==0`) is checked before the Job Object handle is
+released; fail closed if isolation or termination cannot be established
+(Go 1.20 compatible, no unbounded `taskkill`). Repeated timeouts must
+not accumulate goroutines, descriptors, handles or child processes.
+Registry subkey enumeration accepts the partial result returned with
+`io.EOF`, rejects other errors and caps names; all source reads,
+directory listings and internal command trees are bounded and command
+child processes are terminated with their descendants. Windows runtime
+isolation is only claimed by the legacy cross-build, not executed in CI.
 Server validates schema, redacts disallowed values and enforces 4 MiB
 uncompressed JSON, array/string limits, gzip compression, quota and
 configurable retention (default 365 days; always keep latest snapshot).

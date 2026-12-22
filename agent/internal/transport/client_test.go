@@ -253,41 +253,81 @@ func TestUploadSnapshotStatusClassification(t *testing.T) {
 	defer server.Close()
 	client := New(testConfig(server.URL), "0.5.0")
 
-	receipt, outcome, err := client.UploadSnapshot(context.Background(), []byte(`{"sample_id":"x"}`))
+	snapshot := []byte(`{"sample_id":"` + testSampleID + `","source":"agent","agent_id":"` + testAgentID + `","collected_at":"2026-12-20T00:00:00Z"}`)
+	receipt, outcome, err := client.UploadSnapshot(context.Background(), snapshot)
 	if err != nil || outcome != Accepted || receipt.Status != "accepted" {
 		t.Fatalf("201 accepted: receipt=%+v outcome=%v err=%v", receipt, outcome, err)
 	}
 	status, body = http.StatusOK, `{"sample_id":"`+testSampleID+`","status":"duplicate","bytes":1}`
-	receipt, outcome, err = client.UploadSnapshot(context.Background(), []byte(`{"sample_id":"x"}`))
+	receipt, outcome, err = client.UploadSnapshot(context.Background(), snapshot)
 	if err != nil || outcome != Accepted || receipt.Status != "duplicate" {
 		t.Fatalf("200 duplicate: receipt=%+v outcome=%v err=%v", receipt, outcome, err)
 	}
 	status, body = http.StatusCreated, `{"sample_id":"`+testSampleID+`","status":"duplicate"}`
-	if _, outcome, _ := client.UploadSnapshot(context.Background(), []byte(`{"sample_id":"x"}`)); outcome != Retry {
+	if _, outcome, _ := client.UploadSnapshot(context.Background(), snapshot); outcome != Retry {
 		t.Fatalf("201 duplicate outcome = %v, want Retry", outcome)
 	}
 	status, body = http.StatusUnauthorized, `{"error":"invalid_credential"}`
-	if _, outcome, err := client.UploadSnapshot(context.Background(), []byte(`{"sample_id":"x"}`)); outcome != Authentication || !errors.Is(err, ErrAuthentication) {
+	if _, outcome, err := client.UploadSnapshot(context.Background(), snapshot); outcome != Authentication || !errors.Is(err, ErrAuthentication) {
 		t.Fatalf("401: outcome=%v err=%v", outcome, err)
 	}
 	status, body = http.StatusForbidden, `{"error":"organization_archived"}`
-	if _, outcome, err := client.UploadSnapshot(context.Background(), []byte(`{"sample_id":"x"}`)); outcome != Authentication || !errors.Is(err, ErrForbidden) {
+	if _, outcome, err := client.UploadSnapshot(context.Background(), snapshot); outcome != Authentication || !errors.Is(err, ErrForbidden) {
 		t.Fatalf("403: outcome=%v err=%v", outcome, err)
 	}
 	for _, code := range []int{http.StatusBadRequest, http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity} {
 		status, body = code, `{"error":"rejected"}`
-		if _, outcome, _ := client.UploadSnapshot(context.Background(), []byte(`{"sample_id":"x"}`)); outcome != Permanent {
+		if _, outcome, _ := client.UploadSnapshot(context.Background(), snapshot); outcome != Permanent {
 			t.Fatalf("HTTP %d outcome = %v, want Permanent", code, outcome)
 		}
 	}
 	for _, code := range []int{http.StatusTooManyRequests, http.StatusRequestTimeout, http.StatusInternalServerError, http.StatusServiceUnavailable} {
 		status, body = code, `{"error":"retry"}`
-		if _, outcome, _ := client.UploadSnapshot(context.Background(), []byte(`{"sample_id":"x"}`)); outcome != Retry {
+		if _, outcome, _ := client.UploadSnapshot(context.Background(), snapshot); outcome != Retry {
 			t.Fatalf("HTTP %d outcome = %v, want Retry", code, outcome)
 		}
 	}
 	if _, outcome, err := client.UploadSnapshot(context.Background(), nil); outcome != Permanent || !errors.Is(err, protocol.ErrInvalidSnapshot) {
 		t.Fatalf("empty snapshot: outcome=%v err=%v", outcome, err)
+	}
+}
+
+func TestUploadSnapshotVerifiesResponseSampleID(t *testing.T) {
+	const foreignSampleID = "66666666-6666-4666-8666-666666666666"
+	snapshot := []byte(`{"sample_id":"` + testSampleID + `","source":"agent","agent_id":"` + testAgentID + `","collected_at":"2026-12-20T00:00:00Z"}`)
+	status := http.StatusCreated
+	body := ""
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}))
+	defer server.Close()
+	client := New(testConfig(server.URL), "0.5.0")
+	cases := []struct {
+		name    string
+		status  int
+		receipt string
+		ok      bool
+	}{
+		{"accepted matching", http.StatusCreated, `{"sample_id":"` + testSampleID + `","status":"accepted"}`, true},
+		{"duplicate matching", http.StatusOK, `{"sample_id":"` + testSampleID + `","status":"duplicate"}`, true},
+		{"accepted foreign uuid", http.StatusCreated, `{"sample_id":"` + foreignSampleID + `","status":"accepted"}`, false},
+		{"duplicate foreign uuid", http.StatusOK, `{"sample_id":"` + foreignSampleID + `","status":"duplicate"}`, false},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			status, body = testCase.status, testCase.receipt
+			_, outcome, err := client.UploadSnapshot(context.Background(), snapshot)
+			if testCase.ok {
+				if err != nil || outcome != Accepted {
+					t.Fatalf("outcome=%v err=%v, want Accepted", outcome, err)
+				}
+				return
+			}
+			if outcome != Retry || err == nil || !errors.Is(err, ErrInvalidServerResponse) {
+				t.Fatalf("outcome=%v err=%v, want Retry invalid response", outcome, err)
+			}
+		})
 	}
 }
 

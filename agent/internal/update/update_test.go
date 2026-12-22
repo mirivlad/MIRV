@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mirivlad/MIRV/agent/internal/atomicfile"
 	"github.com/mirivlad/MIRV/agent/internal/protocol"
 )
 
@@ -251,4 +252,92 @@ func mustJSON(t *testing.T, value any) json.RawMessage {
 		t.Fatal(err)
 	}
 	return raw
+}
+
+func TestUpdateStorePropagatesCommittedWarningsWithVisibleState(t *testing.T) {
+	store := NewStore(filepath.Join(t.TempDir(), "queue.json"))
+	manifest := testManifest([]byte("binary"))
+	now := time.Unix(0, 0).UTC()
+	store.writeFile = func(target string, data []byte, mode os.FileMode) error {
+		if err := os.WriteFile(target, data, mode); err != nil {
+			return err
+		}
+		return &atomicfile.CommittedError{Err: errors.New("directory sync failed")}
+	}
+	record, accepted, err := store.Accept(testCommandID, manifest, now)
+	if err == nil || !atomicfile.Committed(err) {
+		t.Fatalf("Accept error = %v, want committed warning", err)
+	}
+	_ = record
+	_ = accepted
+	persisted, readErr := store.Read()
+	if readErr != nil || persisted.CommandID != testCommandID || persisted.State != StateAccepted {
+		t.Fatalf("committed update state not visible: %+v, %v", persisted, readErr)
+	}
+	err = store.Advance(testCommandID, StateFailed, "download_failed", now)
+	if err == nil || !atomicfile.Committed(err) {
+		t.Fatalf("Advance error = %v, want committed warning", err)
+	}
+	persisted, readErr = store.Read()
+	if readErr != nil || persisted.State != StateFailed || persisted.DetailCode != "download_failed" {
+		t.Fatalf("committed advanced state not visible: %+v, %v", persisted, readErr)
+	}
+}
+
+func TestUpdateManagerDoesNotHideStateCommitWarnings(t *testing.T) {
+	manifest := testManifest([]byte("binary"))
+	command := protocol.Command{
+		CommandID: testCommandID, Kind: "update", Reason: "manual", LeaseToken: "lease",
+		Payload: mustJSON(t, manifest),
+	}
+	store := NewStore(filepath.Join(t.TempDir(), "queue.json"))
+	var writeCount int
+	store.writeFile = func(target string, data []byte, mode os.FileMode) error {
+		if err := os.WriteFile(target, data, mode); err != nil {
+			return err
+		}
+		writeCount++
+		// Fail directory sync only for the terminal success write.
+		if writeCount >= 4 {
+			return &atomicfile.CommittedError{Err: errors.New("directory sync failed")}
+		}
+		return nil
+	}
+	manager := Manager{
+		Store: store, Verifier: VerifierFunc(func(protocol.UpdateManifest) error { return nil }),
+		Downloader:       Downloader{Client: fakeArtifactClient{payload: []byte("binary")}},
+		Apply:            func(context.Context, string, protocol.UpdateManifest, string) error { return nil },
+		InstalledVersion: "0.5.0", Artifact: "linux-amd64", OS: "linux", Arch: "amd64",
+		Now: func() time.Time { return time.Unix(0, 0).UTC() },
+	}
+	result, err := manager.Process(context.Background(), command)
+	if err == nil || !atomicfile.Committed(err) {
+		t.Fatalf("Process result=%+v err=%v, want committed warning surfaced", result, err)
+	}
+	if result.Outcome == "succeeded" {
+		t.Fatalf("Process reported success despite sync failure: %+v", result)
+	}
+	// Failure-path state advance must also surface a committed warning rather
+	// than being discarded.
+	failStore := NewStore(filepath.Join(t.TempDir(), "queue.json"))
+	failWrites := 0
+	failStore.writeFile = func(target string, data []byte, mode os.FileMode) error {
+		if err := os.WriteFile(target, data, mode); err != nil {
+			return err
+		}
+		failWrites++
+		if failWrites >= 2 {
+			return &atomicfile.CommittedError{Err: errors.New("directory sync failed")}
+		}
+		return nil
+	}
+	failManager := Manager{
+		Store: failStore, Verifier: VerifierFunc(func(protocol.UpdateManifest) error { return nil }),
+		InstalledVersion: "0.5.0", Artifact: "linux-amd64", OS: "linux", Arch: "amd64",
+		Now: func() time.Time { return time.Unix(0, 0).UTC() },
+	}
+	result, err = failManager.Process(context.Background(), command)
+	if err == nil || !atomicfile.Committed(err) {
+		t.Fatalf("failure-path Process result=%+v err=%v, want committed warning", result, err)
+	}
 }

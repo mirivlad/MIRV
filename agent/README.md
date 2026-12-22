@@ -18,7 +18,9 @@ commands/schedules/credentials, signed updates and installers.
 Implemented:
 
 - Strict JSON configuration (`0600` on Unix; protected SYSTEM/Administrators
-  DACL on Windows), atomic durable config writes, remote schedule/revision
+  DACL on Windows), atomic durable config writes (post-rename sync failures
+  are surfaced as safe `CommittedError` diagnostics without hiding them or
+  diverging memory from the commit point), remote schedule/revision
   application and loopback-only HTTP development exception.
 - Outbound HTTPS transport to `/api/v1/mirv-agent/*`: bearer credential,
   system + embedded Mozilla roots, TLS 1.2+, proxy support, same-origin-only
@@ -34,16 +36,21 @@ Implemented:
   `queue.json` arrays migrate atomically to the newest snapshot, confirmed
   delivery is persisted by sample_id and digest in `snapshot-delivery.json`
   so restart does not re-upload a confirmed snapshot while undelivered
-  snapshots are redelivered with the same sample_id, mandatory `Once`
-  succeeds only after confirmed acceptance, negotiated snapshot/result limits
-  are enforced locally, persisted last collection time, and command journal
-  with duplicate replay.
+  snapshots are redelivered with the same sample_id, upload receipts confirm
+  delivery only when the returned sample_id equals the sent snapshot (a
+  foreign/malformed UUID is a retryable unconfirmed delivery), mandatory
+  `Once` succeeds only after confirmed acceptance, negotiated snapshot/result
+  limits are enforced locally, persisted last collection time, and command
+  journal with duplicate replay (pre-commit `Put` failures leave records,
+  order and eviction untouched; post-commit state is retained and reported).
 - Bounded, redacted snapshot v1 collectors for Linux (amd64/arm64) and Windows
   (modern and legacy amd64): system/SMBIOS/BIOS/baseboard/chassis, CPU, DIMM,
   disks/volumes, GPUs, NICs, EDID monitors, OS, software, USB/Bluetooth/printer
   peripherals and virtualization. Placeholder values are filtered; unknown
   facts stay absent/null; documents, history, passwords, license keys, command
-  lines and arbitrary files are never collected.
+  lines and arbitrary files are never collected. Collection honors real
+  context deadlines, cancels reads and child process trees, and bounds
+  directory/registry enumeration.
 - Offline `mirv-agent collect --output` requires no URL or credential, writes
   only the requested `0600` output file and emits `source=offline`.
 - Golden snapshot fixtures for Linux and Windows collector output
@@ -55,6 +62,10 @@ Implemented:
 - Configuration/command polling, fixed command handling (`inventory`,
   `config`, `diagnostics`, `update` scaffold), ack/status/result lifecycle and
   authentication pause on 401/403.
+- Cached schedule evaluation shared with PostgreSQL semantics: classic cron
+  DOM/DOW OR and `0/7` Sunday union, ten-year rare-date search (including
+  2096-2104), DST gap skips and overlap enumeration, and deterministic MD5
+  jitter identical to the server SQL implementation.
 - Self-update scaffold: state machine, bounded authenticated download with
   size and SHA-256 verification, semantic version checks and fail-closed
   signature boundary. Signed Ed25519 trust, privileged replacement and
@@ -130,19 +141,23 @@ manual (`workflow_dispatch`) and is not triggered by branch pushes.
 Unit tests cover config permissions (`0600`) and Windows ACL compilation,
 strict JSON decoding plus legacy `queue_limit` acceptance, atomic replacement
 with pre-commit/post-commit failure injection and real-file-change checks,
-single-snapshot replacement with fault injection (disk write/delete failures)
-and legacy FIFO JSON-array migration, pending delivery not blocking due
-collection, multi-day offline/restart recovery delivering only the latest
-snapshot, persisted delivery state across restart/crash/replacement with no
-re-upload of confirmed snapshots, mandatory `Once` rejecting permanent/local
-limit/inventory failures, redelivery/duplicate receipts without duplicate
-sample_id or duplicate collection for one scheduled command, negotiated
-snapshot/result limits, persisted last collection with failure consistency
-including committed warnings, command journal
-replay, health/diagnostic redaction, transport TLS enforcement, same-origin
+CommittedError propagation without secret leakage in config/enroll/journal/
+update/health/CLI, journal pre/post-commit failure and reopen, single-snapshot
+replacement with fault injection (disk write/delete failures) and legacy FIFO
+JSON-array migration, pending delivery not blocking due collection, multi-day
+offline/restart recovery delivering only the latest snapshot, persisted
+delivery state across restart/crash/replacement with no re-upload of confirmed
+snapshots, upload receipt sample_id mismatch/foreign UUID handling, mandatory
+`Once` rejecting permanent/local limit/inventory failures, redelivery/duplicate
+receipts without duplicate sample_id or duplicate collection for one scheduled
+command, negotiated snapshot/result limits, persisted last collection with
+failure consistency including committed warnings, command journal replay,
+schedule DOM/DOW OR, rare dates 2096-2104, DST gap/overlap and shared jitter
+vectors, health/diagnostic redaction, transport TLS enforcement, same-origin
 redirect limits, timeout, backoff, response limits, 401/403 negative paths,
-snapshot status classification, enrollment success/failure, collector
-output, update state/download/version, fail-closed manager behavior, runner
+snapshot status classification, enrollment success/failure, collector output
+plus timeout/cancellation/process-tree/bounded-directory checks, update
+state/download/version, fail-closed manager behavior, runner
 command/delivery/auth flows, and CLI exit codes. The Windows ACL test
 (`internal/config/config_windows_test.go`) is build-tagged `windows` and
 compiled for the Windows targets in CI; runtime execution requires a real

@@ -8,55 +8,99 @@
 -- canceled. Command expiry is relative to delivery (deliver_after + 2 hours),
 -- not to the tick time. Deduplication by (agent_id, schedule_id,
 -- scheduled_for), jitter, events and disabled rules are preserved.
+CREATE FUNCTION mirv_agent.schedule_jitter(p_agent uuid,p_schedule uuid,p_scope_type text,p_scope_id uuid,p_candidate timestamptz,p_jitter_seconds integer) RETURNS integer
+ LANGUAGE plpgsql IMMUTABLE SET search_path=pg_catalog AS $$
+ DECLARE key text; digest bytea; value bigint;
+ BEGIN
+ IF p_candidate IS NULL OR p_jitter_seconds IS NULL OR p_jitter_seconds<=0 THEN RETURN 0; END IF;
+ key:=lower(coalesce(p_agent::text,'')||'|'||coalesce(p_schedule::text,'')||'|'||
+  coalesce(p_scope_type,'')||'|'||coalesce(p_scope_id::text,'')||'|'||
+  to_char(p_candidate AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'));
+ digest:=decode(md5(key),'hex');
+ value:=get_byte(digest,0)::bigint*16777216+get_byte(digest,1)::bigint*65536+
+  get_byte(digest,2)::bigint*256+get_byte(digest,3)::bigint;
+ RETURN (value%(p_jitter_seconds::bigint+1))::integer;
+ END
+$$;
 CREATE FUNCTION mirv_agent.cron_next(p_expr text,p_start timestamptz,p_tz text) RETURNS timestamptz
  LANGUAGE plpgsql STABLE SET search_path=pg_catalog AS $$
  DECLARE parts text[]; local_start timestamp; local_day timestamp; day_offset integer;
-  dow integer; candidate_local timestamp; candidate timestamptz;
+  offsets integer[]; h integer; m integer; local_candidate timestamp; candidate timestamptz; best timestamptz;
  BEGIN
  IF p_start IS NULL OR NOT mirv_agent.timezone_valid(p_tz) OR NOT mirv_agent.cron_valid(p_expr) THEN RETURN NULL; END IF;
  local_start:=p_start AT TIME ZONE p_tz;
  parts:=regexp_split_to_array(regexp_replace(p_expr,'(^[[:blank:]]+)|([[:blank:]]+$)','','g'),'[[:blank:]]+');
- -- Search up to ten years to cover annual and leap-day expressions
- -- including skipped century leap years.
+ -- Ten years cover annual and leap-day expressions, including the skipped
+ -- 2100 century leap year between 2096 and 2104.
  FOR day_offset IN 0..3660 LOOP
   local_day:=date_trunc('day',local_start)+make_interval(days=>day_offset);
-  dow:=extract(dow FROM local_day)::integer;
-  IF NOT (mirv_agent.cron_field(parts[3],extract(day FROM local_day)::integer,1,31)
-   AND mirv_agent.cron_field(parts[4],extract(month FROM local_day)::integer,1,12)
-   AND (mirv_agent.cron_field(parts[5],dow,0,7) OR (dow=0 AND mirv_agent.cron_field(parts[5],7,0,7)))) THEN CONTINUE; END IF;
-  SELECT min(local_day+make_interval(mins=>m))
-   INTO candidate_local
-   FROM generate_series(0,1439) m
-   WHERE mirv_agent.cron_field(parts[2],m/60,0,23)
-    AND mirv_agent.cron_field(parts[1],m%60,0,59)
-    AND ((local_day+make_interval(mins=>m)) AT TIME ZONE p_tz)>p_start;
-  CONTINUE WHEN candidate_local IS NULL;
-  candidate:=candidate_local AT TIME ZONE p_tz;
-  IF candidate>p_start THEN RETURN candidate; END IF;
+  CONTINUE WHEN NOT mirv_agent.cron_date_matches(parts,local_day);
+  offsets:=mirv_agent.cron_offsets(local_day,p_tz);
+  best:=NULL;
+  FOR h IN 0..23 LOOP
+   CONTINUE WHEN NOT mirv_agent.cron_field(parts[2],h,0,23);
+   FOR m IN 0..59 LOOP
+    CONTINUE WHEN NOT mirv_agent.cron_field(parts[1],m,0,59);
+    local_candidate:=local_day+make_interval(hours=>h,mins=>m);
+    FOREACH candidate IN ARRAY mirv_agent.cron_resolve_local(local_candidate,p_tz,offsets) LOOP
+     IF candidate>p_start AND (best IS NULL OR candidate<best) THEN best:=candidate; END IF;
+    END LOOP;
+   END LOOP;
+  END LOOP;
+  IF best IS NOT NULL THEN RETURN best; END IF;
  END LOOP;
  RETURN NULL;
  END
 $$;
-REVOKE ALL ON FUNCTION mirv_agent.cron_next(text,timestamptz,text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION mirv_agent.schedule_jitter(uuid,uuid,text,uuid,timestamptz,integer),mirv_agent.cron_next(text,timestamptz,text) FROM PUBLIC;
+-- TMS #230: set-based scheduler tick. The previous PL/pgSQL loop performed a
+-- per-agent EXISTS lookup over commands, causing O(agents*commands) work and
+-- making a large fleet exceed the worker timeout and roll back every tick.
+-- The partial index and lateral lookups keep per-schedule checks index-backed,
+-- while inserts/events are materialized in one statement under the advisory lock.
+CREATE INDEX IF NOT EXISTS agent_commands_active_schedule
+ ON mirv_agent.commands(agent_id,schedule_id)
+ WHERE schedule_id IS NOT NULL AND state IN ('queued','delivered','accepted','running');
 CREATE OR REPLACE FUNCTION mirv_agent.scheduler_tick(p_now timestamptz DEFAULT clock_timestamp()) RETURNS integer
  LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
- DECLARE ag record; sch jsonb; sid uuid; interval_sec integer; jitter integer; last_for timestamptz;
-  candidate timestamptz; deliver_at timestamptz; local_now timestamp; local_day timestamp; threshold timestamptz;
-  hash_int bigint; jit integer; created integer:=0; cmd_id uuid; delta_sec bigint; steps bigint;
+ DECLARE created integer:=0;
  BEGIN
  IF p_now IS NULL THEN RAISE EXCEPTION 'invalid time' USING ERRCODE='22023'; END IF;
  PERFORM pg_advisory_xact_lock(736420112);
  -- Expire commands whose server deadline passed; canceled commands never start.
  UPDATE mirv_agent.commands SET state='expired',version=version+1,updated_at=clock_timestamp()
  WHERE state IN ('queued','delivered','accepted','running') AND expires_at IS NOT NULL AND expires_at<=p_now;
- FOR ag IN SELECT a.id,a.org_id,a.enrolled_at FROM mirv_agent.agents a JOIN mirv.organizations o ON o.id=a.org_id
-   WHERE a.archived_at IS NULL AND a.revoked_at IS NULL AND o.archived_at IS NULL ORDER BY a.id
- LOOP
-  sch:=mirv_agent.effective_schedule(ag.id);
-  CONTINUE WHEN sch IS NULL OR coalesce((sch->>'enabled')::boolean,false)=false;
-  sid:=nullif(sch->>'id','')::uuid;
-  jitter:=coalesce((sch->>'jitter_seconds')::integer,0);
-  SELECT max(c.scheduled_for) INTO last_for FROM mirv_agent.commands c WHERE c.agent_id=ag.id AND c.schedule_id=sid;
+ WITH effective AS (
+  SELECT a.id AS agent_id,a.org_id,a.enrolled_at,
+   s.id AS schedule_id,s.scope_type,s.scope_id,s.kind,s.interval_seconds,
+   coalesce(s.time_of_day,'03:00') AS time_of_day,s.cron_expr,s.timezone,
+   coalesce(s.jitter_seconds,0) AS jitter_seconds
+  FROM mirv_agent.agents a
+  JOIN mirv.organizations o ON o.id=a.org_id
+  JOIN LATERAL (
+   SELECT s0.*,CASE s0.scope_type WHEN 'agent' THEN 4 WHEN 'group' THEN 3 WHEN 'org' THEN 2 ELSE 1 END pri
+   FROM mirv_agent.schedules s0
+   WHERE (s0.scope_type='agent' AND s0.scope_id=a.id)
+    OR (s0.scope_type='group' AND s0.scope_id=(SELECT gm.group_id FROM mirv_agent.group_members gm WHERE gm.agent_id=a.id))
+    OR (s0.scope_type='org' AND s0.org_id=a.org_id)
+    OR s0.scope_type='global'
+   ORDER BY pri DESC LIMIT 1
+  ) s ON true
+  WHERE a.archived_at IS NULL AND a.revoked_at IS NULL AND o.archived_at IS NULL
+   AND s.enabled
+ ),
+ due AS (
+  SELECT e.*,lf.last_for,
+   coalesce(lf.last_for,e.enrolled_at)+make_interval(secs=>coalesce(e.interval_seconds,0)) AS base,
+   GREATEST(p_now,e.enrolled_at) AS threshold,
+   GREATEST(p_now,e.enrolled_at-interval '1 microsecond') AS cron_start
+  FROM effective e
+  LEFT JOIN LATERAL (
+   SELECT max(c.scheduled_for) AS last_for
+   FROM mirv_agent.commands c
+   WHERE c.agent_id=e.agent_id AND c.schedule_id=e.schedule_id
+    AND c.scheduled_for IS NOT NULL
+  ) lf ON true
   -- Coalesce scheduled commands: one active scheduled inventory (queued,
   -- delivered, accepted or running) is the single pending occurrence for
   -- this schedule. Do not create another one while it is active, even if its
@@ -64,50 +108,82 @@ CREATE OR REPLACE FUNCTION mirv_agent.scheduler_tick(p_now timestamptz DEFAULT c
   -- prevents backlog for offline agents and short intervals without
   -- canceling manual or already executing commands. Expired commands are
   -- excluded by the expiry update above.
-  CONTINUE WHEN EXISTS (
+  WHERE NOT EXISTS (
    SELECT 1 FROM mirv_agent.commands c
-   WHERE c.agent_id=ag.id AND c.schedule_id=sid
-    AND c.state IN ('queued','delivered','accepted','running'));
-  -- A future occurrence is already pending: never pile up future commands
-  -- on repeated ticks. Once p_now reaches it, the next future one may be
-  -- materialized while missed older occurrences remain skipped.
-  CONTINUE WHEN last_for IS NOT NULL AND last_for>p_now;
-  candidate:=NULL;
-  IF sch->>'kind'='interval' THEN
-   interval_sec:=coalesce((sch->>'interval_seconds')::integer,0);
-   CONTINUE WHEN interval_sec<1;
-   candidate:=coalesce(last_for,ag.enrolled_at)+make_interval(secs=>interval_sec);
-   -- Skip all missed old occurrences and land on the first one after p_now.
-   IF candidate<=p_now THEN
-    delta_sec:=floor(extract(epoch FROM (p_now-candidate)))::bigint;
-    steps:=delta_sec/interval_sec+1;
-    candidate:=candidate+make_interval(secs=>(steps*interval_sec)::double precision);
-   END IF;
-  ELSIF sch->>'kind'='time' THEN
-   threshold:=GREATEST(p_now,ag.enrolled_at);
-   local_now:=threshold AT TIME ZONE (sch->>'timezone');
-   local_day:=date_trunc('day',local_now)+coalesce((sch->>'time_of_day')::time,time '03:00');
-   candidate:=local_day AT TIME ZONE (sch->>'timezone');
-   WHILE candidate<=p_now OR candidate<ag.enrolled_at LOOP
-    local_day:=local_day+interval '1 day';
-    candidate:=local_day AT TIME ZONE (sch->>'timezone');
-   END LOOP;
-  ELSIF sch->>'kind'='cron' THEN
-   candidate:=mirv_agent.cron_next(sch->>'cron',GREATEST(p_now,ag.enrolled_at-interval '1 microsecond'),sch->>'timezone');
-  END IF;
-  CONTINUE WHEN candidate IS NULL;
-  hash_int:=abs(('x'||substr(md5(ag.id::text||sid::text||candidate::text),1,8))::bit(32)::int)::bigint;
-  jit:=CASE WHEN jitter>0 THEN hash_int%(jitter+1) ELSE 0 END;
-  deliver_at:=candidate+make_interval(secs=>jit);
+   WHERE c.agent_id=e.agent_id AND c.schedule_id=e.schedule_id
+    AND c.state IN ('queued','delivered','accepted','running'))
+   -- A future occurrence is already pending: never pile up future commands
+   -- on repeated ticks. Once p_now reaches it, the next future one may be
+   -- materialized while missed older occurrences remain skipped.
+   AND (lf.last_for IS NULL OR lf.last_for<=p_now)
+ ),
+ time_cache AS MATERIALIZED (
+  -- Every fleet-wide time rule resolves its next local occurrence once per
+  -- distinct (timezone, time-of-day, threshold) instead of once per agent.
+  SELECT key.time_of_day,key.timezone,key.threshold,min(t.candidate_ts) AS candidate
+  FROM (
+   SELECT DISTINCT time_of_day,timezone,threshold
+   FROM due WHERE kind='time'
+  ) key
+  CROSS JOIN generate_series(0,7) AS days(day_offset)
+  CROSS JOIN LATERAL (
+   SELECT ts AS candidate_ts
+   FROM unnest(mirv_agent.cron_resolve_local(
+    date_trunc('day',key.threshold AT TIME ZONE key.timezone)
+     +make_interval(days=>days.day_offset)+key.time_of_day::time,
+    key.timezone,
+    mirv_agent.cron_offsets(
+     date_trunc('day',key.threshold AT TIME ZONE key.timezone)
+      +make_interval(days=>days.day_offset),key.timezone)
+   )) AS ts
+   WHERE ts>p_now AND ts>=key.threshold
+  ) t
+  GROUP BY key.time_of_day,key.timezone,key.threshold
+ ),
+ cron_cache AS MATERIALIZED (
+  SELECT key.cron_expr,key.timezone,key.cron_start,
+   mirv_agent.cron_next(key.cron_expr,key.cron_start,key.timezone) AS candidate
+  FROM (
+   SELECT DISTINCT cron_expr,timezone,cron_start
+   FROM due WHERE kind='cron'
+  ) key
+ ),
+ candidates AS (
+  SELECT d.agent_id,d.org_id,d.schedule_id,d.scope_type,d.scope_id,d.jitter_seconds,
+   CASE d.kind
+    WHEN 'interval' THEN CASE WHEN coalesce(d.interval_seconds,0)<1 THEN NULL ELSE
+     d.base+make_interval(secs=>(CASE WHEN d.base<=p_now THEN
+      (floor(extract(epoch FROM (p_now-d.base)))::bigint/d.interval_seconds+1)*d.interval_seconds
+      ELSE 0 END)::double precision) END
+    WHEN 'time' THEN tc.candidate
+    WHEN 'cron' THEN cc.candidate
+   END AS candidate
+  FROM due d
+  LEFT JOIN time_cache tc ON d.kind='time' AND tc.time_of_day=d.time_of_day
+   AND tc.timezone=d.timezone AND tc.threshold=d.threshold
+  LEFT JOIN cron_cache cc ON d.kind='cron' AND cc.cron_expr=d.cron_expr
+   AND cc.timezone=d.timezone AND cc.cron_start=d.cron_start
+ ),
+ scheduled AS (
+  SELECT c.agent_id,c.org_id,c.schedule_id,c.candidate,
+   mirv_agent.schedule_jitter(c.agent_id,c.schedule_id,c.scope_type,c.scope_id,c.candidate,coalesce(c.jitter_seconds,0)) AS jit
+  FROM candidates c
+  WHERE c.candidate IS NOT NULL
+ ),
+ inserted AS (
   INSERT INTO mirv_agent.commands(org_id,agent_id,kind,reason,payload,schedule_id,scheduled_for,expires_at,deliver_after)
-  VALUES(ag.org_id,ag.id,'inventory','schedule','{}'::jsonb,sid,candidate,deliver_at+interval '2 hours',deliver_at)
-  ON CONFLICT(agent_id,schedule_id,scheduled_for) WHERE schedule_id IS NOT NULL AND scheduled_for IS NOT NULL DO NOTHING RETURNING id INTO cmd_id;
-  IF cmd_id IS NOT NULL THEN
-   INSERT INTO mirv_agent.command_events(org_id,agent_id,command_id,from_state,to_state,actor_type,details)
-   VALUES(ag.org_id,ag.id,cmd_id,NULL,'queued','system',jsonb_build_object('schedule_id',sid,'scheduled_for',candidate));
-   created:=created+1;
-  END IF;
- END LOOP;
+  SELECT s.org_id,s.agent_id,'inventory','schedule','{}'::jsonb,s.schedule_id,s.candidate,
+   s.candidate+make_interval(secs=>s.jit)+interval '2 hours',
+   s.candidate+make_interval(secs=>s.jit)
+  FROM scheduled s
+  ORDER BY s.agent_id,s.schedule_id
+  ON CONFLICT(agent_id,schedule_id,scheduled_for) WHERE schedule_id IS NOT NULL AND scheduled_for IS NOT NULL DO NOTHING
+  RETURNING id,org_id,agent_id,schedule_id,scheduled_for
+ )
+ INSERT INTO mirv_agent.command_events(org_id,agent_id,command_id,from_state,to_state,actor_type,details)
+ SELECT org_id,agent_id,id,NULL,'queued','system',jsonb_build_object('schedule_id',schedule_id,'scheduled_for',scheduled_for)
+ FROM inserted;
+ GET DIAGNOSTICS created=ROW_COUNT;
  RETURN created;
  END
 $$;

@@ -255,6 +255,14 @@ Responses:
 - `413` for size limits, `422` for schema/redaction/limit errors, `403/401`
   for archived org or invalid credential.
 
+The upload receipt confirms delivery only when its `sample_id` equals the
+sample metadata parsed from the request body (case-insensitive UUID match).
+A receipt with a foreign or malformed `sample_id` is an unconfirmed delivery:
+`UploadSnapshot` returns a retryable `invalid_server_response` error, the agent
+keeps the snapshot pending with the same `sample_id`, and it never records the
+snapshot as delivered. `accepted` and `duplicate` with the matching UUID both
+confirm delivery.
+
 `GET /api/v1/mirv-agent/snapshots/{sample_id}` returns only this agent's
 receipt/status metadata, never another agent's snapshot or observation.
 
@@ -370,7 +378,20 @@ organization filter default all accessible organizations.
   `jitter_seconds: 300`, enabled. Enrollment always queues the immediate
   first inventory regardless of schedule. Cron is validated (5 fields,
   minute/hour/day-of-month/month/day-of-week) and evaluated in the rule
-  timezone; DST is handled by the timezone library. `scheduler_tick`
+  timezone. Classic cron semantics apply: a field beginning with `*` is
+  unrestricted; when both day-of-month and day-of-week are restricted the
+  day matches if either matches (DOM OR DOW), otherwise both must match.
+  Sunday accepts both `0` and `7`, including ranges/steps. Cron search scans
+  up to ten years (3660 days), so rare dates such as Feb 29 across the skipped
+  century leap year 2100 (2096-2104) are found without misses or duplicates.
+  Go and PostgreSQL share DST semantics: nonexistent local times in a spring
+  gap are skipped, and repeated local times in a fall overlap produce both UTC
+  instants in ascending order (deduplicated). `time` schedules use the same
+  resolution. Go and PostgreSQL share one deterministic jitter function:
+  MD5 of lowercase `agentID|scheduleID|scopeType|scopeID|UTC timestamp` with
+  fixed microsecond precision (`YYYY-MM-DDTHH:MM:SS.ffffffZ`), first four
+  bytes big-endian modulo `jitter_seconds + 1`, yielding seconds in
+  `[0, jitter_seconds]`. `scheduler_tick`
   supports interval, time and cron rules without catch-up and with
   coalescing: it materializes at most one future occurrence (strictly after
   `p_now`) when no scheduled command for that rule is already active
@@ -379,8 +400,12 @@ organization filter default all accessible organizations.
   stopping future ones, so offline agents and short intervals cannot
   accumulate overdue commands or duplicate materialization after restart.
   Manual and already executing commands are unaffected by coalescing.
-  Insertion is under the scheduler advisory lock with unique
-  `(agent_id, schedule_id, scheduled_for)` and optional jitter. Command
+  Materialization is set-based under the scheduler advisory lock, with
+  index-backed per-schedule state checks and shared resolution of fleet-wide
+  time/cron candidates; a 10k-agent tick completes within the worker's 10s
+  timeout instead of rolling back and starving the fleet. Insertion is under
+  the scheduler advisory lock with unique
+  `(agent_id, schedule_id, scheduled_for)` and deterministic jitter. Command
   expiry is relative to delivery (`deliver_after + 2 hours`), not to the
   tick time.
 - `GET/PUT /api/v1/agents/policies/{org_id}` — `{auto_create_unrecorded:
@@ -584,7 +609,9 @@ type/format/length/range validated; unknown future properties are tolerated
 in v1 and ignored by older servers; backward compatibility uses capability
 negotiation rather than breaking v1. Collectors never collect documents,
 browse history, passwords, license keys, process command lines or arbitrary
-files; each collector has timeouts, bounds and graceful degradation.
+files; each collector has real context timeouts, cancels in-flight reads and
+child processes (including process-tree termination), bounds directory and
+registry reads, and degrades gracefully when a source fails.
 Server validates schema, redacts disallowed values and enforces 4 MiB
 uncompressed JSON, array/string limits, gzip compression, quota and
 configurable retention (default 365 days; always keep latest snapshot).
@@ -611,7 +638,9 @@ details may refine column names without changing contracts):
   cleanup indexes/functions and MCP integration functions. No private keys in
   DB.
 - **039 `agent_schedule_hardening`**: command expiry under the scheduler
-  advisory lock and idempotent schedule materialization with jitter.
+  advisory lock and idempotent schedule materialization; strict cron/timezone
+  validators; classic DOM/DOW OR day matching, Sunday `0/7` union, ten-year
+  rare-date search and shared DST gap/overlap helpers.
 - **040 `agent_single_snapshot`**: migration 036 remains unchanged;
   `agent_config` drops the removed `queue_bytes` limit and advertises
   `snapshot_bytes`/`result_bytes`. Restores no-catch-up `scheduler_tick` for
@@ -621,7 +650,10 @@ details may refine column names without changing contracts):
   for offline agents and short intervals without canceling manual or
   executing commands, old occurrences are skipped without stopping future
   scheduling, expiry is `deliver_after + 2 hours`, and jitter/unique
-  dedup/events are preserved.
+  dedup/events are preserved. Adds the Go/PostgreSQL-identical deterministic
+  MD5 jitter function, set-based materialization that caches fleet-wide
+  time/cron resolution and a partial active-schedule command index so a large
+  fleet does not exceed the worker tick timeout and roll back.
 
 Core tables and invariants:
 
@@ -783,7 +815,7 @@ Organization lifecycle:
 | Availability abuse / queue flooding | server, agent disk, DB | Rate limits enroll/poll/snapshot/import, fixed payload/size limits, command TTL/cancel/supersede, scheduler advisory lock/idempotent unique keys, jitter, bounded backoff <= 5 min, retention cleanup. |
 | Compromised MIRV server | inventory metadata, integration keys | Agent has no Vault/Runbooks access and stores no update signing key; signed updates limit code injection; fixed commands limit host action; server DB secrets hashed; root/backups protected. Residual: server can read snapshots/commands for its org scope. |
 | MirvMon/namespace collision | joint host operation | Distinct names/paths/services/packages/ports/API/schema/keys; no runtime or remote activation; joint-install test required. |
-| Offline snapshot loss/corruption | current snapshot | The agent stores only the single actual snapshot (one snapshot envelope in `queue.json`), replaced atomically via rename (0600, fsync); the commit point is the atomic rename: pre-commit failures preserve the previous snapshot on disk and in memory, while post-commit directory-sync warnings are applied to memory and reported so Store/lastCollection never diverge from disk. Legacy FIFO `queue.json` JSON arrays are migrated atomically to the newest valid snapshot (empty array to an empty store; corrupt/oversized input is rejected unchanged); no quantity limit and no quarantine. Pending delivery never blocks a due/forced collection: a new snapshot replaces the pending one and multi-day offline recovery delivers only the latest actual snapshot. Redelivery repeats the current snapshot while the server is unreachable and never creates duplicates by sample_id (idempotent update). Confirmed acceptance is persisted in `snapshot-delivery.json` keyed by sample_id and content digest, so a delivered snapshot is not uploaded again after restart while an undelivered one is redelivered with the same sample_id; a crash before the delivery record is written safely falls back to redelivery. Mandatory `Once(require_delivery)` succeeds only after a confirmed acceptance, not on permanent/local-limit rejection or failed inventory command. last collection time is persisted before memory updates in `last-collection.json`; negotiated snapshot/result limits are enforced locally; health file no secrets. |
+| Offline snapshot loss/corruption | current snapshot | The agent stores only the single actual snapshot (one snapshot envelope in `queue.json`), replaced atomically via rename (0600, fsync); the commit point is the atomic rename: pre-commit failures preserve the previous snapshot on disk and in memory (including journal `Put` records/order/eviction), while post-commit directory-sync warnings are applied to memory and reported so Store/journal/lastCollection/config/enroll/update/health/CLI never hide `CommittedError` or diverge from disk. Diagnostics are safe (redacted, no secrets) and never claim durability when post-rename sync failed. Legacy FIFO `queue.json` JSON arrays are migrated atomically to the newest valid snapshot (empty array to an empty store; corrupt/oversized input is rejected unchanged); no quantity limit and no quarantine. Pending delivery never blocks a due/forced collection: a new snapshot replaces the pending one and multi-day offline recovery delivers only the latest actual snapshot. Redelivery repeats the current snapshot while the server is unreachable and never creates duplicates by sample_id (idempotent update). Confirmed acceptance is persisted in `snapshot-delivery.json` keyed by sample_id and content digest, so a delivered snapshot is not uploaded again after restart while an undelivered one is redelivered with the same sample_id; a crash before the delivery record is written safely falls back to redelivery. Mandatory `Once(require_delivery)` succeeds only after a confirmed acceptance, not on permanent/local-limit rejection or failed inventory command. last collection time is persisted before memory updates in `last-collection.json`; negotiated snapshot/result limits are enforced locally; health file no secrets. |
 | Resource exhaustion via large/weird snapshots | server/DB | Server-side schema/size/string/array limits, 4 MiB JSON cap, compression bomb checks (uncompressed/gzip limits), gzip safe, rate limit, 413/422, bounded recursion, SQL parameterization. |
 
 Residual risks documented: server compromise can read inventory observations
@@ -849,10 +881,13 @@ before an agent release.
   rejection, local limit and failed inventory command; redelivery/duplicate
   receipt without duplicate sample_id or second collection for one scheduled
   command; persisted last collection and failure consistency including
-  committed warnings; negotiated snapshot/result limits at and over bounds;
+  committed warnings (config/enroll/journal/update/health/CLI and journal
+  pre/post-commit reopen); upload receipt sample_id mismatch/foreign UUID
+  unconfirmed; negotiated snapshot/result limits at and over bounds;
   command lease/cancel/expiry/dedup after restart; collectors on synthetic
   fixtures (SMBIOS/DIMM/disk/GPU/NIC/EDID/software/virtualization/placeholders/
-  redaction); schema v1/golden/limits; offline collect/import;
+  redaction) plus real timeout/cancellation/child-process/bounded-directory
+  tests; schema v1/golden/limits; offline collect/import;
   Ed25519/sha256/size/rollback.
 - PostgreSQL integration (isolated PostgreSQL 17/Compose): migrations 035+
   upgrade from v0.4.0-rc.2, checksum/replay (036 unchanged, 040 additive),
@@ -860,8 +895,10 @@ before an agent release.
   cookie/CSRF negatives, archive/purge detach and delete,
   commands/schedules interval/time/cron no-catch-up, offline coalescing over
   repeated ticks/short intervals, future-occurrence preservation,
-  cron/date/timezone checks, delivery-relative expiry, deterministic
+  cron/date/timezone/DOM-DOW-OR/DST-gap-overlap/rare-date checks, shared
+  Go/PostgreSQL jitter vector, delivery-relative expiry, deterministic
   jitter/idempotency/unique dedup and storm prevention with injected clock,
+  10k-agent scheduler load regression within the worker timeout,
   snapshot compression/retention, matching strong/weak/conflict/reinstall/
   duplicates/races, no automatic Inventory changes, backup/restore with
   non-empty agent data.

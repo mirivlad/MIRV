@@ -129,14 +129,18 @@ func (collector Collector) Collect(ctx context.Context, source, agentID string) 
 	}
 	collectCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	contextualSource := &contextSource{ctx: collectCtx, source: collectorSource}
 	diags := newDiagnostics(nowUTC)
 	switch osName {
 	case "windows":
-		collector.collectWindows(collectCtx, collectorSource, nowUTC, hostname, arch, &snapshot, diags)
+		collector.collectWindows(collectCtx, contextualSource, nowUTC, hostname, arch, &snapshot, diags)
 	case "linux":
-		collector.collectLinux(collectCtx, collectorSource, nowUTC, hostname, arch, &snapshot, diags)
+		collector.collectLinux(collectCtx, contextualSource, nowUTC, hostname, arch, &snapshot, diags)
 	default:
 		collector.collectMinimalFallback(osName, arch, &snapshot, diags)
+	}
+	if err := collectCtx.Err(); err != nil {
+		return protocol.Snapshot{}, err
 	}
 	if err := ctx.Err(); err != nil {
 		return protocol.Snapshot{}, err

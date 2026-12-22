@@ -196,6 +196,10 @@ func (client *Client) UploadSnapshot(ctx context.Context, snapshot []byte) (Snap
 	if len(snapshot) == 0 || len(snapshot) > protocol.MaxSnapshotBytes {
 		return SnapshotReceipt{}, Permanent, protocol.ErrInvalidSnapshot
 	}
+	metadata, err := protocol.ParseSnapshotMetadata(snapshot)
+	if err != nil {
+		return SnapshotReceipt{}, Permanent, fmt.Errorf("%w: %v", protocol.ErrInvalidSnapshot, err)
+	}
 	request, err := client.newJSONRequest(ctx, http.MethodPost, client.endpoint("/snapshots"), snapshot)
 	if err != nil {
 		return SnapshotReceipt{}, Retry, err
@@ -218,6 +222,9 @@ func (client *Client) UploadSnapshot(ctx context.Context, snapshot []byte) (Snap
 		}
 		if (response.StatusCode == http.StatusCreated) != (receipt.Status == "accepted") {
 			return SnapshotReceipt{}, Retry, ErrInvalidServerResponse
+		}
+		if !strings.EqualFold(receipt.SampleID, metadata.SampleID) {
+			return SnapshotReceipt{}, Retry, fmt.Errorf("%w: sample_id mismatch", ErrInvalidServerResponse)
 		}
 		return receipt, Accepted, nil
 	case http.StatusUnauthorized, http.StatusForbidden:

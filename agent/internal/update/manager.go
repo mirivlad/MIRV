@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -140,7 +141,9 @@ func (manager Manager) Process(ctx context.Context, command protocol.Command) (R
 	}
 	if record.State == StateDownloading {
 		if manager.Downloader.Client == nil {
-			_ = manager.Store.Advance(command.CommandID, StateFailed, "download_unavailable", now().UTC())
+			if err := manager.Store.Advance(command.CommandID, StateFailed, "download_unavailable", now().UTC()); err != nil {
+				return Result{}, fmt.Errorf("update state: %w", err)
+			}
 			return fail("download_unavailable")
 		}
 		directory := filepath.Dir(manager.Store.Path())
@@ -154,7 +157,9 @@ func (manager Manager) Process(ctx context.Context, command protocol.Command) (R
 			if errors.Is(err, ErrChecksumMismatch) {
 				detail = "checksum_mismatch"
 			}
-			_ = manager.Store.Advance(command.CommandID, StateFailed, detail, now().UTC())
+			if advanceErr := manager.Store.Advance(command.CommandID, StateFailed, detail, now().UTC()); advanceErr != nil {
+				return Result{}, fmt.Errorf("update state: %w", advanceErr)
+			}
 			return fail(detail)
 		}
 		if err := manager.Store.Advance(command.CommandID, StateInstalling, "", now().UTC()); err != nil {
@@ -164,7 +169,9 @@ func (manager Manager) Process(ctx context.Context, command protocol.Command) (R
 	}
 	if record.State == StateInstalling {
 		if manager.Apply == nil {
-			_ = manager.Store.Advance(command.CommandID, StateFailed, "apply_unavailable", now().UTC())
+			if err := manager.Store.Advance(command.CommandID, StateFailed, "apply_unavailable", now().UTC()); err != nil {
+				return Result{}, fmt.Errorf("update state: %w", err)
+			}
 			return fail("apply_unavailable")
 		}
 		suffix := ""
@@ -174,10 +181,14 @@ func (manager Manager) Process(ctx context.Context, command protocol.Command) (R
 		stagedPath := filepath.Join(filepath.Dir(manager.Store.Path()), "update-staged"+suffix)
 		if err := manager.Apply(ctx, command.CommandID, manifest, stagedPath); err != nil {
 			if errors.Is(err, ErrRolledBack) {
-				_ = manager.Store.Advance(command.CommandID, StateRolledBack, "rollback_completed", now().UTC())
+				if advanceErr := manager.Store.Advance(command.CommandID, StateRolledBack, "rollback_completed", now().UTC()); advanceErr != nil {
+					return Result{}, fmt.Errorf("update state: %w", advanceErr)
+				}
 				return Result{Version: manifest.Version, Outcome: "rolled_back", DetailCode: "rollback_completed"}, nil
 			}
-			_ = manager.Store.Advance(command.CommandID, StateFailed, "apply_failed", now().UTC())
+			if advanceErr := manager.Store.Advance(command.CommandID, StateFailed, "apply_failed", now().UTC()); advanceErr != nil {
+				return Result{}, fmt.Errorf("update state: %w", advanceErr)
+			}
 			return fail("apply_failed")
 		}
 		if err := manager.Store.Advance(command.CommandID, StateAwaitingRestart, "", now().UTC()); err != nil {

@@ -166,8 +166,14 @@ func (configuration Config) Validate() error {
 }
 
 // WriteAtomic validates and durably replaces path with a private 0600 file
-// (Windows ACL: SYSTEM and Administrators only).
+// (Windows ACL: SYSTEM and Administrators only). A post-rename sync failure is
+// returned as *atomicfile.CommittedError: the new configuration is visible at
+// path, but durability was not confirmed.
 func WriteAtomic(path string, configuration Config) error {
+	return writeConfigAtomic(path, configuration, atomicfile.Write)
+}
+
+func writeConfigAtomic(path string, configuration Config, write func(string, []byte, os.FileMode) error) error {
 	configuration = withDefaults(configuration)
 	configuration.QueuePath = expandEnvironment(configuration.QueuePath)
 	if err := configuration.Validate(); err != nil {
@@ -177,8 +183,8 @@ func WriteAtomic(path string, configuration Config) error {
 	if err != nil {
 		return fmt.Errorf("encode config: %w", err)
 	}
-	if err := atomicfile.Write(path, encoded, 0600); err != nil && !atomicfile.Committed(err) {
-		return err
+	if err := write(path, encoded, 0600); err != nil {
+		return fmt.Errorf("write config: %w", err)
 	}
 	return nil
 }

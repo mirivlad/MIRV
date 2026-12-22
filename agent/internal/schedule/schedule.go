@@ -4,9 +4,10 @@
 package schedule
 
 import (
-	"crypto/sha256"
+	"crypto/md5"
 	"encoding/binary"
 	"errors"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -37,11 +38,13 @@ type Spec struct {
 // Cron is a parsed five-field expression (minute hour day-of-month month
 // day-of-week). Day-of-week accepts 0-7 where 0 and 7 are Sunday.
 type Cron struct {
-	minute  [60]bool
-	hour    [24]bool
-	day     [31]bool
-	month   [12]bool
-	weekday [8]bool
+	minute        [60]bool
+	hour          [24]bool
+	day           [31]bool
+	month         [12]bool
+	weekday       [8]bool
+	domRestricted bool
+	dowRestricted bool
 }
 
 // ValidTimezone reports whether name is a safe IANA timezone name available to
@@ -107,6 +110,10 @@ func ParseCron(expression string) (Cron, error) {
 	copy(parsed.day[:], day)
 	copy(parsed.month[:], month)
 	copy(parsed.weekday[:], weekday)
+	// Match classic Vixie cron: a field that starts with '*' is considered
+	// unrestricted for the day-of-month/day-of-week OR rule.
+	parsed.domRestricted = !strings.HasPrefix(fields[2], "*")
+	parsed.dowRestricted = !strings.HasPrefix(fields[4], "*")
 	return parsed, nil
 }
 
@@ -193,24 +200,77 @@ func parseField(field string, min, max int) ([]bool, error) {
 }
 
 func (cron Cron) matchesDate(year int, month time.Month, day int, weekday time.Weekday) bool {
-	if !cron.month[int(month)-1] || !cron.day[day-1] {
+	if !cron.month[int(month)-1] {
 		return false
 	}
+	domMatch := cron.day[day-1]
 	dow := int(weekday)
-	return cron.weekday[dow] || (dow == 0 && cron.weekday[7])
+	dowMatch := cron.weekday[dow] || (dow == 0 && cron.weekday[7])
+	if cron.domRestricted && cron.dowRestricted {
+		return domMatch || dowMatch
+	}
+	return domMatch && dowMatch
+}
+
+// zoneOffsets returns the distinct UTC offsets active near a local calendar
+// date. Sampling around the naive UTC day covers every offset that can map a
+// wall-clock time on that local date.
+func zoneOffsets(year int, month time.Month, day int, loc *time.Location) []int {
+	base := time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
+	seen := make(map[int]bool)
+	offsets := make([]int, 0, 2)
+	for hours := -48; hours <= 48; hours += 3 {
+		_, offset := base.Add(time.Duration(hours) * time.Hour).In(loc).Zone()
+		if !seen[offset] {
+			seen[offset] = true
+			offsets = append(offsets, offset)
+		}
+	}
+	return offsets
+}
+
+// resolveLocal returns every UTC instant whose local wall-clock time matches
+// the requested date and time. Nonexistent local times (DST gaps) yield no
+// instants; repeated local times (DST overlap) yield both instants sorted by
+// UTC.
+func resolveLocal(year int, month time.Month, day, hour, minute int, loc *time.Location, offsets []int) []time.Time {
+	wallUTC := time.Date(year, month, day, hour, minute, 0, 0, time.UTC)
+	instants := make([]time.Time, 0, 2)
+	for _, offset := range offsets {
+		instant := wallUTC.Add(-time.Duration(offset) * time.Second).In(loc)
+		localYear, localMonth, localDay := instant.Date()
+		if localYear != year || localMonth != month || localDay != day || instant.Hour() != hour || instant.Minute() != minute {
+			continue
+		}
+		duplicate := false
+		for _, existing := range instants {
+			if existing.Equal(instant) {
+				duplicate = true
+				break
+			}
+		}
+		if !duplicate {
+			instants = append(instants, instant)
+		}
+	}
+	sort.Slice(instants, func(i, j int) bool { return instants[i].Before(instants[j]) })
+	return instants
 }
 
 // Next returns the first CRON occurrence strictly after after in loc.
 func (cron Cron) Next(after time.Time, loc *time.Location) (time.Time, bool) {
 	local := after.In(loc)
 	base := time.Date(local.Year(), local.Month(), local.Day(), 12, 0, 0, 0, loc)
-	const maxDays = 5*366 + 1
+	// Ten years covers rare dates such as Feb 29 across the 2096-2104 gap.
+	const maxDays = 10 * 366
 	for offset := 0; offset <= maxDays; offset++ {
 		day := base.AddDate(0, 0, offset)
 		year, month, dayOfMonth := day.Date()
 		if !cron.matchesDate(year, month, dayOfMonth, day.Weekday()) {
 			continue
 		}
+		offsets := zoneOffsets(year, month, dayOfMonth, loc)
+		var best time.Time
 		for hour := 0; hour < 24; hour++ {
 			if !cron.hour[hour] {
 				continue
@@ -219,18 +279,18 @@ func (cron Cron) Next(after time.Time, loc *time.Location) (time.Time, bool) {
 				if !cron.minute[minute] {
 					continue
 				}
-				candidate := time.Date(year, month, dayOfMonth, hour, minute, 0, 0, loc)
-				// Skip local times that do not exist because of DST jumps.
-				localCandidate := candidate.In(loc)
-				if localCandidate.Year() != year || localCandidate.Month() != month ||
-					localCandidate.Day() != dayOfMonth || localCandidate.Hour() != hour ||
-					localCandidate.Minute() != minute {
-					continue
-				}
-				if candidate.After(after) {
-					return candidate, true
+				for _, candidate := range resolveLocal(year, month, dayOfMonth, hour, minute, loc, offsets) {
+					if !candidate.After(after) {
+						continue
+					}
+					if best.IsZero() || candidate.Before(best) {
+						best = candidate
+					}
 				}
 			}
+		}
+		if !best.IsZero() {
+			return best, true
 		}
 	}
 	return time.Time{}, false
@@ -271,21 +331,12 @@ func (spec Spec) Next(after time.Time) (time.Time, bool, error) {
 		}
 		local := after.In(loc)
 		base := time.Date(local.Year(), local.Month(), local.Day(), 12, 0, 0, 0, loc)
-		for offset := 0; offset <= 3; offset++ {
+		for offset := 0; offset <= 4; offset++ {
 			day := base.AddDate(0, 0, offset)
 			year, month, dayOfMonth := day.Date()
-			candidates := []time.Time{
-				time.Date(year, month, dayOfMonth, hour, minute, 0, 0, loc),
-				time.Date(year, month, dayOfMonth, hour, minute, 0, 0, loc).Add(time.Hour),
-			}
+			offsets := zoneOffsets(year, month, dayOfMonth, loc)
 			var best time.Time
-			for _, candidate := range candidates {
-				localCandidate := candidate.In(loc)
-				if localCandidate.Year() != year || localCandidate.Month() != month ||
-					localCandidate.Day() != dayOfMonth || localCandidate.Hour() != hour ||
-					localCandidate.Minute() != minute {
-					continue
-				}
+			for _, candidate := range resolveLocal(year, month, dayOfMonth, hour, minute, loc, offsets) {
 				if !candidate.After(after) {
 					continue
 				}
@@ -327,9 +378,11 @@ func (spec Spec) Jitter(candidate time.Time) time.Duration {
 	if spec.JitterSeconds <= 0 {
 		return 0
 	}
-	digest := sha256.Sum256([]byte(spec.JitterKey() + "|" + candidate.UTC().Format(time.RFC3339Nano)))
-	value := binary.BigEndian.Uint64(digest[:8])
-	return time.Duration(value%uint64(spec.JitterSeconds+1)) * time.Second
+	candidateUTC := candidate.UTC().Truncate(time.Microsecond)
+	input := strings.ToLower(spec.JitterKey() + "|" + candidateUTC.Format("2006-01-02T15:04:05.000000Z"))
+	digest := md5.Sum([]byte(input))
+	value := binary.BigEndian.Uint32(digest[:4])
+	return time.Duration(uint64(value)%(uint64(spec.JitterSeconds)+1)) * time.Second
 }
 
 // Due reports whether a schedule occurrence after last is due at now, taking

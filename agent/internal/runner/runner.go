@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/mirivlad/MIRV/agent/internal/atomicfile"
 	"github.com/mirivlad/MIRV/agent/internal/config"
 	"github.com/mirivlad/MIRV/agent/internal/diagnostic"
 	"github.com/mirivlad/MIRV/agent/internal/health"
@@ -99,6 +100,8 @@ type Runner struct {
 	lastCollection     time.Time
 	lastCollectionPath string
 	saveLastCollection func(string, time.Time) error
+	writeConfigFile    func(string, config.Config) error
+	writeHealthStatus  func(health.Status) error
 	deliveryPending    bool
 	lastErrors         []protocol.DiagnosticError
 	authPaused         bool
@@ -132,6 +135,7 @@ func New(dependencies Dependencies) (*Runner, error) {
 	if err != nil {
 		return nil, err
 	}
+	healthStore := health.New(dependencies.Config.QueuePath)
 	runner := &Runner{
 		store:      dependencies.Snapshot,
 		api:        dependencies.API,
@@ -144,7 +148,7 @@ func New(dependencies Dependencies) (*Runner, error) {
 		now:        dependencies.Now,
 		updater:    dependencies.Updater,
 		journal:    commandJournal,
-		health:     health.New(dependencies.Config.QueuePath),
+		health:     healthStore,
 		limits: protocol.Limits{
 			PollSeconds:   60,
 			SnapshotBytes: protocol.MaxSnapshotBytes,
@@ -154,6 +158,8 @@ func New(dependencies Dependencies) (*Runner, error) {
 		lastCollection:     lastCollection,
 		lastCollectionPath: lastCollectionPath,
 		saveLastCollection: lastcollection.Save,
+		writeConfigFile:    config.WriteAtomic,
+		writeHealthStatus:  healthStore.Write,
 		lastErrors:         []protocol.DiagnosticError{},
 	}
 	runner.deliveryPending = runner.store.Current() != nil && !runner.store.Delivered()
@@ -212,7 +218,11 @@ func (runner *Runner) cycle(ctx context.Context, forceCollection bool) error {
 				runner.writeHealth("authentication_error", diagnostic.AuthenticationError)
 				return fmt.Errorf("%w: %w", ErrAuthentication, err)
 			}
-			runner.writeHealth("retrying", diagnostic.Classify(err))
+			errorCode := diagnostic.Classify(err)
+			if atomicfile.Committed(err) {
+				errorCode = "config_committed_warning"
+			}
+			runner.writeHealth("retrying", errorCode)
 			// Keep the cached schedule active as a fallback while the server
 			// is unreachable instead of dropping scheduled collection.
 			configErr = err
@@ -279,11 +289,28 @@ func (runner *Runner) refreshConfig(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("%w: %v", transport.ErrInvalidRemoteConfig, err)
 	}
-	runner.config = updated
+	var committedWarning error
 	if runner.configPath != "" {
-		if err := config.WriteAtomic(runner.configPath, runner.config); err != nil {
-			return fmt.Errorf("persist remote config: %w", err)
+		writeConfig := runner.writeConfigFile
+		if writeConfig == nil {
+			writeConfig = config.WriteAtomic
 		}
+		if err := writeConfig(runner.configPath, updated); err != nil {
+			if !atomicfile.Committed(err) {
+				// Pre-commit failure: keep the previous in-memory config so
+				// memory matches the unchanged file.
+				return fmt.Errorf("persist remote config: %w", err)
+			}
+			// Post-commit sync failure: the new config is visible on disk,
+			// so memory follows the commit point while the warning is
+			// surfaced instead of being hidden.
+			runner.config = updated
+			committedWarning = fmt.Errorf("persist remote config (durability not confirmed): %w", err)
+		} else {
+			runner.config = updated
+		}
+	} else {
+		runner.config = updated
 	}
 	if err := remote.Limits.Validate(); err == nil {
 		runner.limits = remote.Limits
@@ -299,7 +326,7 @@ func (runner *Runner) refreshConfig(ctx context.Context) error {
 		}
 	}
 	runner.writeHealth("configured", "")
-	return nil
+	return committedWarning
 }
 
 func (runner *Runner) processCommand(ctx context.Context, command protocol.Command) error {
@@ -469,8 +496,13 @@ func (runner *Runner) finishCommand(ctx context.Context, command protocol.Comman
 		ErrorMessage: errorMessage,
 		UpdatedAt:    runner.now().UTC().Format(time.RFC3339),
 	}
+	journalWarning := false
 	if err := runner.journal.Put(record); err != nil {
-		return err
+		if !atomicfile.Committed(err) {
+			return err
+		}
+		journalWarning = true
+		runner.rememberError("journal_committed_warning")
 	}
 	if err := runner.api.CommandResult(ctx, command.CommandID, command.LeaseToken, state, result, errorCode, errorMessage); err != nil {
 		if isAuthError(err) {
@@ -482,7 +514,9 @@ func (runner *Runner) finishCommand(ctx context.Context, command protocol.Comman
 		}
 		return err
 	}
-	if state == "succeeded" {
+	if journalWarning {
+		runner.writeHealth("command_result_recorded", "journal_committed_warning")
+	} else if state == "succeeded" {
 		runner.writeHealth("accepted", "")
 	} else {
 		runner.writeHealth("command_failed", errorCode)
@@ -516,12 +550,18 @@ func (runner *Runner) replayCommand(ctx context.Context, command protocol.Comman
 }
 
 func (runner *Runner) recordCanceled(command protocol.Command) {
-	_ = runner.journal.Put(journal.Record{
+	if err := runner.journal.Put(journal.Record{
 		CommandID: command.CommandID,
 		Kind:      command.Kind,
 		State:     "canceled",
 		UpdatedAt: runner.now().UTC().Format(time.RFC3339),
-	})
+	}); err != nil {
+		if atomicfile.Committed(err) {
+			runner.rememberError("journal_committed_warning")
+		} else {
+			runner.rememberError("journal_write_failed")
+		}
+	}
 }
 
 func (runner *Runner) collectAndFlush(ctx context.Context) error {
@@ -723,7 +763,19 @@ func (runner *Runner) writeHealth(state, errorCode string) {
 		LastErrorCode: errorCode,
 		UpdatedAt:     runner.now().UTC(),
 	}
-	_ = runner.health.Write(status)
+	writeHealth := runner.writeHealthStatus
+	if writeHealth == nil {
+		writeHealth = runner.health.Write
+	}
+	if err := writeHealth(status); err != nil {
+		if atomicfile.Committed(err) {
+			// The health file already reflects status, but directory sync
+			// failed; surface a safe warning without claiming durability.
+			runner.rememberError("health_committed_warning")
+		} else {
+			runner.rememberError("health_write_failed")
+		}
+	}
 	if errorCode != "" {
 		runner.rememberError(errorCode)
 	}

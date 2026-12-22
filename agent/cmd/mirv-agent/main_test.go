@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,7 +13,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mirivlad/MIRV/agent/internal/atomicfile"
 	"github.com/mirivlad/MIRV/agent/internal/config"
+	"github.com/mirivlad/MIRV/agent/internal/enroll"
 	"github.com/mirivlad/MIRV/agent/internal/protocol"
 	"github.com/mirivlad/MIRV/agent/internal/update"
 )
@@ -153,5 +157,53 @@ func TestApplyUpdateFailsClosedForValidHandoff(t *testing.T) {
 	}
 	if code, _, _ := runCLI("apply-update", "--config", configPath, "--request", requestPath, "--parent", "-1"); code != exitInvalid {
 		t.Fatalf("negative parent code = %d", code)
+	}
+}
+
+func TestCollectOutputCommittedWarningIsSafeAndNonZero(t *testing.T) {
+	output := filepath.Join(t.TempDir(), "snapshot.json")
+	original := writeSnapshotOutput
+	defer func() { writeSnapshotOutput = original }()
+	writeSnapshotOutput = func(path string, data []byte, mode os.FileMode) error {
+		if err := os.WriteFile(path, data, mode); err != nil {
+			return err
+		}
+		return &atomicfile.CommittedError{Err: errors.New("directory sync failed " + testCredential)}
+	}
+	code, _, stderr := runCLI("collect", "--output", output)
+	if code != exitRuntime {
+		t.Fatalf("collect committed warning code = %d, want %d", code, exitRuntime)
+	}
+	if !strings.Contains(stderr, "committed with warning") || !strings.Contains(stderr, "durability not confirmed") {
+		t.Fatalf("collect stderr hides committed warning: %q", stderr)
+	}
+	if strings.Contains(stderr, strings.TrimPrefix(testCredential, "mirva_")) {
+		t.Fatalf("collect stderr leaked credential: %q", stderr)
+	}
+	if _, err := os.Stat(output); err != nil {
+		t.Fatalf("committed snapshot output not visible: %v", err)
+	}
+}
+
+func TestEnrollCommittedWarningIsSafeAndNonZero(t *testing.T) {
+	original := activateEnrollment
+	defer func() { activateEnrollment = original }()
+	activateEnrollment = func(context.Context, enroll.Request) error {
+		return &atomicfile.CommittedError{Err: errors.New("directory sync failed " + testCredential)}
+	}
+	code, _, stderr := runCLI("enroll", "--config", "/tmp/enroll.json", "--output-config", "/tmp/config.json")
+	if code != exitRuntime {
+		t.Fatalf("enroll committed warning code = %d, want %d", code, exitRuntime)
+	}
+	if !strings.Contains(stderr, "committed with warning") || !strings.Contains(stderr, "durability not confirmed") {
+		t.Fatalf("enroll stderr hides committed warning: %q", stderr)
+	}
+	if strings.Contains(stderr, strings.TrimPrefix(testCredential, "mirva_")) {
+		t.Fatalf("enroll stderr leaked credential: %q", stderr)
+	}
+	activateEnrollment = func(context.Context, enroll.Request) error { return errors.New("rename failed") }
+	code, _, stderr = runCLI("enroll", "--config", "/tmp/enroll.json", "--output-config", "/tmp/config.json")
+	if code != exitRuntime || !strings.Contains(stderr, "agent enrollment failed") {
+		t.Fatalf("pre-commit enroll code=%d stderr=%q", code, stderr)
 	}
 }

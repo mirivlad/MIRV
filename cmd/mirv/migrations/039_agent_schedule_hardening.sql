@@ -68,69 +68,117 @@ CREATE OR REPLACE FUNCTION mirv_agent.schedule_validate() RETURNS trigger
  RETURN NEW;
  END
 $$;
+-- Day-of-week fields accept both 0 and 7 for Sunday, including ranges and
+-- steps (for example 5-7). The Go parser mirrors this union.
+CREATE OR REPLACE FUNCTION mirv_agent.cron_field(p_field text,p_value integer,p_min integer,p_max integer) RETURNS boolean
+ LANGUAGE plpgsql IMMUTABLE SET search_path=pg_catalog AS $$
+ DECLARE part text; step integer; lo integer; hi integer; bits text[]; matched boolean:=false;
+  candidate integer; candidates integer[];
+ BEGIN
+ IF p_field IS NULL OR p_field='' THEN RETURN false; END IF;
+ IF p_max=7 AND p_value=0 THEN candidates:=ARRAY[0,7]; ELSE candidates:=ARRAY[p_value]; END IF;
+ FOREACH candidate IN ARRAY candidates LOOP
+  FOREACH part IN ARRAY regexp_split_to_array(p_field,',') LOOP
+   IF part='*' THEN matched:=true;
+   ELSIF part ~ '^\*/[0-9]{1,3}$' THEN
+    step:=substr(part,3)::integer;
+    IF step>0 AND (candidate-p_min)%step=0 THEN matched:=true; END IF;
+   ELSIF part ~ '^[0-9]{1,3}-[0-9]{1,3}/[0-9]{1,3}$' THEN
+    bits:=regexp_split_to_array(part,'[-/]');
+    lo:=bits[1]::integer;hi:=bits[2]::integer;step:=bits[3]::integer;
+    IF step>0 AND candidate BETWEEN lo AND hi AND (candidate-lo)%step=0 THEN matched:=true; END IF;
+   ELSIF part ~ '^[0-9]{1,3}-[0-9]{1,3}$' THEN
+    bits:=regexp_split_to_array(part,'-');
+    lo:=bits[1]::integer;hi:=bits[2]::integer;
+    IF candidate BETWEEN lo AND hi THEN matched:=true; END IF;
+   ELSIF part ~ '^[0-9]{1,3}$' THEN
+    IF candidate=part::integer THEN matched:=true; END IF;
+   END IF;
+  END LOOP;
+ END LOOP;
+ RETURN matched;
+ END
+$$;
+CREATE FUNCTION mirv_agent.cron_date_matches(p_parts text[],p_local timestamp) RETURNS boolean
+ LANGUAGE sql IMMUTABLE SET search_path=pg_catalog AS $$
+ SELECT mirv_agent.cron_field(p_parts[4],extract(month FROM p_local)::integer,1,12)
+  AND CASE WHEN left(p_parts[3],1)<>'*' AND left(p_parts[5],1)<>'*' THEN
+   (mirv_agent.cron_field(p_parts[3],extract(day FROM p_local)::integer,1,31)
+    OR mirv_agent.cron_field(p_parts[5],extract(dow FROM p_local)::integer,0,7))
+  ELSE
+   (mirv_agent.cron_field(p_parts[3],extract(day FROM p_local)::integer,1,31)
+    AND mirv_agent.cron_field(p_parts[5],extract(dow FROM p_local)::integer,0,7))
+  END
+$$;
+CREATE FUNCTION mirv_agent.cron_offsets(p_day timestamp,p_tz text) RETURNS integer[]
+ LANGUAGE plpgsql STABLE SET search_path=pg_catalog AS $$
+ DECLARE h integer; ts timestamptz; off integer; offs integer[]:='{}';
+ BEGIN
+ FOR h IN SELECT generate_series(-48,48,3) LOOP
+  ts:=(p_day AT TIME ZONE 'UTC')+make_interval(hours=>h);
+  -- Extract the zone offset at ts by comparing its local wall-clock time
+  -- with UTC; extract(timezone FROM timestamptz) only reports the session zone.
+  off:=extract(epoch FROM ((ts AT TIME ZONE p_tz)-(ts AT TIME ZONE 'UTC')))::integer;
+  IF NOT (off=ANY(offs)) THEN offs:=array_append(offs,off); END IF;
+ END LOOP;
+ RETURN offs;
+ END
+$$;
+CREATE FUNCTION mirv_agent.cron_resolve_local(p_local timestamp,p_tz text,p_offsets integer[]) RETURNS timestamptz[]
+ LANGUAGE plpgsql STABLE SET search_path=pg_catalog AS $$
+ DECLARE off integer; candidate timestamptz; out timestamptz[]:='{}';
+ BEGIN
+ FOREACH off IN ARRAY coalesce(p_offsets,'{}'::integer[]) LOOP
+  candidate:=(p_local-make_interval(secs=>off)) AT TIME ZONE 'UTC';
+  IF (candidate AT TIME ZONE p_tz)=p_local AND NOT (candidate=ANY(out)) THEN
+   out:=array_append(out,candidate);
+  END IF;
+ END LOOP;
+ RETURN ARRAY(SELECT x FROM unnest(out) x ORDER BY x);
+ END
+$$;
 CREATE OR REPLACE FUNCTION mirv_agent.cron_match(p_expr text,p_ts timestamptz,p_tz text) RETURNS boolean
  LANGUAGE plpgsql STABLE SET search_path=pg_catalog AS $$
- DECLARE parts text[]; local_ts timestamp; dow integer;
+ DECLARE parts text[]; local_ts timestamp;
  BEGIN
  IF p_ts IS NULL OR NOT mirv_agent.timezone_valid(p_tz) OR NOT mirv_agent.cron_valid(p_expr) THEN RETURN false; END IF;
  parts:=regexp_split_to_array(regexp_replace(p_expr,'(^[[:blank:]]+)|([[:blank:]]+$)','','g'),'[[:blank:]]+');
  local_ts:=p_ts AT TIME ZONE p_tz;
- dow:=extract(dow FROM local_ts)::integer;
  RETURN mirv_agent.cron_field(parts[1],extract(minute FROM local_ts)::integer,0,59)
   AND mirv_agent.cron_field(parts[2],extract(hour FROM local_ts)::integer,0,23)
-  AND mirv_agent.cron_field(parts[3],extract(day FROM local_ts)::integer,1,31)
-  AND mirv_agent.cron_field(parts[4],extract(month FROM local_ts)::integer,1,12)
-  AND (mirv_agent.cron_field(parts[5],dow,0,7) OR (dow=0 AND mirv_agent.cron_field(parts[5],7,0,7)));
+  AND mirv_agent.cron_date_matches(parts,local_ts);
  END
 $$;
-CREATE FUNCTION mirv_agent.cron_prev(p_expr text,p_ts timestamptz,p_tz text) RETURNS timestamptz
+CREATE OR REPLACE FUNCTION mirv_agent.cron_prev(p_expr text,p_ts timestamptz,p_tz text) RETURNS timestamptz
  LANGUAGE plpgsql STABLE SET search_path=pg_catalog AS $$
  DECLARE parts text[]; local_now timestamp; local_day timestamp; day_offset integer;
-  cutoff_hour integer; cutoff_minute integer; max_hour integer; max_minute integer;
-  candidate_local timestamp; candidate timestamptz; dow integer;
+  offsets integer[]; h integer; m integer; local_candidate timestamp; candidate timestamptz;
+  best timestamptz; day_best timestamptz;
  BEGIN
  IF p_ts IS NULL OR NOT mirv_agent.timezone_valid(p_tz) OR NOT mirv_agent.cron_valid(p_expr) THEN RETURN NULL; END IF;
  local_now:=p_ts AT TIME ZONE p_tz;
  parts:=regexp_split_to_array(regexp_replace(p_expr,'(^[[:blank:]]+)|([[:blank:]]+$)','','g'),'[[:blank:]]+');
- FOR day_offset IN 0..2 LOOP
+ FOR day_offset IN 0..3660 LOOP
   local_day:=date_trunc('day',local_now)-make_interval(days=>day_offset);
-  IF day_offset=0 THEN
-   cutoff_hour:=extract(hour FROM local_now)::integer;
-   cutoff_minute:=extract(minute FROM local_now)::integer;
-  ELSE
-   cutoff_hour:=23; cutoff_minute:=59;
-  END IF;
-  dow:=extract(dow FROM local_day)::integer;
-  IF mirv_agent.cron_field(parts[3],extract(day FROM local_day)::integer,1,31)
-   AND mirv_agent.cron_field(parts[4],extract(month FROM local_day)::integer,1,12)
-   AND (mirv_agent.cron_field(parts[5],dow,0,7) OR (dow=0 AND mirv_agent.cron_field(parts[5],7,0,7)))
-  THEN
-   max_hour:=NULL; max_minute:=NULL;
-   SELECT max(h) INTO max_hour FROM generate_series(0,cutoff_hour) h WHERE mirv_agent.cron_field(parts[2],h,0,23);
-   IF max_hour IS NOT NULL THEN
-    IF max_hour=cutoff_hour THEN
-     SELECT max(m) INTO max_minute FROM generate_series(0,cutoff_minute) m WHERE mirv_agent.cron_field(parts[1],m,0,59);
-     IF max_minute IS NULL AND cutoff_hour>0 THEN
-      SELECT max(h) INTO max_hour FROM generate_series(0,cutoff_hour-1) h WHERE mirv_agent.cron_field(parts[2],h,0,23);
-      IF max_hour IS NOT NULL THEN
-       SELECT max(m) INTO max_minute FROM generate_series(0,59) m WHERE mirv_agent.cron_field(parts[1],m,0,59);
-      END IF;
-     END IF;
-    ELSE
-     SELECT max(m) INTO max_minute FROM generate_series(0,59) m WHERE mirv_agent.cron_field(parts[1],m,0,59);
-    END IF;
-   END IF;
-   IF max_hour IS NOT NULL AND max_minute IS NOT NULL THEN
-    candidate_local:=local_day+make_interval(hours=>max_hour,mins=>max_minute);
-    candidate:=candidate_local AT TIME ZONE p_tz;
-    IF candidate<=p_ts THEN RETURN candidate; END IF;
-   END IF;
-  END IF;
+  CONTINUE WHEN NOT mirv_agent.cron_date_matches(parts,local_day);
+  offsets:=mirv_agent.cron_offsets(local_day,p_tz);
+  day_best:=NULL;
+  FOR h IN 0..23 LOOP
+   CONTINUE WHEN NOT mirv_agent.cron_field(parts[2],h,0,23);
+   FOR m IN 0..59 LOOP
+    CONTINUE WHEN NOT mirv_agent.cron_field(parts[1],m,0,59);
+    local_candidate:=local_day+make_interval(hours=>h,mins=>m);
+    FOREACH candidate IN ARRAY mirv_agent.cron_resolve_local(local_candidate,p_tz,offsets) LOOP
+     IF candidate<=p_ts AND (day_best IS NULL OR candidate>day_best) THEN day_best:=candidate; END IF;
+    END LOOP;
+   END LOOP;
+  END LOOP;
+  IF day_best IS NOT NULL THEN RETURN day_best; END IF;
  END LOOP;
  RETURN NULL;
  END
 $$;
-REVOKE ALL ON FUNCTION mirv_agent.schedule_validate(),mirv_agent.cron_match(text,timestamptz,text),mirv_agent.cron_prev(text,timestamptz,text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION mirv_agent.schedule_validate(),mirv_agent.cron_field(text,integer,integer,integer),mirv_agent.cron_date_matches(text[],timestamp),mirv_agent.cron_offsets(timestamp,text),mirv_agent.cron_resolve_local(timestamp,text,integer[]),mirv_agent.cron_match(text,timestamptz,text),mirv_agent.cron_prev(text,timestamptz,text) FROM PUBLIC;
 CREATE OR REPLACE FUNCTION mirv_agent.scheduler_tick(p_now timestamptz DEFAULT clock_timestamp()) RETURNS integer
  LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
  DECLARE ag record; sch jsonb; sid uuid; interval_sec integer; jitter integer; last_for timestamptz; candidate timestamptz; local_day timestamp;

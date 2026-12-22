@@ -2,12 +2,14 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/mirivlad/MIRV/agent/internal/atomicfile"
 	"github.com/mirivlad/MIRV/agent/internal/protocol"
 )
 
@@ -229,5 +231,40 @@ func TestLoadAcceptsLegacyQueueLimitWithoutRewritingIt(t *testing.T) {
 		if _, err := Load(invalidPath); err == nil {
 			t.Fatalf("Load accepted invalid legacy queue_limit %s", invalid)
 		}
+	}
+}
+
+func TestWriteAtomicPropagatesPostCommitSyncFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	configuration := validConfig(t)
+	err := writeConfigAtomic(path, configuration, func(target string, data []byte, mode os.FileMode) error {
+		if err := os.WriteFile(target, data, mode); err != nil {
+			return err
+		}
+		return &atomicfile.CommittedError{Err: errors.New("directory sync failed")}
+	})
+	if err == nil || !atomicfile.Committed(err) {
+		t.Fatalf("WriteAtomic error = %v, want committed warning", err)
+	}
+	if !strings.Contains(err.Error(), "durability") && !strings.Contains(err.Error(), "post-commit error") {
+		t.Fatalf("diagnostic hides sync failure: %q", err.Error())
+	}
+	// The new config is visible at the commit point.
+	loaded, loadErr := Load(path)
+	if loadErr != nil || loaded.ConfigRevision != configuration.ConfigRevision || loaded.AgentID != configuration.AgentID {
+		t.Fatalf("committed config not visible: %+v, %v", loaded, loadErr)
+	}
+}
+
+func TestWriteAtomicPreCommitFailureDoesNotCreateConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	err := writeConfigAtomic(path, validConfig(t), func(string, []byte, os.FileMode) error {
+		return errors.New("rename failed")
+	})
+	if err == nil || atomicfile.Committed(err) {
+		t.Fatalf("pre-commit error = %v, want non-committed error", err)
+	}
+	if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
+		t.Fatalf("pre-commit failure created config: %v", statErr)
 	}
 }

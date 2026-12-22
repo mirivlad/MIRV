@@ -48,7 +48,8 @@ type Record struct {
 
 // Store owns update-state.json beside the durable queue.
 type Store struct {
-	path string
+	path      string
+	writeFile func(string, []byte, os.FileMode) error
 }
 
 // NewStore returns the fixed update state path beside queuePath.
@@ -190,8 +191,12 @@ func (store Store) write(record Record) error {
 	if err != nil {
 		return fmt.Errorf("encode update state: %w", err)
 	}
-	if err := atomicfile.Write(store.path, contents, 0600); err != nil && !atomicfile.Committed(err) {
-		return err
+	writeFile := store.writeFile
+	if writeFile == nil {
+		writeFile = atomicfile.Write
+	}
+	if err := writeFile(store.path, contents, 0600); err != nil {
+		return fmt.Errorf("write update state: %w", err)
 	}
 	return nil
 }

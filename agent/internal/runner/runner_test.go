@@ -1789,3 +1789,79 @@ func TestCommittedLastCollectionWarningStillDelivers(t *testing.T) {
 		t.Fatal("committed lastCollection warning broke delivery")
 	}
 }
+
+func TestRefreshConfigPreCommitFailureKeepsPreviousConfigInMemory(t *testing.T) {
+	environment := newEnvironment(t, nil, nil, nil)
+	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return remoteConfig(2), true, nil
+	}
+	environment.runner.writeConfigFile = func(string, config.Config) error {
+		return errors.New("rename failed")
+	}
+	err := environment.runner.refreshConfig(context.Background())
+	if err == nil || atomicfile.Committed(err) {
+		t.Fatalf("refreshConfig error = %v, want non-committed error", err)
+	}
+	if environment.runner.config.ConfigRevision != 1 {
+		t.Fatalf("in-memory config revision = %d, want previous 1 after pre-commit failure", environment.runner.config.ConfigRevision)
+	}
+	configPath := filepath.Join(filepath.Dir(environment.config.QueuePath), "config.json")
+	if _, statErr := os.Stat(configPath); !os.IsNotExist(statErr) {
+		t.Fatalf("pre-commit failure created config: %v", statErr)
+	}
+}
+
+func TestRefreshConfigCommittedWarningUpdatesMemoryAndSurfaces(t *testing.T) {
+	environment := newEnvironment(t, nil, nil, nil)
+	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return remoteConfig(2), true, nil
+	}
+	configPath := filepath.Join(filepath.Dir(environment.config.QueuePath), "config.json")
+	environment.runner.writeConfigFile = func(path string, configuration config.Config) error {
+		if err := config.WriteAtomic(path, configuration); err != nil {
+			return err
+		}
+		return &atomicfile.CommittedError{Err: errors.New("directory sync failed")}
+	}
+	err := environment.runner.Cycle(context.Background())
+	if err == nil || !atomicfile.Committed(err) {
+		t.Fatalf("Cycle error = %v, want committed config warning surfaced", err)
+	}
+	if !strings.Contains(err.Error(), "durability not confirmed") {
+		t.Fatalf("config warning hides durability state: %q", err.Error())
+	}
+	if environment.runner.config.ConfigRevision != 2 {
+		t.Fatalf("in-memory revision = %d, want committed 2", environment.runner.config.ConfigRevision)
+	}
+	loaded, loadErr := config.Load(configPath)
+	if loadErr != nil || loaded.ConfigRevision != 2 {
+		t.Fatalf("committed config not visible: %+v, %v", loaded, loadErr)
+	}
+	found := false
+	for _, entry := range environment.runner.lastErrors {
+		if entry.Code == "config_committed_warning" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("committed config warning not recorded in diagnostics: %+v", environment.runner.lastErrors)
+	}
+}
+
+func TestWriteHealthCommittedWarningIsRecordedInsteadOfHidden(t *testing.T) {
+	environment := newEnvironment(t, nil, nil, nil)
+	environment.runner.writeHealthStatus = func(health.Status) error {
+		return &atomicfile.CommittedError{Err: errors.New("directory sync failed")}
+	}
+	environment.runner.writeHealth("accepted", "")
+	if len(environment.runner.lastErrors) != 1 || environment.runner.lastErrors[0].Code != "health_committed_warning" {
+		t.Fatalf("health committed warning diagnostics = %+v", environment.runner.lastErrors)
+	}
+	environment.runner.writeHealthStatus = func(health.Status) error {
+		return errors.New("rename failed")
+	}
+	environment.runner.writeHealth("accepted", "")
+	if len(environment.runner.lastErrors) != 2 || environment.runner.lastErrors[1].Code != "health_write_failed" {
+		t.Fatalf("health pre-commit failure diagnostics = %+v", environment.runner.lastErrors)
+	}
+}

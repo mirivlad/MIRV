@@ -38,6 +38,11 @@ func main() {
 	os.Exit(execute(os.Args[1:], os.Stdout, os.Stderr))
 }
 
+var (
+	activateEnrollment  = enroll.Activate
+	writeSnapshotOutput = atomicfile.Write
+)
+
 func execute(arguments []string, stdout, stderr io.Writer) int {
 	if len(arguments) == 0 {
 		fmt.Fprintln(stderr, "usage: mirv-agent <run|check|once|enroll|collect|apply-update|version>")
@@ -75,13 +80,17 @@ func executeEnroll(arguments []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "invalid enrollment arguments")
 		return exitInvalid
 	}
-	if err := enroll.Activate(context.Background(), enroll.Request{
+	if err := activateEnrollment(context.Background(), enroll.Request{
 		BootstrapPath: *bootstrapPath,
 		OutputConfig:  *outputConfig,
 		QueuePath:     *queuePath,
 		Version:       buildinfo.Version,
 	}); err != nil {
-		fmt.Fprintln(stderr, "agent enrollment failed")
+		if atomicfile.Committed(err) {
+			fmt.Fprintln(stderr, "agent enrollment committed with warning (durability not confirmed)")
+		} else {
+			fmt.Fprintln(stderr, "agent enrollment failed")
+		}
 		return exitRuntime
 	}
 	return exitSuccess
@@ -105,8 +114,12 @@ func executeCollect(arguments []string, stdout, stderr io.Writer) int {
 		_, _ = stdout.Write([]byte("\n"))
 		return exitSuccess
 	}
-	if err := atomicfile.Write(filepath.Clean(*outputPath), append(raw, '\n'), 0600); err != nil && !atomicfile.Committed(err) {
-		fmt.Fprintln(stderr, "snapshot output failed")
+	if err := writeSnapshotOutput(filepath.Clean(*outputPath), append(raw, '\n'), 0600); err != nil {
+		if atomicfile.Committed(err) {
+			fmt.Fprintln(stderr, "snapshot output committed with warning (durability not confirmed)")
+		} else {
+			fmt.Fprintln(stderr, "snapshot output failed")
+		}
 		return exitRuntime
 	}
 	return exitSuccess

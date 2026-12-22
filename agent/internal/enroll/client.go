@@ -34,9 +34,11 @@ const (
 )
 
 var (
-	sha256Pattern  = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	versionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-	archPattern    = regexp.MustCompile(`^[a-z0-9_.-]{1,64}$`)
+	sha256Pattern     = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	versionPattern    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	archPattern       = regexp.MustCompile(`^[a-z0-9_.-]{1,64}$`)
+	activateWriteFile = config.WriteAtomic
+	atomicWriteFile   = atomicfile.Write
 )
 
 // Request identifies the protected enrollment bootstrap and configuration
@@ -175,8 +177,14 @@ func Activate(ctx context.Context, request Request) error {
 		Enabled:        true,
 		LogLevel:       config.DefaultLogLevel,
 	}
-	if err := config.WriteAtomic(outputConfig, configuration); err != nil {
-		return errors.New("enrollment configuration write failed")
+	if err := activateWriteFile(outputConfig, configuration); err != nil {
+		if !atomicfile.Committed(err) {
+			return errors.New("enrollment configuration write failed")
+		}
+		// The new configuration is visible after the rename commit point, but
+		// durability was not confirmed. Keep the bootstrap protected file for
+		// operator recovery and surface a safe committed warning.
+		return fmt.Errorf("enrollment configuration committed with warning (durability not confirmed): %w", err)
 	}
 	if err := os.Remove(request.BootstrapPath); err != nil {
 		return errors.New("enrollment bootstrap removal failed")
@@ -331,8 +339,8 @@ func WriteConfigAtomic(path string, configuration config.Config) error {
 	if err != nil {
 		return errors.New("encode configuration failed")
 	}
-	if err := atomicfile.Write(path, encoded, 0600); err != nil && !atomicfile.Committed(err) {
-		return err
+	if err := atomicWriteFile(path, encoded, 0600); err != nil {
+		return fmt.Errorf("write configuration: %w", err)
 	}
 	return nil
 }

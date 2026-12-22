@@ -164,7 +164,16 @@ test "$(owner_sql -c "SELECT mirv_agent.timezone_valid('/etc')")" = f
 test "$(owner_sql -c "SELECT mirv_agent.cron_match('0 12 * * 0','2026-01-04 12:00:00+00'::timestamptz,'UTC')")" = t
 test "$(owner_sql -c "SELECT mirv_agent.cron_match('0 12 * * 1','2026-01-04 12:00:00+00'::timestamptz,'UTC')")" = f
 test "$(owner_sql -c "SELECT mirv_agent.cron_match('0 12 * * 7','2026-01-04 12:00:00+00'::timestamptz,'UTC')")" = t
+test "$(owner_sql -c "SELECT mirv_agent.cron_match('0 12 * * 5-7','2026-01-04 12:00:00+00'::timestamptz,'UTC')")" = t
+test "$(owner_sql -c "SELECT mirv_agent.cron_match('0 12 * * 1-5','2026-01-04 12:00:00+00'::timestamptz,'UTC')")" = f
 test "$(owner_sql -c "SELECT mirv_agent.cron_match('0 12 * * 0','2026-01-05 12:00:00+00'::timestamptz,'UTC')")" = f
+# Classic DOM/DOW OR when both day fields are restricted (2026-01-02 is Friday,
+# 2026-01-13 is Tuesday); wildcard in either day field keeps AND semantics.
+test "$(owner_sql -c "SELECT mirv_agent.cron_match('0 12 13 * 5','2026-01-02 12:00:00+00'::timestamptz,'UTC')")" = t
+test "$(owner_sql -c "SELECT mirv_agent.cron_match('0 12 13 * 5','2026-01-13 12:00:00+00'::timestamptz,'UTC')")" = t
+test "$(owner_sql -c "SELECT mirv_agent.cron_match('0 12 13 * 5','2026-01-12 12:00:00+00'::timestamptz,'UTC')")" = f
+test "$(owner_sql -c "SELECT mirv_agent.cron_match('0 12 13 * *','2026-01-02 12:00:00+00'::timestamptz,'UTC')")" = f
+test "$(owner_sql -c "SELECT mirv_agent.cron_match('0 12 * * 5','2026-01-02 12:00:00+00'::timestamptz,'UTC')")" = t
 # cron_prev
 test "$(owner_sql -c "SELECT (mirv_agent.cron_prev('0 12 * * *','2026-01-04 15:00:00+00'::timestamptz,'UTC') = '2026-01-04 12:00:00+00'::timestamptz)")" = t
 test "$(owner_sql -c "SELECT (mirv_agent.cron_prev('0 12 * * *','2026-01-04 08:00:00+00'::timestamptz,'UTC') = '2026-01-03 12:00:00+00'::timestamptz)")" = t
@@ -179,6 +188,19 @@ test "$(owner_sql -c "SELECT (mirv_agent.cron_next('0 12 1 * *','2026-01-05 10:0
 test "$(owner_sql -c "SELECT (mirv_agent.cron_next('0 12 29 2 *','2026-01-05 10:00:00+00'::timestamptz,'UTC') = '2028-02-29 12:00:00+00'::timestamptz)")" = t
 test "$(owner_sql -c "SELECT (mirv_agent.cron_next('0 12 29 2 *','2096-03-01 00:00:00+00'::timestamptz,'UTC') = '2104-02-29 12:00:00+00'::timestamptz)")" = t
 test "$(owner_sql -c "SELECT (mirv_agent.cron_next('0 12 * * *','2026-01-04 12:00:00+00'::timestamptz,'Asia/Irkutsk') = '2026-01-05 12:00:00+08'::timestamptz)")" = t
+test "$(owner_sql -c "SELECT (mirv_agent.cron_next('0 12 13 * 5','2026-01-01 00:00:00+00'::timestamptz,'UTC') = '2026-01-02 12:00:00+00'::timestamptz)")" = t
+test "$(owner_sql -c "SELECT (mirv_agent.cron_next('0 12 13 * 5','2026-01-12 13:00:00+00'::timestamptz,'UTC') = '2026-01-13 12:00:00+00'::timestamptz)")" = t
+test "$(owner_sql -c "SELECT (mirv_agent.cron_next('0 12 * * 5-7','2026-01-04 00:00:00+00'::timestamptz,'UTC') = '2026-01-04 12:00:00+00'::timestamptz)")" = t
+# DST gap and overlap semantics shared with Go: America/New_York
+# 2026-03-08 02:30 does not exist (skip); 2026-11-01 01:30 repeats.
+test "$(owner_sql -c "SELECT (mirv_agent.cron_next('30 2 * * *','2026-03-07 12:00:00+00'::timestamptz,'America/New_York') = '2026-03-09 06:30:00+00'::timestamptz)")" = t
+test "$(owner_sql -c "SELECT (mirv_agent.cron_next('30 1 * * *','2026-11-01 00:00:00+00'::timestamptz,'America/New_York') = '2026-11-01 05:30:00+00'::timestamptz)")" = t
+test "$(owner_sql -c "SELECT (mirv_agent.cron_next('30 1 * * *','2026-11-01 05:30:00+00'::timestamptz,'America/New_York') = '2026-11-01 06:30:00+00'::timestamptz)")" = t
+test "$(owner_sql -c "SELECT (mirv_agent.cron_next('30 1 * * *','2026-11-01 06:30:00+00'::timestamptz,'America/New_York') = '2026-11-02 06:30:00+00'::timestamptz)")" = t
+test "$(owner_sql -c "SELECT (mirv_agent.cron_prev('30 1 * * *','2026-11-01 06:45:00+00'::timestamptz,'America/New_York') = '2026-11-01 06:30:00+00'::timestamptz)")" = t
+# Unified deterministic jitter vector matches Go schedule tests.
+test "$(owner_sql -c "SELECT mirv_agent.schedule_jitter('11111111-1111-4111-8111-111111111111','22222222-2222-4222-8222-222222222222','agent','33333333-3333-4333-8333-333333333333','2026-01-05 11:00:00+00'::timestamptz,300)")" = 65
+test "$(owner_sql -c "SELECT mirv_agent.schedule_jitter('11111111-1111-4111-8111-111111111111','22222222-2222-4222-8222-222222222222','agent','33333333-3333-4333-8333-333333333333','2026-01-05 11:00:00+00'::timestamptz,0)")" = 0
 # strict trigger rejects invalid cron/timezone and unknown scope
 owner_sql <<'SQL'
 DO $$ BEGIN
@@ -327,7 +349,7 @@ owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 10:00:00+00'::timesta
 test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A7'")" = 1
 test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.commands WHERE agent_id='$AS_A7'")" = '2026-01-05 11:00:00+00'
 test "$(owner_sql -c "SELECT (deliver_after >= scheduled_for AND deliver_after <= scheduled_for + interval '5 minutes') FROM mirv_agent.commands WHERE agent_id='$AS_A7'")" = t
-test "$(owner_sql -c "SELECT (deliver_after = scheduled_for + make_interval(secs=>(abs(('x'||substr(md5(agent_id::text||schedule_id::text||scheduled_for::text),1,8))::bit(32)::int)::bigint % 301)::double precision)) FROM mirv_agent.commands WHERE agent_id='$AS_A7'")" = t
+test "$(owner_sql -c "SELECT (deliver_after = scheduled_for + make_interval(secs=>(mirv_agent.schedule_jitter(agent_id,schedule_id,'agent',agent_id,scheduled_for,300))::double precision)) FROM mirv_agent.commands WHERE agent_id='$AS_A7'")" = t
 test "$(owner_sql -c "SELECT (expires_at = deliver_after + interval '2 hours') FROM mirv_agent.commands WHERE agent_id='$AS_A7'")" = t
 jitter_deliver="$(owner_sql -c "SELECT deliver_after FROM mirv_agent.commands WHERE agent_id='$AS_A7'")"
 owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 10:00:00+00'::timestamptz);"
@@ -338,6 +360,97 @@ DELETE FROM mirv_agent.commands WHERE agent_id='$AS_A7';
 SQL
 owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 10:00:00+00'::timestamptz);"
 test "$(owner_sql -c "SELECT deliver_after FROM mirv_agent.commands WHERE agent_id='$AS_A7'")" = "$jitter_deliver"
+# Time rules use the same DST gap/overlap resolution through scheduler_tick.
+owner_sql <<'SQL'
+BEGIN;
+INSERT INTO mirv.organizations(id,name) VALUES
+ ('50000000-0000-4000-8000-000000000098','DST schedule');
+INSERT INTO mirv_agent.agents(id,org_id,hostname,os,arch,agent_version,capabilities,enrolled_at) VALUES
+ ('50000000-0000-4000-8000-000000000098','50000000-0000-4000-8000-000000000098','dst-agent','linux','amd64','1.0.0','[]'::jsonb,'2026-03-01 00:00:00+00'::timestamptz);
+INSERT INTO mirv_agent.schedules(scope_type,scope_id,org_id,kind,time_of_day,timezone,jitter_seconds,enabled) VALUES
+ ('agent','50000000-0000-4000-8000-000000000098','50000000-0000-4000-8000-000000000098','time','02:30','America/New_York',0,true);
+DO $$
+DECLARE got timestamptz;
+BEGIN
+ PERFORM mirv_agent.scheduler_tick('2026-03-07 12:00:00+00'::timestamptz);
+ SELECT scheduled_for INTO got FROM mirv_agent.commands
+  WHERE agent_id='50000000-0000-4000-8000-000000000098';
+ IF got<>'2026-03-09 06:30:00+00'::timestamptz THEN RAISE EXCEPTION 'time gap got %',got; END IF;
+ UPDATE mirv_agent.commands SET state='expired' WHERE agent_id='50000000-0000-4000-8000-000000000098';
+ UPDATE mirv_agent.schedules SET time_of_day='01:30' WHERE scope_type='agent' AND scope_id='50000000-0000-4000-8000-000000000098';
+ PERFORM mirv_agent.scheduler_tick('2026-11-01 00:00:00+00'::timestamptz);
+ SELECT scheduled_for INTO got FROM mirv_agent.commands WHERE agent_id='50000000-0000-4000-8000-000000000098' AND state='queued';
+ IF got<>'2026-11-01 05:30:00+00'::timestamptz THEN RAISE EXCEPTION 'time overlap first got %',got; END IF;
+ UPDATE mirv_agent.commands SET state='expired' WHERE agent_id='50000000-0000-4000-8000-000000000098';
+ PERFORM mirv_agent.scheduler_tick('2026-11-01 05:30:00+00'::timestamptz);
+ SELECT scheduled_for INTO got FROM mirv_agent.commands WHERE agent_id='50000000-0000-4000-8000-000000000098' AND state='queued';
+ IF got<>'2026-11-01 06:30:00+00'::timestamptz THEN RAISE EXCEPTION 'time overlap second got %',got; END IF;
+ UPDATE mirv_agent.commands SET state='expired' WHERE agent_id='50000000-0000-4000-8000-000000000098';
+ PERFORM mirv_agent.scheduler_tick('2026-11-01 06:30:00+00'::timestamptz);
+ SELECT scheduled_for INTO got FROM mirv_agent.commands WHERE agent_id='50000000-0000-4000-8000-000000000098' AND state='queued';
+ IF got<>'2026-11-02 06:30:00+00'::timestamptz THEN RAISE EXCEPTION 'time overlap next got %',got; END IF;
+END $$;
+ROLLBACK;
+SQL
+# Scheduler load regression (TMS #230): a 10k-agent fleet with the default
+# fleet-wide time rule previously exceeded the worker's 10s statement timeout
+# through per-agent queries and rolled back every tick. Two materializing
+# ticks and one expiry/roll-forward tick must finish within 10s with exact
+# counts and no duplicates. The transaction is rolled back to keep the fixture
+# isolated.
+owner_sql <<'SQL'
+BEGIN;
+SET LOCAL statement_timeout='10s';
+CREATE TEMP TABLE scheduler_load_ticks(step text PRIMARY KEY,tick_created integer) ON COMMIT DROP;
+INSERT INTO mirv.organizations(id,name) VALUES
+ ('50000000-0000-4000-8000-000000000099','Scheduler Load');
+INSERT INTO mirv_agent.agents(org_id,hostname,os,arch,agent_version,capabilities,enrolled_at)
+SELECT '50000000-0000-4000-8000-000000000099','load-'||g,'linux','amd64','1.0.0','[]'::jsonb,'2026-01-01 00:00:00+00'::timestamptz
+FROM generate_series(1,10000) g;
+-- Each tick is its own statement under the worker's 10s timeout, so a slow
+-- tick fails the regression instead of hiding in one aggregate block.
+INSERT INTO scheduler_load_ticks(step,tick_created)
+ SELECT 'first',mirv_agent.scheduler_tick('2026-01-05 14:00:00+00'::timestamptz);
+DO $$
+DECLARE active integer; total integer; next_at timestamptz; created integer;
+BEGIN
+ SELECT tick_created INTO created FROM scheduler_load_ticks WHERE step='first';
+ SELECT count(*),min(scheduled_for) INTO active,next_at FROM mirv_agent.commands c
+  JOIN mirv_agent.agents a ON a.id=c.agent_id
+  WHERE a.org_id='50000000-0000-4000-8000-000000000099' AND c.state IN ('queued','delivered','accepted','running');
+ IF created<10000 OR active<>10000 OR next_at<>'2026-01-06 03:00:00+00'::timestamptz THEN
+  RAISE EXCEPTION 'load first tick created=% active=% next=%',created,active,next_at;
+ END IF;
+END $$;
+INSERT INTO scheduler_load_ticks(step,tick_created)
+ SELECT 'repeat',mirv_agent.scheduler_tick('2026-01-05 14:00:00+00'::timestamptz);
+DO $$
+DECLARE total integer; created integer;
+BEGIN
+ SELECT tick_created INTO created FROM scheduler_load_ticks WHERE step='repeat';
+ SELECT count(*) INTO total FROM mirv_agent.commands c JOIN mirv_agent.agents a ON a.id=c.agent_id
+  WHERE a.org_id='50000000-0000-4000-8000-000000000099';
+ IF created<>0 OR total<>10000 THEN RAISE EXCEPTION 'load repeat tick created=% total=%',created,total; END IF;
+END $$;
+INSERT INTO scheduler_load_ticks(step,tick_created)
+ SELECT 'roll',mirv_agent.scheduler_tick('2026-01-06 06:00:00+00'::timestamptz);
+DO $$
+DECLARE active integer; total integer; expired integer; next_at timestamptz; created integer;
+BEGIN
+ SELECT tick_created INTO created FROM scheduler_load_ticks WHERE step='roll';
+ SELECT count(*) FILTER (WHERE c.state='expired'),count(*) FILTER (WHERE c.state IN ('queued','delivered','accepted','running')),
+  min(c.scheduled_for) FILTER (WHERE c.state IN ('queued','delivered','accepted','running'))
+  INTO expired,active,next_at
+  FROM mirv_agent.commands c JOIN mirv_agent.agents a ON a.id=c.agent_id
+  WHERE a.org_id='50000000-0000-4000-8000-000000000099';
+ SELECT count(*) INTO total FROM mirv_agent.commands c JOIN mirv_agent.agents a ON a.id=c.agent_id
+  WHERE a.org_id='50000000-0000-4000-8000-000000000099';
+ IF created<10000 OR expired<>10000 OR active<>10000 OR total<>20000 OR next_at<>'2026-01-07 03:00:00+00'::timestamptz THEN
+  RAISE EXCEPTION 'load roll tick created=% expired=% active=% total=% next=%',created,expired,active,total,next_at;
+ END IF;
+END $$;
+ROLLBACK;
+SQL
 # server contract no longer advertises queue_bytes
 test "$(owner_sql -c "SELECT pg_get_functiondef('mirv_agent.agent_config(bytea,integer)'::regprocedure) NOT LIKE '%queue_bytes%'")" = t
 echo 'PASS: agent schedule cron/timezone/priority/disabled/scheduler tick without catch-up and coalescing'

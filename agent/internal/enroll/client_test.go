@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mirivlad/MIRV/agent/internal/atomicfile"
 	"github.com/mirivlad/MIRV/agent/internal/config"
 	"github.com/mirivlad/MIRV/agent/internal/protocol"
 )
@@ -204,5 +206,91 @@ func TestActivateRejectsOversizedResponse(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("oversized enrollment response accepted")
+	}
+}
+
+func enrollmentTestServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(validEnrollmentResponse())
+	}))
+}
+
+func TestActivateCommittedConfigWarningIsReportedSafely(t *testing.T) {
+	server := enrollmentTestServer(t)
+	defer server.Close()
+	directory := t.TempDir()
+	bootstrapPath := writeBootstrap(t, directory, server.URL, 0600)
+	configPath := filepath.Join(directory, "config.json")
+	queuePath := filepath.Join(directory, "queue.json")
+	original := activateWriteFile
+	defer func() { activateWriteFile = original }()
+	activateWriteFile = func(path string, configuration config.Config) error {
+		if err := config.WriteAtomic(path, configuration); err != nil {
+			return err
+		}
+		return &atomicfile.CommittedError{Err: errors.New("directory sync failed")}
+	}
+	err := Activate(context.Background(), Request{
+		BootstrapPath: bootstrapPath, OutputConfig: configPath, QueuePath: queuePath, Version: "0.5.0",
+	})
+	if err == nil || !atomicfile.Committed(err) {
+		t.Fatalf("Activate error = %v, want committed warning", err)
+	}
+	if !strings.Contains(err.Error(), "durability not confirmed") {
+		t.Fatalf("Activate diagnostic hides durability warning: %q", err.Error())
+	}
+	if strings.Contains(err.Error(), testCredential) || strings.Contains(err.Error(), strings.TrimPrefix(testCredential, "mirva_")) {
+		t.Fatalf("Activate error leaked credential: %q", err.Error())
+	}
+	loaded, loadErr := config.Load(configPath)
+	if loadErr != nil || loaded.AgentID != testAgentID {
+		t.Fatalf("committed config not visible: %+v, %v", loaded, loadErr)
+	}
+	// The bootstrap is retained because durability was not confirmed.
+	if _, statErr := os.Stat(bootstrapPath); statErr != nil {
+		t.Fatalf("bootstrap removed despite unconfirmed durability: %v", statErr)
+	}
+
+	// Pre-commit write failure must not remove the bootstrap or claim commit.
+	activateWriteFile = func(string, config.Config) error { return errors.New("rename failed") }
+	configPath2 := filepath.Join(directory, "config2.json")
+	err = Activate(context.Background(), Request{
+		BootstrapPath: bootstrapPath, OutputConfig: configPath2, QueuePath: queuePath, Version: "0.5.0",
+	})
+	if err == nil || atomicfile.Committed(err) {
+		t.Fatalf("pre-commit Activate error = %v, want non-committed error", err)
+	}
+	if _, statErr := os.Stat(configPath2); !os.IsNotExist(statErr) {
+		t.Fatal("pre-commit failure created config")
+	}
+	if _, statErr := os.Stat(bootstrapPath); statErr != nil {
+		t.Fatalf("bootstrap removed on pre-commit failure: %v", statErr)
+	}
+}
+
+func TestWriteConfigAtomicPropagatesPostCommitSyncFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	configuration := config.Config{
+		ServerURL: "https://mirv.example.test", AgentID: testAgentID, OrgID: testOrgID,
+		Credential: testCredential, QueuePath: filepath.Join(t.TempDir(), "queue.json"),
+		ConfigRevision: 1, VerifyTLS: true, Enabled: true, LogLevel: config.DefaultLogLevel,
+	}
+	original := atomicWriteFile
+	defer func() { atomicWriteFile = original }()
+	atomicWriteFile = func(target string, data []byte, mode os.FileMode) error {
+		if err := os.WriteFile(target, data, mode); err != nil {
+			return err
+		}
+		return &atomicfile.CommittedError{Err: errors.New("directory sync failed")}
+	}
+	err := WriteConfigAtomic(path, configuration)
+	if err == nil || !atomicfile.Committed(err) {
+		t.Fatalf("WriteConfigAtomic error = %v, want committed warning", err)
+	}
+	if loaded, loadErr := config.Load(path); loadErr != nil || loaded.AgentID != testAgentID {
+		t.Fatalf("committed config not visible: %+v, %v", loaded, loadErr)
 	}
 }

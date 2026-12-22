@@ -31,17 +31,21 @@ type Record struct {
 
 // Journal is a process-safe bounded command journal persisted as a JSON array.
 type Journal struct {
-	mu      sync.Mutex
-	path    string
-	limit   int
-	records map[string]Record
-	order   []string
+	mu        sync.Mutex
+	path      string
+	limit     int
+	records   map[string]Record
+	order     []string
+	writeFile func(string, []byte, os.FileMode) error
 }
 
 // Open restores a journal. Corrupt persisted content is preserved as .corrupt
 // and a fresh empty journal is returned.
 func Open(path string) (*Journal, error) {
-	journal := &Journal{path: path, limit: defaultLimit, records: make(map[string]Record)}
+	journal := &Journal{
+		path: path, limit: defaultLimit, records: make(map[string]Record),
+		writeFile: atomicfile.Write,
+	}
 	contents, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return journal, nil
@@ -100,16 +104,29 @@ func (journal *Journal) Put(record Record) error {
 	}
 	journal.mu.Lock()
 	defer journal.mu.Unlock()
+	// Build the candidate state first so a pre-commit persistence failure
+	// cannot mutate records or order, including eviction.
+	nextOrder := append([]string(nil), journal.order...)
 	if _, exists := journal.records[record.CommandID]; !exists {
-		journal.order = append(journal.order, record.CommandID)
+		nextOrder = append(nextOrder, record.CommandID)
 	}
-	journal.records[record.CommandID] = record
-	for len(journal.order) > journal.limit {
-		oldest := journal.order[0]
-		journal.order = journal.order[1:]
-		delete(journal.records, oldest)
+	nextRecords := make(map[string]Record, len(journal.records)+1)
+	for commandID, existing := range journal.records {
+		nextRecords[commandID] = existing
 	}
-	return journal.persistLocked()
+	nextRecords[record.CommandID] = record
+	for len(nextOrder) > journal.limit {
+		oldest := nextOrder[0]
+		nextOrder = nextOrder[1:]
+		delete(nextRecords, oldest)
+	}
+	persistErr := journal.persistCandidate(nextOrder, nextRecords)
+	if persistErr != nil && !atomicfile.Committed(persistErr) {
+		return persistErr
+	}
+	journal.records = nextRecords
+	journal.order = nextOrder
+	return persistErr
 }
 
 // Len returns the number of retained records.
@@ -119,18 +136,24 @@ func (journal *Journal) Len() int {
 	return len(journal.records)
 }
 
-func (journal *Journal) persistLocked() error {
-	records := make([]Record, 0, len(journal.order))
-	for _, commandID := range journal.order {
-		if record, ok := journal.records[commandID]; ok {
-			records = append(records, record)
+func (journal *Journal) persistCandidate(order []string, records map[string]Record) error {
+	ordered := make([]Record, 0, len(order))
+	for _, commandID := range order {
+		if record, ok := records[commandID]; ok {
+			ordered = append(ordered, record)
 		}
 	}
-	contents, err := json.Marshal(records)
+	contents, err := json.Marshal(ordered)
 	if err != nil {
 		return fmt.Errorf("encode command journal: %w", err)
 	}
-	if err := atomicfile.Write(journal.path, contents, 0600); err != nil && !atomicfile.Committed(err) {
+	writeFile := journal.writeFile
+	if writeFile == nil {
+		writeFile = atomicfile.Write
+	}
+	if err := writeFile(journal.path, contents, 0600); err != nil {
+		// Preserve *atomicfile.CommittedError for callers while keeping the
+		// diagnostic bounded and secret-free.
 		return fmt.Errorf("persist command journal: %w", err)
 	}
 	return nil

@@ -118,15 +118,9 @@ func (source windowsSource) registrySubkeysContext(ctx context.Context, path str
 	}
 	defer key.Close()
 	// Read at most one entry beyond the bound instead of requesting an
-	// unbounded registry listing.
-	names, err := key.ReadSubKeyNames(maxDirectoryEntries + 1)
-	if err != nil {
-		return nil, false
-	}
-	if len(names) > maxDirectoryEntries {
-		names = names[:maxDirectoryEntries]
-	}
-	return names, true
+	// unbounded registry listing. Fewer names arrive with io.EOF and are a
+	// complete bounded result.
+	return readBoundedSubKeyNames(key.ReadSubKeyNames, maxDirectoryEntries)
 }
 
 func (windowsSource) interfaceAddresses(string) []string { return nil }

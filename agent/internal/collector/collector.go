@@ -35,7 +35,10 @@ type Collector struct {
 	CommandTimeout   time.Duration
 	MaxSoftware      int
 
-	source platformSource
+	source     platformSource
+	worker     *workerRuntime
+	workerPath string
+	workerEnv  []string
 }
 
 // New returns a collector using the running host and build version.
@@ -51,11 +54,43 @@ func New(version, collectorVersion string) Collector {
 		Timeout:          defaultCollectTimeout,
 		CommandTimeout:   defaultCommandTimeout,
 		MaxSoftware:      defaultMaxSoftware,
+		worker:           &workerRuntime{},
 	}
 }
 
 // Collect collects all schema v1 sections and returns a validated snapshot.
+// Production collection is isolated in a short-lived collect-worker child
+// process so the parent can enforce a real deadline and clean up blocked
+// syscalls without relying on goroutine cancellation.
 func (collector Collector) Collect(ctx context.Context, source, agentID string) (protocol.Snapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return protocol.Snapshot{}, err
+	}
+	if source == "offline" && agentID != "" {
+		return protocol.Snapshot{}, protocol.ErrInvalidSnapshot
+	}
+	if source != "offline" && source != "agent" {
+		return protocol.Snapshot{}, protocol.ErrInvalidSnapshot
+	}
+	if source == "agent" && !protocol.IsUUID(agentID) {
+		return protocol.Snapshot{}, protocol.ErrInvalidSnapshot
+	}
+	if collector.Version == "" || collector.CollectorVersion == "" {
+		return protocol.Snapshot{}, errors.New("collector version is required")
+	}
+	if collector.source == nil {
+		return collector.collectViaWorker(ctx, source, agentID)
+	}
+	timeout := collector.Timeout
+	if timeout <= 0 {
+		timeout = defaultCollectTimeout
+	}
+	collectCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return collector.collectDirect(collectCtx, collector.source, source, agentID)
+}
+
+func (collector Collector) collectDirect(ctx context.Context, collectorSource platformSource, source, agentID string) (protocol.Snapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return protocol.Snapshot{}, err
 	}
@@ -119,28 +154,18 @@ func (collector Collector) Collect(ctx context.Context, source, agentID string) 
 		copyID := agentID
 		snapshot.AgentID = &copyID
 	}
-	collectorSource := collector.source
 	if collectorSource == nil {
 		collectorSource = newNativeSource()
 	}
-	timeout := collector.Timeout
-	if timeout <= 0 {
-		timeout = defaultCollectTimeout
-	}
-	collectCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	contextualSource := &contextSource{ctx: collectCtx, source: collectorSource}
+	contextualSource := &contextSource{ctx: ctx, source: collectorSource}
 	diags := newDiagnostics(nowUTC)
 	switch osName {
 	case "windows":
-		collector.collectWindows(collectCtx, contextualSource, nowUTC, hostname, arch, &snapshot, diags)
+		collector.collectWindows(ctx, contextualSource, nowUTC, hostname, arch, &snapshot, diags)
 	case "linux":
-		collector.collectLinux(collectCtx, contextualSource, nowUTC, hostname, arch, &snapshot, diags)
+		collector.collectLinux(ctx, contextualSource, nowUTC, hostname, arch, &snapshot, diags)
 	default:
 		collector.collectMinimalFallback(osName, arch, &snapshot, diags)
-	}
-	if err := collectCtx.Err(); err != nil {
-		return protocol.Snapshot{}, err
 	}
 	if err := ctx.Err(); err != nil {
 		return protocol.Snapshot{}, err

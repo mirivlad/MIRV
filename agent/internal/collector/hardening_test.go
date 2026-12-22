@@ -57,37 +57,6 @@ func TestFileSourceReadCancellationAndBounds(t *testing.T) {
 	}
 }
 
-type blockingReadSource struct {
-	*fixtureSource
-}
-
-func (source *blockingReadSource) readFile(string) ([]byte, error) {
-	select {}
-}
-
-func TestCollectTimeoutDoesNotWaitForBlockingReadFallback(t *testing.T) {
-	source := &blockingReadSource{fixtureSource: newFixtureSource()}
-	collector := Collector{
-		Version: "0.5.0", CollectorVersion: "1.0.0",
-		Hostname:       func() (string, error) { return "host-1", nil },
-		SampleID:       func() (string, error) { return "77777777-7777-4777-8777-777777777777", nil },
-		GOOS:           "linux",
-		GOARCH:         "amd64",
-		Timeout:        60 * time.Millisecond,
-		CommandTimeout: time.Second,
-		Now:            func() time.Time { return time.Unix(0, 0).UTC() },
-		source:         source,
-	}
-	start := time.Now()
-	_, err := collector.Collect(context.Background(), "offline", "")
-	if err == nil || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Collect error = %v, want context deadline exceeded", err)
-	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Fatalf("blocking read delayed collection beyond timeout: %s", elapsed)
-	}
-}
-
 type blockingCommandSource struct {
 	*fixtureSource
 }

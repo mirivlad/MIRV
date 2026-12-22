@@ -994,6 +994,53 @@ func TestMultiDayOfflineRestartPreservesLastCollectionAndRecoversLatest(t *testi
 	}
 }
 
+func TestCollectionFailurePreservesPreviousSnapshotAndRecovers(t *testing.T) {
+	environment := newEnvironment(t, nil, nil, nil)
+	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return remoteConfig(1), false, nil
+	}
+	environment.api.uploadFn = func(context.Context, []byte) (transport.SnapshotReceipt, transport.Outcome, error) {
+		return transport.SnapshotReceipt{}, transport.Retry, errors.New("offline")
+	}
+	if err := environment.runner.Cycle(context.Background()); !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("initial cycle error = %v, want ErrDeliveryPending", err)
+	}
+	previous := append([]byte(nil), environment.store.Current()...)
+	if len(previous) == 0 {
+		t.Fatal("initial snapshot missing from store")
+	}
+	environment.runner.collector = &failingOnceCollector{message: "collect failed"}
+	environment.now = environment.now.Add(24 * time.Hour)
+	if err := environment.runner.Cycle(context.Background()); err == nil {
+		t.Fatal("cycle succeeded despite collection failure")
+	}
+	if string(environment.store.Current()) != string(previous) {
+		t.Fatal("collection failure changed the previous snapshot")
+	}
+	if len(environment.api.uploads) != 1 || !environment.runner.deliveryPending {
+		t.Fatalf("uploads=%d pending=%v after collection failure", len(environment.api.uploads), environment.runner.deliveryPending)
+	}
+	status, err := health.New(environment.config.QueuePath).Read()
+	if err != nil || status.State != "collection_error" || status.LastErrorCode != "collection_failed" {
+		t.Fatalf("health after collection failure = %+v, %v", status, err)
+	}
+	second := snapshotRawForTest(t, "77777777-7777-4777-8777-777777777777")
+	environment.runner.collector = fakeCollector{raw: second}
+	environment.api.uploadFn = func(context.Context, []byte) (transport.SnapshotReceipt, transport.Outcome, error) {
+		return transport.SnapshotReceipt{SampleID: testSampleID, Status: "accepted"}, transport.Accepted, nil
+	}
+	environment.now = environment.now.Add(24 * time.Hour)
+	if err := environment.runner.Cycle(context.Background()); err != nil {
+		t.Fatalf("recovery cycle error = %v", err)
+	}
+	if string(environment.store.Current()) != string(second) {
+		t.Fatal("recovery cycle did not replace the previous snapshot")
+	}
+	if len(environment.api.uploads) != 2 || environment.runner.deliveryPending {
+		t.Fatalf("recovery uploads=%d pending=%v", len(environment.api.uploads), environment.runner.deliveryPending)
+	}
+}
+
 func TestFailedReplacePreservesPendingSnapshotAndLastCollection(t *testing.T) {
 	environment := newEnvironment(t, nil, nil, nil)
 	day0 := environment.now

@@ -12,13 +12,23 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mirivlad/MIRV/agent/internal/atomicfile"
+	"github.com/mirivlad/MIRV/agent/internal/buildinfo"
+	"github.com/mirivlad/MIRV/agent/internal/collector"
 	"github.com/mirivlad/MIRV/agent/internal/config"
 	"github.com/mirivlad/MIRV/agent/internal/enroll"
 	"github.com/mirivlad/MIRV/agent/internal/protocol"
 	"github.com/mirivlad/MIRV/agent/internal/update"
 )
+
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "collect-worker" {
+		os.Exit(collector.RunWorker(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
+	os.Exit(m.Run())
+}
 
 const (
 	testAgentID    = "11111111-1111-4111-8111-111111111111"
@@ -103,6 +113,50 @@ func TestCollectOutputsValidOfflineSnapshot(t *testing.T) {
 		if err != nil || info.Mode().Perm() != 0600 {
 			t.Fatalf("snapshot output permissions: %v, %v", info, err)
 		}
+	}
+}
+
+func TestConfiguredStartupReconcilesAwaitingRestartState(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"invalid_credential"}`))
+	}))
+	defer server.Close()
+	configPath := validTestConfig(t, server.URL)
+	statePath := filepath.Join(filepath.Dir(configPath), "update-state.json")
+	writeState := func(version, artifact string) {
+		t.Helper()
+		record := update.Record{
+			CommandID: testCommandID, Version: version, Artifact: artifact,
+			State: update.StateAwaitingRestart, UpdatedAt: time.Unix(0, 0).UTC().Format(time.RFC3339),
+		}
+		raw, err := json.Marshal(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(statePath, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Starting with an artifact/version identity that differs from the
+	// running process must diagnose awaiting_restart instead of reporting it
+	// as succeeded.
+	writeState("9.9.9", buildinfo.Artifact)
+	if code, _, stderr := runCLI("once", "--config", configPath); code != exitPending {
+		t.Fatalf("once mismatch code=%d stderr=%q", code, stderr)
+	}
+	stored, err := update.NewStore(filepath.Join(filepath.Dir(configPath), "queue.json")).Read()
+	if err != nil || stored.State != update.StateFailed || stored.DetailCode != "restart_mismatch" {
+		t.Fatalf("startup mismatch state = %+v, err = %v", stored, err)
+	}
+	// A matching running version and artifact confirms success at startup.
+	writeState(buildinfo.Version, buildinfo.Artifact)
+	if code, _, stderr := runCLI("once", "--config", configPath); code != exitPending {
+		t.Fatalf("once confirmed code=%d stderr=%q", code, stderr)
+	}
+	stored, err = update.NewStore(filepath.Join(filepath.Dir(configPath), "queue.json")).Read()
+	if err != nil || stored.State != update.StateSucceeded {
+		t.Fatalf("startup confirmed state = %+v, err = %v", stored, err)
 	}
 }
 

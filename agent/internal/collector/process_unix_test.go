@@ -61,6 +61,40 @@ func TestRunBoundedCommandCancellationAndOversizeKillProcess(t *testing.T) {
 	}
 }
 
+func assertTestPIDGonePid(t *testing.T, pid int) {
+	t.Helper()
+	if pid <= 0 {
+		t.Fatalf("invalid pid %d", pid)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		err := syscall.Kill(pid, 0)
+		if errors.Is(err, syscall.ESRCH) {
+			return
+		}
+		if time.Now().After(deadline) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			t.Fatalf("process %d survived cleanup", pid)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestRunBoundedCommandControlledTimeoutKillsDescendants(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "child.pid")
+	ctx, cancel := context.WithTimeout(withControlledProcesses(context.Background()), 250*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := runBoundedCommand(ctx, maxCommandBytes, "sh", "-c", `sleep 30 & echo $! > "$1"; wait`, "sh", pidFile)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("controlled timeout error = %v, want context.DeadlineExceeded", err)
+	}
+	if time.Since(start) > 3*time.Second {
+		t.Fatalf("controlled timeout did not cancel promptly: %s", time.Since(start))
+	}
+	assertPIDGone(t, pidFile)
+}
+
 func assertPIDGone(t *testing.T, pidFile string) {
 	t.Helper()
 	var raw []byte

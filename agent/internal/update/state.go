@@ -140,8 +140,11 @@ func (store Store) Advance(commandID, next, detailCode string, now time.Time) er
 	return store.write(record)
 }
 
-// ReconcileInstalled terminalizes stale local progress once the host already
-// runs the target or newer version of the same artifact.
+// ReconcileInstalled reconciles persisted update progress with the actually
+// running version and artifact at process startup. Only the observed running
+// identity may confirm an awaiting_restart update as succeeded; an observed
+// mismatch is recorded as a diagnostic failure instead of trusting the state
+// file alone.
 func (store Store) ReconcileInstalled(version, artifact string, now time.Time) error {
 	record, err := store.Read()
 	if os.IsNotExist(err) {
@@ -150,16 +153,28 @@ func (store Store) ReconcileInstalled(version, artifact string, now time.Time) e
 	if err != nil {
 		return err
 	}
-	if isTerminal(record.State) || record.Artifact != artifact {
+	if isTerminal(record.State) {
 		return nil
 	}
-	if record.Version != version && !IsUpgrade(version, record.Version) {
-		return nil
+	sameArtifact := record.Artifact == artifact
+	confirmed := sameArtifact && (record.Version == version || IsUpgrade(record.Version, version))
+	if confirmed {
+		record.State = StateSucceeded
+		record.DetailCode = ""
+		record.UpdatedAt = now.UTC().Format(time.RFC3339)
+		return store.write(record)
 	}
-	record.State = StateSucceeded
-	record.DetailCode = ""
-	record.UpdatedAt = now.UTC().Format(time.RFC3339)
-	return store.write(record)
+	if record.State == StateAwaitingRestart {
+		record.State = StateFailed
+		if !sameArtifact {
+			record.DetailCode = "artifact_mismatch"
+		} else {
+			record.DetailCode = "restart_mismatch"
+		}
+		record.UpdatedAt = now.UTC().Format(time.RFC3339)
+		return store.write(record)
+	}
+	return nil
 }
 
 // Validate checks the persisted record shape.

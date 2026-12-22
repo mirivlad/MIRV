@@ -163,12 +163,80 @@ func TestManagerFailsClosedWithoutVerifierAndRunsWithInjectedVerifier(t *testing
 		return nil
 	}
 	result, err = manager.Process(context.Background(), command)
-	if err != nil || result.Outcome != "succeeded" || !applied {
-		t.Fatalf("verified update result = %+v, err = %v, applied = %v", result, err, applied)
+	if err != nil || result.Outcome != "failed" || result.DetailCode != "restart_pending" || !applied {
+		t.Fatalf("applied update result = %+v, err = %v, applied = %v", result, err, applied)
+	}
+	state, err := store.Read()
+	if err != nil || state.State != StateAwaitingRestart {
+		t.Fatalf("post-apply state = %+v, err = %v, want awaiting_restart", state, err)
 	}
 	replayed, err := manager.Process(context.Background(), command)
+	if err != nil || replayed.Outcome != "failed" || replayed.DetailCode != "restart_pending" {
+		t.Fatalf("replayed pending update result = %+v, err = %v", replayed, err)
+	}
+	// A restart with the expected version/artifact confirms success during
+	// startup reconciliation, then the repeated command reports succeeded.
+	manager.InstalledVersion = "0.6.0"
+	if err := manager.Reconcile(time.Unix(0, 0).UTC()); err != nil {
+		t.Fatal(err)
+	}
+	confirmed, err := store.Read()
+	if err != nil || confirmed.State != StateSucceeded {
+		t.Fatalf("reconciled state = %+v, err = %v", confirmed, err)
+	}
+	replayed, err = manager.Process(context.Background(), command)
 	if err != nil || replayed.Outcome != "succeeded" {
-		t.Fatalf("replayed update result = %+v, err = %v", replayed, err)
+		t.Fatalf("confirmed update result = %+v, err = %v", replayed, err)
+	}
+}
+
+func TestManagerRestartMismatchIsDiagnosedAndRetryable(t *testing.T) {
+	payload := []byte("binary")
+	manifest := testManifest(payload)
+	command := protocol.Command{
+		CommandID: testCommandID, Kind: "update", Reason: "manual", LeaseToken: "lease",
+		Payload: mustJSON(t, manifest),
+	}
+	store := NewStore(filepath.Join(t.TempDir(), "queue.json"))
+	now := func() time.Time { return time.Unix(0, 0).UTC() }
+	manager := Manager{
+		Store: store, Downloader: Downloader{Client: fakeArtifactClient{payload: payload}},
+		Verifier:         VerifierFunc(func(protocol.UpdateManifest) error { return nil }),
+		Apply:            func(context.Context, string, protocol.UpdateManifest, string) error { return nil },
+		InstalledVersion: "0.5.0", Artifact: "linux-amd64", OS: "linux", Arch: "amd64", Now: now,
+	}
+	result, err := manager.Process(context.Background(), command)
+	if err != nil || result.Outcome != "failed" || result.DetailCode != "restart_pending" {
+		t.Fatalf("initial update result = %+v, err = %v", result, err)
+	}
+	// Crash/restart still running the old version: startup reconciliation
+	// records a diagnostic failure rather than trusting awaiting_restart.
+	if err := manager.Reconcile(time.Unix(0, 0).UTC()); err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.Read()
+	if err != nil || state.State != StateFailed || state.DetailCode != "restart_mismatch" {
+		t.Fatalf("mismatch state = %+v, err = %v", state, err)
+	}
+	replayed, err := manager.Process(context.Background(), command)
+	if err != nil || replayed.Outcome != "failed" || replayed.DetailCode != "restart_mismatch" {
+		t.Fatalf("replayed mismatch result = %+v, err = %v", replayed, err)
+	}
+	// A fresh authorized command can retry after the diagnosed failure.
+	retryCommand := command
+	retryCommand.CommandID = "33333333-3333-4333-8333-333333333333"
+	result, err = manager.Process(context.Background(), retryCommand)
+	if err != nil || result.Outcome != "failed" || result.DetailCode != "restart_pending" {
+		t.Fatalf("retry result = %+v, err = %v", result, err)
+	}
+	// Different artifact with the target version is also diagnosed.
+	manager.Artifact = "windows-amd64"
+	if err := manager.Reconcile(time.Unix(0, 0).UTC()); err != nil {
+		t.Fatal(err)
+	}
+	state, err = store.Read()
+	if err != nil || state.State != StateFailed || state.DetailCode != "artifact_mismatch" {
+		t.Fatalf("artifact mismatch state = %+v, err = %v", state, err)
 	}
 }
 

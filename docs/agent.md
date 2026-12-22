@@ -228,6 +228,12 @@ without re-execution. `lease_token` is required on all calls below.
   - `config`: `{config_revision}`;
   - `diagnostics`: only the fixed safe fields of section 4.6;
   - `update`: `{version, outcome: succeeded|rolled_back|failed, detail_code?}`.
+    A successful apply persists `awaiting_restart` and reports
+    `failed/restart_pending`; the local state file alone never yields
+    `succeeded`. Startup reconciliation verifies the actually running version
+    and artifact, confirming `succeeded` only on a match and recording
+    `failed/restart_mismatch` or `failed/artifact_mismatch` otherwise; repeated
+    commands report the reconciled state without re-applying.
 
 Command bodies are fixed and validated: `inventory` reason
 `enroll|schedule|manual|bulk`; `config` empty; `diagnostics` fixed checks
@@ -400,6 +406,13 @@ organization filter default all accessible organizations.
   stopping future ones, so offline agents and short intervals cannot
   accumulate overdue commands or duplicate materialization after restart.
   Manual and already executing commands are unaffected by coalescing.
+  Under the same scheduler lock, an effective schedule change (rule update,
+  disable, removal or inheritance switch) cancels only queued scheduled
+  inventory commands from the outdated rule and appends a `command_events`
+  record with `details.reason = schedule_changed`. Delivered, accepted and
+  running scheduled commands are never canceled; they continue to block new
+  scheduled materialization until they reach a terminal state. Manual
+  commands are untouched and do not block scheduled commands.
   Materialization is set-based under the scheduler advisory lock, with
   index-backed per-schedule state checks and shared resolution of fleet-wide
   time/cron candidates; a 10k-agent tick completes within the worker's 10s
@@ -609,9 +622,23 @@ type/format/length/range validated; unknown future properties are tolerated
 in v1 and ignored by older servers; backward compatibility uses capability
 negotiation rather than breaking v1. Collectors never collect documents,
 browse history, passwords, license keys, process command lines or arbitrary
-files; each collector has real context timeouts, cancels in-flight reads and
-child processes (including process-tree termination), bounds directory and
-registry reads, and degrades gracefully when a source fails.
+files; production collection is isolated in one short-lived same-binary
+`collect-worker` child process whose strict startup gate and allowlisted
+environment exclude configuration/credentials and recursive collection. The
+parent owns the real deadline, bounded stdout/stderr and canonical JSON
+validation/persistence, preserving the previous snapshot on failure. On Unix
+the worker is a separate process group terminated with `SIGKILL` and reaped
+with bounded `/proc` scans; on Windows it is assigned to a Job Object with
+`KILL_ON_JOB_CLOSE` before the startup gate opens, failing closed if isolation
+or termination cannot be established (Go 1.20 compatible, no unbounded
+`taskkill`). Repeated timeouts must not accumulate goroutines, descriptors,
+handles or child processes; an unreapable worker degrades collection and
+blocks new workers until it exits. Registry subkey enumeration accepts the
+partial result returned with `io.EOF`, rejects other errors and caps names;
+all source reads, directory listings and internal command trees are bounded
+and command child processes are terminated with their descendants. Windows
+runtime isolation is only claimed by the legacy cross-build, not executed in
+CI.
 Server validates schema, redacts disallowed values and enforces 4 MiB
 uncompressed JSON, array/string limits, gzip compression, quota and
 configurable retention (default 365 days; always keep latest snapshot).
@@ -653,7 +680,11 @@ details may refine column names without changing contracts):
   dedup/events are preserved. Adds the Go/PostgreSQL-identical deterministic
   MD5 jitter function, set-based materialization that caches fleet-wide
   time/cron resolution and a partial active-schedule command index so a large
-  fleet does not exceed the worker tick timeout and roll back.
+  fleet does not exceed the worker tick timeout and roll back. Effective
+  schedule changes cancel only queued outdated-rule scheduled inventory with
+  `schedule_changed` events; delivered/accepted/running scheduled commands
+  are never canceled and block new scheduled commands until terminal, while
+  manual commands remain untouched.
 
 Core tables and invariants:
 
@@ -888,7 +919,11 @@ before an agent release.
   fixtures (SMBIOS/DIMM/disk/GPU/NIC/EDID/software/virtualization/placeholders/
   redaction) plus real timeout/cancellation/child-process/bounded-directory
   tests; schema v1/golden/limits; offline collect/import;
-  Ed25519/sha256/size/rollback.
+  Ed25519/sha256/size/rollback; worker-isolated real blocking/timeout and
+  repeated-cancellation leak checks, output bounds, strict snapshot
+  validation, degraded-state blocking and recovery; update awaiting_restart
+  crash/restart reconciliation and mismatch diagnosis; registry partial-EOF
+  bounded enumeration.
 - PostgreSQL integration (isolated PostgreSQL 17/Compose): migrations 035+
   upgrade from v0.4.0-rc.2, checksum/replay (036 unchanged, 040 additive),
   RLS/SECURITY DEFINER grants, cross-tenant/wrong agent/expired/revoked/
@@ -898,7 +933,9 @@ before an agent release.
   cron/date/timezone/DOM-DOW-OR/DST-gap-overlap/rare-date checks, shared
   Go/PostgreSQL jitter vector, delivery-relative expiry, deterministic
   jitter/idempotency/unique dedup and storm prevention with injected clock,
-  10k-agent scheduler load regression within the worker timeout,
+  10k-agent scheduler load regression within the worker timeout, effective
+  schedule-change stale cancellation/events with unsafe-state blocking and
+  manual preservation on a mixed moderate fleet with accumulated history,
   snapshot compression/retention, matching strong/weak/conflict/reinstall/
   duplicates/races, no automatic Inventory changes, backup/restore with
   non-empty agent data.

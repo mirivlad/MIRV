@@ -451,6 +451,199 @@ BEGIN
 END $$;
 ROLLBACK;
 SQL
+# Scheduler effective-change cleanup regression (TMS #230): under the
+# scheduler lock only queued outdated-rule scheduled inventory is canceled with
+# events; delivered/accepted/running commands stay intact and block new
+# scheduled commands until terminal; manual commands are untouched; mixed
+# schedules with accumulated history on a moderate fleet stay bounded.
+owner_sql <<'SQL'
+BEGIN;
+INSERT INTO mirv.organizations(id,name) VALUES
+ ('50000000-0000-4000-8000-000000000096','Schedule Change');
+INSERT INTO mirv_agent.agents(id,org_id,hostname,os,arch,agent_version,capabilities,enrolled_at) VALUES
+ ('50000000-0000-4000-8000-000000000101','50000000-0000-4000-8000-000000000096','sc-a1','linux','amd64','1.0.0','[]'::jsonb,'2026-01-05 08:00:00+00'),
+ ('50000000-0000-4000-8000-000000000102','50000000-0000-4000-8000-000000000096','sc-a2','linux','amd64','1.0.0','[]'::jsonb,'2026-01-05 08:00:00+00'),
+ ('50000000-0000-4000-8000-000000000103','50000000-0000-4000-8000-000000000096','sc-a3','linux','amd64','1.0.0','[]'::jsonb,'2026-01-05 08:00:00+00'),
+ ('50000000-0000-4000-8000-000000000104','50000000-0000-4000-8000-000000000096','sc-a4','linux','amd64','1.0.0','[]'::jsonb,'2026-01-05 08:00:00+00'),
+ ('50000000-0000-4000-8000-000000000105','50000000-0000-4000-8000-000000000096','sc-a5','linux','amd64','1.0.0','[]'::jsonb,'2026-01-05 08:00:00+00');
+INSERT INTO mirv_agent.groups(id,org_id,name,description) VALUES
+ ('50000000-0000-4000-8000-000000000400','50000000-0000-4000-8000-000000000096','SC Fleet Group','');
+INSERT INTO mirv_agent.schedules(id,scope_type,scope_id,org_id,kind,interval_seconds,time_of_day,cron_expr,timezone,jitter_seconds,enabled,updated_at) VALUES
+ ('50000000-0000-4000-8000-000000000200','org','50000000-0000-4000-8000-000000000096','50000000-0000-4000-8000-000000000096','interval',1800,NULL,NULL,'UTC',0,true,'2026-01-05 09:00:00+00'),
+ ('50000000-0000-4000-8000-000000000201','agent','50000000-0000-4000-8000-000000000101','50000000-0000-4000-8000-000000000096','interval',1800,NULL,NULL,'UTC',0,true,'2026-01-05 10:15:00+00'),
+ ('50000000-0000-4000-8000-000000000202','agent','50000000-0000-4000-8000-000000000102','50000000-0000-4000-8000-000000000096','interval',3600,NULL,NULL,'UTC',0,false,'2026-01-05 10:15:00+00'),
+ ('50000000-0000-4000-8000-000000000203','agent','50000000-0000-4000-8000-000000000103','50000000-0000-4000-8000-000000000096','interval',1800,NULL,NULL,'UTC',0,true,'2026-01-05 10:15:00+00'),
+ ('50000000-0000-4000-8000-000000000204','agent','50000000-0000-4000-8000-000000000104','50000000-0000-4000-8000-000000000096','interval',3600,NULL,NULL,'UTC',0,true,'2026-01-05 09:00:00+00'),
+ ('50000000-0000-4000-8000-000000000205','agent','50000000-0000-4000-8000-000000000105','50000000-0000-4000-8000-000000000096','interval',3600,NULL,NULL,'UTC',0,true,'2026-01-05 09:00:00+00'),
+ ('50000000-0000-4000-8000-000000000210','group','50000000-0000-4000-8000-000000000400','50000000-0000-4000-8000-000000000096','interval',3600,NULL,NULL,'UTC',0,true,'2026-01-05 09:00:00+00');
+INSERT INTO mirv_agent.commands(id,org_id,agent_id,kind,reason,payload,schedule_id,scheduled_for,deliver_after,expires_at,state,created_at) VALUES
+ ('50000000-0000-4000-8000-000000000301','50000000-0000-4000-8000-000000000096','50000000-0000-4000-8000-000000000101','inventory','schedule','{}'::jsonb,'50000000-0000-4000-8000-000000000201','2026-01-05 10:00:00+00','2026-01-05 10:00:00+00','2026-01-05 12:00:00+00','queued','2026-01-05 09:30:00+00'),
+ ('50000000-0000-4000-8000-000000000311','50000000-0000-4000-8000-000000000096','50000000-0000-4000-8000-000000000101','inventory','manual','{}'::jsonb,NULL,'2026-01-05 10:00:00+00','2026-01-05 10:00:00+00','2026-01-05 12:00:00+00','queued','2026-01-05 09:40:00+00'),
+ ('50000000-0000-4000-8000-000000000302','50000000-0000-4000-8000-000000000096','50000000-0000-4000-8000-000000000102','inventory','schedule','{}'::jsonb,'50000000-0000-4000-8000-000000000202','2026-01-05 10:00:00+00','2026-01-05 10:00:00+00','2026-01-05 12:00:00+00','queued','2026-01-05 09:30:00+00'),
+ ('50000000-0000-4000-8000-000000000303','50000000-0000-4000-8000-000000000096','50000000-0000-4000-8000-000000000103','inventory','schedule','{}'::jsonb,'50000000-0000-4000-8000-000000000203','2026-01-05 10:00:00+00','2026-01-05 10:00:00+00','2026-01-05 12:00:00+00','delivered','2026-01-05 09:30:00+00'),
+ ('50000000-0000-4000-8000-000000000304','50000000-0000-4000-8000-000000000096','50000000-0000-4000-8000-000000000104','inventory','schedule','{}'::jsonb,'50000000-0000-4000-8000-000000000204','2026-01-05 10:00:00+00','2026-01-05 10:00:00+00','2026-01-05 12:00:00+00','queued','2026-01-05 09:30:00+00'),
+ ('50000000-0000-4000-8000-000000000305','50000000-0000-4000-8000-000000000096','50000000-0000-4000-8000-000000000105','inventory','schedule','{}'::jsonb,'50000000-0000-4000-8000-000000000205','2026-01-05 10:00:00+00','2026-01-05 10:00:00+00','2026-01-05 12:00:00+00','queued','2026-01-05 09:30:00+00');
+-- Moderate fleet with mixed effective schedules (disabled agent override,
+-- agent time, group interval, org interval) and accumulated terminal history.
+INSERT INTO mirv_agent.agents(id,org_id,hostname,os,arch,agent_version,capabilities,enrolled_at)
+SELECT ('50000000-0000-4000-8000-'||lpad((1000+g)::text,12,'0'))::uuid,
+ '50000000-0000-4000-8000-000000000096','fleet-'||g,'linux','amd64','1.0.0','[]'::jsonb,'2026-01-05 08:00:00+00'
+FROM generate_series(1,150) g;
+INSERT INTO mirv_agent.group_members(agent_id,org_id,group_id)
+SELECT ('50000000-0000-4000-8000-'||lpad((1000+g)::text,12,'0'))::uuid,
+ '50000000-0000-4000-8000-000000000096','50000000-0000-4000-8000-000000000400'
+FROM generate_series(1,150) g WHERE g%5=0;
+INSERT INTO mirv_agent.schedules(scope_type,scope_id,org_id,kind,interval_seconds,time_of_day,cron_expr,timezone,jitter_seconds,enabled,updated_at)
+SELECT 'agent',('50000000-0000-4000-8000-'||lpad((1000+g)::text,12,'0'))::uuid,
+ '50000000-0000-4000-8000-000000000096','interval',3600,NULL,NULL,'UTC',0,false,'2026-01-05 10:15:00+00'
+FROM generate_series(1,150) g WHERE g%3=0;
+INSERT INTO mirv_agent.schedules(scope_type,scope_id,org_id,kind,interval_seconds,time_of_day,cron_expr,timezone,jitter_seconds,enabled,updated_at)
+SELECT 'agent',('50000000-0000-4000-8000-'||lpad((1000+g)::text,12,'0'))::uuid,
+ '50000000-0000-4000-8000-000000000096','time',NULL,'10:45',NULL,'UTC',0,true,'2026-01-05 09:00:00+00'
+FROM generate_series(1,150) g WHERE g%7=0 AND g%3<>0;
+INSERT INTO mirv_agent.commands(org_id,agent_id,kind,reason,payload,schedule_id,scheduled_for,deliver_after,expires_at,state,created_at)
+SELECT '50000000-0000-4000-8000-000000000096',
+ ('50000000-0000-4000-8000-'||lpad((1000+g)::text,12,'0'))::uuid,
+ 'inventory','schedule','{}'::jsonb,'50000000-0000-4000-8000-000000000200',
+ '2026-01-05 09:30:00+00','2026-01-05 09:30:00+00','2026-01-05 11:30:00+00',
+ 'queued','2026-01-05 08:30:00+00'
+FROM generate_series(1,150) g;
+INSERT INTO mirv_agent.commands(org_id,agent_id,kind,reason,payload,schedule_id,scheduled_for,deliver_after,expires_at,state,created_at)
+SELECT '50000000-0000-4000-8000-000000000096',
+ ('50000000-0000-4000-8000-'||lpad((1000+g)::text,12,'0'))::uuid,
+ 'inventory','schedule','{}'::jsonb,'50000000-0000-4000-8000-000000000200',
+ '2025-01-01 00:00:00+00'::timestamptz+make_interval(mins=>g*100+h),
+ '2025-01-01 00:00:00+00'::timestamptz+make_interval(mins=>g*100+h),
+ '2025-01-01 03:00:00+00'::timestamptz+make_interval(mins=>g*100+h),
+ CASE h%4 WHEN 0 THEN 'succeeded' WHEN 1 THEN 'failed' WHEN 2 THEN 'canceled' ELSE 'expired' END,
+ '2025-01-01 00:00:00+00'::timestamptz+make_interval(mins=>g*100+h)
+FROM generate_series(1,150) g CROSS JOIN generate_series(1,20) h;
+DO $$
+DECLARE
+ created integer;
+ cmd record;
+ active_fleet integer;
+ old_queued integer;
+ history integer;
+ events integer;
+ disabled_active integer;
+ time_active integer;
+ group_active integer;
+ org_active integer;
+BEGIN
+ -- Switch A4 away from its agent override to the org fallback rule.
+ DELETE FROM mirv_agent.schedules WHERE id='50000000-0000-4000-8000-000000000204';
+
+ created:=mirv_agent.scheduler_tick('2026-01-05 10:20:00+00'::timestamptz);
+ IF created<>102 THEN RAISE EXCEPTION 'change tick created %, want 102',created; END IF;
+
+ SELECT * INTO cmd FROM mirv_agent.commands WHERE id='50000000-0000-4000-8000-000000000301';
+ IF cmd.state<>'canceled' THEN RAISE EXCEPTION 'stale A1 command state %',cmd.state; END IF;
+ IF NOT EXISTS(SELECT 1 FROM mirv_agent.command_events e WHERE e.command_id=cmd.id AND e.from_state='queued' AND e.to_state='canceled' AND e.actor_type='system' AND e.details->>'reason'='schedule_changed') THEN
+  RAISE EXCEPTION 'stale A1 cancellation event missing';
+ END IF;
+ IF (SELECT count(*) FROM mirv_agent.commands WHERE agent_id='50000000-0000-4000-8000-000000000101' AND reason='schedule' AND state IN ('queued','delivered','accepted','running'))<>1
+  OR NOT EXISTS(SELECT 1 FROM mirv_agent.commands WHERE agent_id='50000000-0000-4000-8000-000000000101' AND reason='schedule' AND state='queued' AND schedule_id='50000000-0000-4000-8000-000000000201' AND scheduled_for='2026-01-05 10:30:00+00'::timestamptz) THEN
+  RAISE EXCEPTION 'A1 new effective-schedule command missing';
+ END IF;
+ IF NOT EXISTS(SELECT 1 FROM mirv_agent.commands WHERE id='50000000-0000-4000-8000-000000000311' AND reason='manual' AND state='queued') THEN
+  RAISE EXCEPTION 'manual command was canceled or delivered';
+ END IF;
+
+ SELECT * INTO cmd FROM mirv_agent.commands WHERE id='50000000-0000-4000-8000-000000000302';
+ IF cmd.state<>'canceled' OR NOT EXISTS(SELECT 1 FROM mirv_agent.command_events e WHERE e.command_id=cmd.id AND e.from_state='queued' AND e.to_state='canceled' AND e.details->>'reason'='schedule_changed') THEN
+  RAISE EXCEPTION 'disabled schedule stale command not canceled with event';
+ END IF;
+ IF EXISTS(SELECT 1 FROM mirv_agent.commands WHERE agent_id='50000000-0000-4000-8000-000000000102' AND state IN ('queued','delivered','accepted','running')) THEN
+  RAISE EXCEPTION 'disabled schedule materialized an active command';
+ END IF;
+
+ SELECT * INTO cmd FROM mirv_agent.commands WHERE id='50000000-0000-4000-8000-000000000304';
+ IF cmd.state<>'canceled' OR NOT EXISTS(SELECT 1 FROM mirv_agent.command_events e WHERE e.command_id=cmd.id AND e.from_state='queued' AND e.to_state='canceled' AND e.details->>'reason'='schedule_changed') THEN
+  RAISE EXCEPTION 'switched schedule stale command not canceled with event';
+ END IF;
+ IF (SELECT count(*) FROM mirv_agent.commands WHERE agent_id='50000000-0000-4000-8000-000000000104' AND reason='schedule' AND state='queued' AND schedule_id='50000000-0000-4000-8000-000000000200' AND scheduled_for='2026-01-05 10:30:00+00'::timestamptz)<>1 THEN
+  RAISE EXCEPTION 'switched schedule fallback command missing';
+ END IF;
+
+ SELECT * INTO cmd FROM mirv_agent.commands WHERE id='50000000-0000-4000-8000-000000000305';
+ IF cmd.state<>'queued' OR (SELECT count(*) FROM mirv_agent.commands WHERE agent_id='50000000-0000-4000-8000-000000000105')<>1 THEN
+  RAISE EXCEPTION 'current active scheduled command was canceled or duplicated';
+ END IF;
+
+ -- Delivered, accepted and running outdated-rule commands are not safe to
+ -- cancel; they block new scheduled inventory until they become terminal.
+ SELECT * INTO cmd FROM mirv_agent.commands WHERE id='50000000-0000-4000-8000-000000000303';
+ IF cmd.state<>'delivered' OR (SELECT count(*) FROM mirv_agent.commands WHERE agent_id='50000000-0000-4000-8000-000000000103')<>1 THEN
+  RAISE EXCEPTION 'delivered command canceled or bypassed';
+ END IF;
+ UPDATE mirv_agent.commands SET state='accepted',version=version+1 WHERE id='50000000-0000-4000-8000-000000000303';
+ created:=mirv_agent.scheduler_tick('2026-01-05 10:20:00+00'::timestamptz);
+ IF created<>0 OR (SELECT state FROM mirv_agent.commands WHERE id='50000000-0000-4000-8000-000000000303')<>'accepted' THEN
+  RAISE EXCEPTION 'accepted command blocked incorrectly created=%',created;
+ END IF;
+ UPDATE mirv_agent.commands SET state='running',version=version+1 WHERE id='50000000-0000-4000-8000-000000000303';
+ created:=mirv_agent.scheduler_tick('2026-01-05 10:20:00+00'::timestamptz);
+ IF created<>0 OR (SELECT state FROM mirv_agent.commands WHERE id='50000000-0000-4000-8000-000000000303')<>'running' THEN
+  RAISE EXCEPTION 'running command canceled or bypassed created=%',created;
+ END IF;
+ UPDATE mirv_agent.commands SET state='succeeded',version=version+1 WHERE id='50000000-0000-4000-8000-000000000303';
+ created:=mirv_agent.scheduler_tick('2026-01-05 10:20:00+00'::timestamptz);
+ IF created<>1 OR (SELECT count(*) FROM mirv_agent.commands WHERE agent_id='50000000-0000-4000-8000-000000000103' AND reason='schedule' AND state IN ('queued','delivered','accepted','running'))<>1
+  OR NOT EXISTS(SELECT 1 FROM mirv_agent.commands WHERE agent_id='50000000-0000-4000-8000-000000000103' AND reason='schedule' AND state='queued' AND scheduled_for='2026-01-05 10:30:00+00'::timestamptz) THEN
+  RAISE EXCEPTION 'terminal command did not release scheduled creation created=%',created;
+ END IF;
+ IF (SELECT count(*) FROM mirv_agent.commands WHERE id='50000000-0000-4000-8000-000000000303' AND state='succeeded')<>1 THEN
+  RAISE EXCEPTION 'terminal command history lost';
+ END IF;
+ created:=mirv_agent.scheduler_tick('2026-01-05 10:20:00+00'::timestamptz);
+ IF created<>0 THEN RAISE EXCEPTION 'repeated tick created %',created; END IF;
+
+ SELECT count(*) FILTER (WHERE c.state IN ('queued','delivered','accepted','running')),
+  count(*) FILTER (WHERE c.state='canceled' AND c.reason='schedule' AND c.scheduled_for='2026-01-05 09:30:00+00'::timestamptz)
+  INTO active_fleet,old_queued
+ FROM mirv_agent.commands c JOIN mirv_agent.agents a ON a.id=c.agent_id
+ WHERE a.org_id='50000000-0000-4000-8000-000000000096' AND a.hostname LIKE 'fleet-%';
+ IF active_fleet<>100 OR old_queued<>150 THEN
+  RAISE EXCEPTION 'fleet active=% old_canceled=%',active_fleet,old_queued;
+ END IF;
+ SELECT count(*) INTO history FROM mirv_agent.commands c JOIN mirv_agent.agents a ON a.id=c.agent_id
+ WHERE a.org_id='50000000-0000-4000-8000-000000000096' AND a.hostname LIKE 'fleet-%'
+  AND c.created_at<'2026-01-01 00:00:00+00'::timestamptz;
+ IF history<>3000 THEN RAISE EXCEPTION 'fleet history=%',history; END IF;
+ SELECT count(*) INTO events FROM mirv_agent.command_events e JOIN mirv_agent.agents a ON a.id=e.agent_id
+ WHERE a.org_id='50000000-0000-4000-8000-000000000096' AND a.hostname LIKE 'fleet-%'
+  AND e.from_state='queued' AND e.to_state='canceled' AND e.actor_type='system' AND e.details->>'reason'='schedule_changed';
+ IF events<>150 THEN RAISE EXCEPTION 'fleet stale cancel events=%',events; END IF;
+ SELECT count(*) INTO disabled_active FROM mirv_agent.commands c JOIN mirv_agent.agents a ON a.id=c.agent_id
+ WHERE a.org_id='50000000-0000-4000-8000-000000000096' AND a.hostname LIKE 'fleet-%'
+  AND (split_part(a.hostname,'-',2))::integer%3=0 AND c.state IN ('queued','delivered','accepted','running');
+ SELECT count(*) INTO time_active FROM mirv_agent.commands c JOIN mirv_agent.agents a ON a.id=c.agent_id
+ WHERE a.org_id='50000000-0000-4000-8000-000000000096' AND a.hostname LIKE 'fleet-%'
+  AND (split_part(a.hostname,'-',2))::integer%3<>0 AND (split_part(a.hostname,'-',2))::integer%7=0
+  AND c.state IN ('queued','delivered','accepted','running') AND c.scheduled_for='2026-01-05 10:45:00+00'::timestamptz;
+ SELECT count(*) INTO group_active FROM mirv_agent.commands c JOIN mirv_agent.agents a ON a.id=c.agent_id
+ WHERE a.org_id='50000000-0000-4000-8000-000000000096' AND a.hostname LIKE 'fleet-%'
+  AND (split_part(a.hostname,'-',2))::integer%3<>0 AND (split_part(a.hostname,'-',2))::integer%7<>0
+  AND (split_part(a.hostname,'-',2))::integer%5=0
+  AND c.state IN ('queued','delivered','accepted','running') AND c.scheduled_for='2026-01-05 11:00:00+00'::timestamptz
+  AND c.schedule_id='50000000-0000-4000-8000-000000000210';
+ SELECT count(*) INTO org_active FROM mirv_agent.commands c JOIN mirv_agent.agents a ON a.id=c.agent_id
+ WHERE a.org_id='50000000-0000-4000-8000-000000000096' AND a.hostname LIKE 'fleet-%'
+  AND (split_part(a.hostname,'-',2))::integer%3<>0 AND (split_part(a.hostname,'-',2))::integer%7<>0
+  AND (split_part(a.hostname,'-',2))::integer%5<>0
+  AND c.state IN ('queued','delivered','accepted','running') AND c.scheduled_for='2026-01-05 10:30:00+00'::timestamptz
+  AND c.schedule_id='50000000-0000-4000-8000-000000000200';
+ IF disabled_active<>0 OR time_active<>14 OR group_active<>17 OR org_active<>69 THEN
+  RAISE EXCEPTION 'fleet mixed schedules disabled=% time=% group=% org=%',disabled_active,time_active,group_active,org_active;
+ END IF;
+ IF NOT EXISTS(SELECT 1 FROM mirv_agent.commands WHERE id='50000000-0000-4000-8000-000000000311' AND reason='manual' AND state='queued') THEN
+  RAISE EXCEPTION 'manual command was touched during later ticks';
+ END IF;
+END $$;
+ROLLBACK;
+SQL
+echo 'PASS: effective schedule change cancels only stale queued commands with events, blocks unsafe states, preserves manual and bounds mixed fleet history'
 # server contract no longer advertises queue_bytes
 test "$(owner_sql -c "SELECT pg_get_functiondef('mirv_agent.agent_config(bytea,integer)'::regprocedure) NOT LIKE '%queue_bytes%'")" = t
 echo 'PASS: agent schedule cron/timezone/priority/disabled/scheduler tick without catch-up and coalescing'

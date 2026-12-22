@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"syscall"
+	"time"
 
 	"github.com/mirivlad/MIRV/agent/internal/atomicfile"
 	"github.com/mirivlad/MIRV/agent/internal/buildinfo"
@@ -39,8 +40,9 @@ func main() {
 }
 
 var (
-	activateEnrollment  = enroll.Activate
-	writeSnapshotOutput = atomicfile.Write
+	activateEnrollment            = enroll.Activate
+	writeSnapshotOutput           = atomicfile.Write
+	workerInput         io.Reader = os.Stdin
 )
 
 func execute(arguments []string, stdout, stderr io.Writer) int {
@@ -60,6 +62,8 @@ func execute(arguments []string, stdout, stderr io.Writer) int {
 		return executeEnroll(arguments[1:], stderr)
 	case "collect":
 		return executeCollect(arguments[1:], stdout, stderr)
+	case "collect-worker":
+		return collector.RunWorker(arguments[1:], workerInput, stdout, stderr)
 	case "run", "once", "check":
 		return executeConfigured(arguments, stderr)
 	case "apply-update":
@@ -194,6 +198,12 @@ func executeConfigured(arguments []string, stderr io.Writer) int {
 		Artifact:         buildinfo.Artifact,
 		OS:               runtime.GOOS,
 		Arch:             runtime.GOARCH,
+	}
+	// Confirm or diagnose persisted awaiting_restart state against the actual
+	// running version/artifact before serving commands.
+	if err := manager.Reconcile(time.Now()); err != nil {
+		fmt.Fprintln(stderr, "update state reconciliation failed")
+		return exitRuntime
 	}
 	agentRunner, err := runner.New(runner.Dependencies{
 		Snapshot:   persistentSnapshot,

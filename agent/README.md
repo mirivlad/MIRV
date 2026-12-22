@@ -48,9 +48,20 @@ Implemented:
   disks/volumes, GPUs, NICs, EDID monitors, OS, software, USB/Bluetooth/printer
   peripherals and virtualization. Placeholder values are filtered; unknown
   facts stay absent/null; documents, history, passwords, license keys, command
-  lines and arbitrary files are never collected. Collection honors real
-  context deadlines, cancels reads and child process trees, and bounds
-  directory/registry enumeration.
+  lines and arbitrary files are never collected. Production collection runs
+  in one short-lived same-binary `collect-worker` child process with a strict
+  startup gate and allowlisted environment (no configuration, credentials,
+  network or recursive startup); the parent owns the real deadline, bounded
+  stdout/stderr, canonical JSON validation and snapshot persistence so the
+  previous snapshot survives failures. Unix workers are separate process
+  groups killed with `SIGKILL` and reaped with bounded `/proc` cleanup;
+  Windows workers are assigned to a Job Object with `KILL_ON_JOB_CLOSE` before
+  collection starts, fail closed when isolation fails, and stay Go 1.20
+  compatible (cross-built, not runtime-verified in CI). Repeated timeouts do
+  not leak goroutines, descriptors, handles or processes; an unreapable
+  worker degrades collection until reaped. Registry enumeration accepts
+  partial names with `io.EOF`, rejects other errors, caps names, and all
+  directory/source reads and child process trees are bounded.
 - Offline `mirv-agent collect --output` requires no URL or credential, writes
   only the requested `0600` output file and emits `source=offline`.
 - Golden snapshot fixtures for Linux and Windows collector output
@@ -68,8 +79,12 @@ Implemented:
   jitter identical to the server SQL implementation.
 - Self-update scaffold: state machine, bounded authenticated download with
   size and SHA-256 verification, semantic version checks and fail-closed
-  signature boundary. Signed Ed25519 trust, privileged replacement and
-  rollback belong to stage #221; `apply-update` fails closed in this stage.
+  signature boundary. Applying an update persists `awaiting_restart` and
+  reports pending; startup reconciliation verifies the actually running
+  version/artifact before reporting success or diagnosing mismatch, and
+  repeated commands do not re-apply. Signed Ed25519 trust, privileged
+  replacement and rollback belong to stage #221; `apply-update` fails closed
+  in this stage.
 - Secret-safe health state and diagnostics redaction.
 - CLI: `run`, `check`, `once`, `enroll`, `collect`, `apply-update`, `version`.
 - Linux service templates: `packaging/linux/mirv-agent.service` (systemd) and
@@ -156,8 +171,11 @@ schedule DOM/DOW OR, rare dates 2096-2104, DST gap/overlap and shared jitter
 vectors, health/diagnostic redaction, transport TLS enforcement, same-origin
 redirect limits, timeout, backoff, response limits, 401/403 negative paths,
 snapshot status classification, enrollment success/failure, collector output
-plus timeout/cancellation/process-tree/bounded-directory checks, update
-state/download/version, fail-closed manager behavior, runner
+plus worker-isolated real timeout/cancellation, inherited-output and
+output-bound cleanup, repeated-cancellation leak checks, degraded-state
+blocking and recovery, bounded `/proc`/directory/registry partial-EOF checks,
+update state/download/version/awaiting-restart crash-restart reconciliation
+and mismatch diagnosis, fail-closed manager behavior, runner
 command/delivery/auth flows, and CLI exit codes. The Windows ACL test
 (`internal/config/config_windows_test.go`) is build-tagged `windows` and
 compiled for the Windows targets in CI; runtime execution requires a real

@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -177,8 +179,9 @@ func (source *fileSource) readDirContext(ctx context.Context, logicalPath string
 }
 
 // contextSource makes every platformSource operation observe collection
-// cancellation. Sources that support context-aware reads use them directly;
-// injected fixture sources are still checked before and after each call.
+// cancellation without spawning watchdog goroutines around synchronous
+// syscalls. Production collection runs in a child process so the parent can
+// bound uninterruptible calls and recover without leaking goroutines.
 type contextSource struct {
 	ctx    context.Context
 	source platformSource
@@ -191,29 +194,23 @@ func (wrapper *contextSource) readFile(logicalPath string) ([]byte, error) {
 	if source, ok := wrapper.source.(interface {
 		readFileContext(context.Context, string) ([]byte, error)
 	}); ok {
-		return source.readFileContext(wrapper.ctx, logicalPath)
-	}
-	type readResult struct {
-		data []byte
-		err  error
-	}
-	done := make(chan readResult, 1)
-	go func() {
-		data, err := wrapper.source.readFile(logicalPath)
-		done <- readResult{data: data, err: err}
-	}()
-	select {
-	case <-wrapper.ctx.Done():
-		return nil, wrapper.ctx.Err()
-	case result := <-done:
-		if result.err != nil {
-			return nil, result.err
+		data, err := source.readFileContext(wrapper.ctx, logicalPath)
+		if err != nil {
+			return nil, err
 		}
 		if err := wrapper.ctx.Err(); err != nil {
 			return nil, err
 		}
-		return result.data, nil
+		return data, nil
 	}
+	data, err := wrapper.source.readFile(logicalPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := wrapper.ctx.Err(); err != nil {
+		return nil, err
+	}
+	return data, nil
 }
 
 func (wrapper *contextSource) readDir(logicalPath string) ([]string, error) {
@@ -229,26 +226,12 @@ func (wrapper *contextSource) readDir(logicalPath string) ([]string, error) {
 	}); ok {
 		names, err = source.readDirContext(wrapper.ctx, logicalPath)
 	} else {
-		type dirResult struct {
-			names []string
-			err   error
-		}
-		done := make(chan dirResult, 1)
-		go func() {
-			names, readErr := wrapper.source.readDir(logicalPath)
-			done <- dirResult{names: names, err: readErr}
-		}()
-		select {
-		case <-wrapper.ctx.Done():
-			return nil, wrapper.ctx.Err()
-		case result := <-done:
-			names, err = result.names, result.err
-		}
-		if err == nil {
-			err = wrapper.ctx.Err()
-		}
+		names, err = wrapper.source.readDir(logicalPath)
 	}
 	if err != nil {
+		return nil, err
+	}
+	if err := wrapper.ctx.Err(); err != nil {
 		return nil, err
 	}
 	if len(names) > maxDirectoryEntries {
@@ -273,26 +256,24 @@ func (wrapper *contextSource) readlink(logicalPath string) (string, error) {
 	if err := wrapper.ctx.Err(); err != nil {
 		return "", err
 	}
+	var (
+		target string
+		err    error
+	)
 	if source, ok := wrapper.source.(interface {
 		readlinkContext(context.Context, string) (string, error)
 	}); ok {
-		return source.readlinkContext(wrapper.ctx, logicalPath)
+		target, err = source.readlinkContext(wrapper.ctx, logicalPath)
+	} else {
+		target, err = wrapper.source.readlink(logicalPath)
 	}
-	type linkResult struct {
-		target string
-		err    error
+	if err != nil {
+		return "", err
 	}
-	done := make(chan linkResult, 1)
-	go func() {
-		target, err := wrapper.source.readlink(logicalPath)
-		done <- linkResult{target: target, err: err}
-	}()
-	select {
-	case <-wrapper.ctx.Done():
-		return "", wrapper.ctx.Err()
-	case result := <-done:
-		return result.target, result.err
+	if err := wrapper.ctx.Err(); err != nil {
+		return "", err
 	}
+	return target, nil
 }
 
 func (wrapper *contextSource) command(ctx context.Context, name string, args ...string) ([]byte, error) {
@@ -302,23 +283,17 @@ func (wrapper *contextSource) command(ctx context.Context, name string, args ...
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	type commandResult struct {
-		data []byte
-		err  error
+	data, err := wrapper.source.command(ctx, name, args...)
+	if err != nil {
+		return nil, err
 	}
-	done := make(chan commandResult, 1)
-	go func() {
-		data, err := wrapper.source.command(ctx, name, args...)
-		done <- commandResult{data: data, err: err}
-	}()
-	select {
-	case <-wrapper.ctx.Done():
-		return nil, wrapper.ctx.Err()
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case result := <-done:
-		return result.data, result.err
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
+	if err := wrapper.ctx.Err(); err != nil {
+		return nil, err
+	}
+	return data, nil
 }
 
 func (wrapper *contextSource) registryValue(path, name string) (registryValue, bool) {
@@ -401,6 +376,24 @@ func (wrapper *contextSource) env(name string) (string, bool) {
 		return "", false
 	}
 	return value, ok
+}
+
+// readBoundedSubKeyNames applies the x/sys/windows/registry contract for
+// ReadSubKeyNames(n): when the key has fewer than n names it returns the
+// complete partial slice together with io.EOF. Accept that partial result,
+// reject real errors and cap the returned names at the configured bound.
+func readBoundedSubKeyNames(read func(int) ([]string, error), maximum int) ([]string, bool) {
+	if maximum <= 0 {
+		maximum = maxDirectoryEntries
+	}
+	names, err := read(maximum + 1)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, false
+	}
+	if len(names) > maximum {
+		names = names[:maximum]
+	}
+	return names, true
 }
 
 func (source *fileSource) exists(logicalPath string) bool {
@@ -499,45 +492,102 @@ func interfaceAddresses(networkInterface net.Interface) []string {
 	return out
 }
 
+type controlledProcessesKey struct{}
+
+// withControlledProcesses marks a worker collection context. Internal
+// commands must remain in the worker's process group/Job Object so the parent
+// can terminate the whole tree on timeout.
+func withControlledProcesses(ctx context.Context) context.Context {
+	return context.WithValue(ctx, controlledProcessesKey{}, true)
+}
+
+func controlledProcesses(ctx context.Context) bool {
+	controlled, _ := ctx.Value(controlledProcessesKey{}).(bool)
+	return controlled
+}
+
+type boundedCommandOutput struct {
+	mu       sync.Mutex
+	limit    int64
+	written  int64
+	data     bytes.Buffer
+	overflow bool
+	cancel   context.CancelFunc
+}
+
+func (output *boundedCommandOutput) Write(p []byte) (int, error) {
+	output.mu.Lock()
+	if output.written+int64(len(p)) > output.limit {
+		output.overflow = true
+		output.data.Reset()
+		output.mu.Unlock()
+		output.cancel()
+		return 0, errCommandOutput
+	}
+	output.written += int64(len(p))
+	_, _ = output.data.Write(p)
+	output.mu.Unlock()
+	return len(p), nil
+}
+
+func (output *boundedCommandOutput) result() ([]byte, bool) {
+	output.mu.Lock()
+	defer output.mu.Unlock()
+	if output.overflow {
+		return nil, true
+	}
+	return append([]byte(nil), output.data.Bytes()...), false
+}
+
 func runBoundedCommand(ctx context.Context, limit int64, name string, args ...string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	command := exec.CommandContext(ctx, name, args...)
-	prepareCommand(command)
-	// Override CommandContext's direct-child kill so timeout, cancellation,
-	// read failure or an oversized output bound terminates the whole process
-	// tree while staying compatible with the legacy Go 1.20 Windows build.
-	command.Cancel = func() error {
-		killCommandTree(command)
-		return nil
-	}
-	command.WaitDelay = 2 * time.Second
-	stdout, err := command.StdoutPipe()
+	commandCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	command := exec.CommandContext(commandCtx, name, args...)
+	process, err := prepareManagedProcess(command, controlledProcesses(ctx))
 	if err != nil {
 		return nil, err
 	}
-	command.Stderr = io.Discard
-	if err := command.Start(); err != nil {
+	output := &boundedCommandOutput{limit: limit, cancel: cancel}
+	command.Stdout = output
+	// Leaving Stderr nil connects the child to the null device directly,
+	// without creating a pipe whose descendant writers could keep it open.
+	command.Stderr = nil
+	command.WaitDelay = processWaitDelay
+	if err := process.start(); err != nil {
 		return nil, err
 	}
-	data, readErr := io.ReadAll(io.LimitReader(stdout, limit+1))
-	if readErr != nil || int64(len(data)) > limit {
-		killCommandTree(command)
-		_ = command.Wait()
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
-		}
-		if int64(len(data)) > limit {
+	done := make(chan error, 1)
+	go func() {
+		done <- process.wait()
+	}()
+	waitResult := func(waitErr error) ([]byte, error) {
+		data, overflow := output.result()
+		if overflow {
 			return nil, errCommandOutput
 		}
-		return nil, readErr
-	}
-	if err := command.Wait(); err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		return nil, err
+		if waitErr != nil {
+			return nil, waitErr
+		}
+		return data, nil
 	}
-	return data, nil
+	select {
+	case waitErr := <-done:
+		return waitResult(waitErr)
+	case <-commandCtx.Done():
+		_ = process.terminate()
+		timer := time.NewTimer(processWaitDelay)
+		defer timer.Stop()
+		select {
+		case waitErr := <-done:
+			return waitResult(waitErr)
+		case <-timer.C:
+			return nil, commandCtx.Err()
+		}
+	}
 }

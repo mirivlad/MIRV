@@ -167,6 +167,12 @@ func (manager Manager) Process(ctx context.Context, command protocol.Command) (R
 		}
 		record.State = StateInstalling
 	}
+	if record.State == StateAwaitingRestart {
+		// The applied artifact only becomes the running identity after the
+		// host restarts. Never report success from the local state file
+		// alone; remain pending until startup reconciliation verifies it.
+		return Result{Version: record.Version, Outcome: "failed", DetailCode: "restart_pending"}, nil
+	}
 	if record.State == StateInstalling {
 		if manager.Apply == nil {
 			if err := manager.Store.Advance(command.CommandID, StateFailed, "apply_unavailable", now().UTC()); err != nil {
@@ -194,11 +200,16 @@ func (manager Manager) Process(ctx context.Context, command protocol.Command) (R
 		if err := manager.Store.Advance(command.CommandID, StateAwaitingRestart, "", now().UTC()); err != nil {
 			return Result{}, err
 		}
-		if err := manager.Store.Advance(command.CommandID, StateSucceeded, "", now().UTC()); err != nil {
-			return Result{}, err
-		}
+		return Result{Version: manifest.Version, Outcome: "failed", DetailCode: "restart_pending"}, nil
 	}
-	return Result{Version: manifest.Version, Outcome: "succeeded"}, nil
+	return Result{Version: manifest.Version, Outcome: "failed", DetailCode: "update_failed"}, nil
+}
+
+// Reconcile verifies persisted update state against the running process
+// identity at startup, confirming awaiting_restart only after an actual
+// restart with the expected version/artifact.
+func (manager Manager) Reconcile(now time.Time) error {
+	return manager.Store.ReconcileInstalled(manager.InstalledVersion, manager.Artifact, now)
 }
 
 func resultForRecord(record Record) Result {
@@ -207,6 +218,8 @@ func resultForRecord(record Record) Result {
 		return Result{Version: record.Version, Outcome: "rolled_back", DetailCode: record.DetailCode}
 	case StateSucceeded:
 		return Result{Version: record.Version, Outcome: "succeeded", DetailCode: record.DetailCode}
+	case StateAwaitingRestart:
+		return Result{Version: record.Version, Outcome: "failed", DetailCode: "restart_pending"}
 	default:
 		detail := record.DetailCode
 		if detail == "" {

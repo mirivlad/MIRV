@@ -59,8 +59,9 @@ REVOKE ALL ON FUNCTION mirv_agent.schedule_jitter(uuid,uuid,text,uuid,timestampt
 -- The partial index and lateral lookups keep per-schedule checks index-backed,
 -- while inserts/events are materialized in one statement under the advisory lock.
 CREATE INDEX IF NOT EXISTS agent_commands_active_schedule
- ON mirv_agent.commands(agent_id,schedule_id)
- WHERE schedule_id IS NOT NULL AND state IN ('queued','delivered','accepted','running');
+ ON mirv_agent.commands(agent_id)
+ WHERE kind='inventory' AND reason='schedule'
+  AND state IN ('queued','delivered','accepted','running');
 CREATE OR REPLACE FUNCTION mirv_agent.scheduler_tick(p_now timestamptz DEFAULT clock_timestamp()) RETURNS integer
  LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
  DECLARE created integer:=0;
@@ -70,11 +71,52 @@ CREATE OR REPLACE FUNCTION mirv_agent.scheduler_tick(p_now timestamptz DEFAULT c
  -- Expire commands whose server deadline passed; canceled commands never start.
  UPDATE mirv_agent.commands SET state='expired',version=version+1,updated_at=clock_timestamp()
  WHERE state IN ('queued','delivered','accepted','running') AND expires_at IS NOT NULL AND expires_at<=p_now;
+ -- Effective schedule changes cancel only queued scheduled commands from the
+ -- outdated rule (safe to cancel) with audit events. Delivered/accepted/running
+ -- commands are never canceled here; they keep blocking new scheduled commands
+ -- below until they reach a terminal state. Manual commands have reason
+ -- 'manual' and are never touched.
+ WITH selected AS (
+  SELECT a.id AS agent_id,a.org_id,s.id AS schedule_id,s.enabled,s.updated_at AS schedule_updated_at
+  FROM mirv_agent.agents a
+  JOIN mirv.organizations o ON o.id=a.org_id
+  JOIN LATERAL (
+   SELECT s0.*,CASE s0.scope_type WHEN 'agent' THEN 4 WHEN 'group' THEN 3 WHEN 'org' THEN 2 ELSE 1 END pri
+   FROM mirv_agent.schedules s0
+   WHERE (s0.scope_type='agent' AND s0.scope_id=a.id)
+    OR (s0.scope_type='group' AND s0.scope_id=(SELECT gm.group_id FROM mirv_agent.group_members gm WHERE gm.agent_id=a.id))
+    OR (s0.scope_type='org' AND s0.org_id=a.org_id)
+    OR s0.scope_type='global'
+   ORDER BY pri DESC LIMIT 1
+  ) s ON true
+  WHERE a.archived_at IS NULL AND a.revoked_at IS NULL AND o.archived_at IS NULL
+ ),
+ stale AS (
+  SELECT c.id,c.org_id,c.agent_id
+  FROM mirv_agent.commands c
+  JOIN mirv_agent.agents a ON a.id=c.agent_id
+  JOIN mirv.organizations o ON o.id=c.org_id
+  LEFT JOIN selected r ON r.agent_id=c.agent_id
+  WHERE c.state='queued' AND c.kind='inventory' AND c.reason='schedule'
+   AND a.archived_at IS NULL AND a.revoked_at IS NULL AND o.archived_at IS NULL
+   AND (r.schedule_id IS DISTINCT FROM c.schedule_id
+        OR NOT coalesce(r.enabled,false)
+        OR (r.schedule_id=c.schedule_id AND c.schedule_id IS NOT NULL
+            AND c.created_at < r.schedule_updated_at))
+ ),
+ canceled AS (
+  UPDATE mirv_agent.commands c SET state='canceled',version=c.version+1,updated_at=clock_timestamp()
+  FROM stale s WHERE c.id=s.id AND c.state='queued'
+  RETURNING c.id,c.org_id,c.agent_id
+ )
+ INSERT INTO mirv_agent.command_events(org_id,agent_id,command_id,from_state,to_state,actor_type,details)
+ SELECT org_id,agent_id,id,'queued','canceled','system',jsonb_build_object('reason','schedule_changed')
+ FROM canceled;
  WITH effective AS (
   SELECT a.id AS agent_id,a.org_id,a.enrolled_at,
    s.id AS schedule_id,s.scope_type,s.scope_id,s.kind,s.interval_seconds,
    coalesce(s.time_of_day,'03:00') AS time_of_day,s.cron_expr,s.timezone,
-   coalesce(s.jitter_seconds,0) AS jitter_seconds
+   coalesce(s.jitter_seconds,0) AS jitter_seconds,s.updated_at AS schedule_updated_at
   FROM mirv_agent.agents a
   JOIN mirv.organizations o ON o.id=a.org_id
   JOIN LATERAL (
@@ -100,17 +142,17 @@ CREATE OR REPLACE FUNCTION mirv_agent.scheduler_tick(p_now timestamptz DEFAULT c
    FROM mirv_agent.commands c
    WHERE c.agent_id=e.agent_id AND c.schedule_id=e.schedule_id
     AND c.scheduled_for IS NOT NULL
+    AND c.created_at>=e.schedule_updated_at
   ) lf ON true
-  -- Coalesce scheduled commands: one active scheduled inventory (queued,
-  -- delivered, accepted or running) is the single pending occurrence for
-  -- this schedule. Do not create another one while it is active, even if its
-  -- scheduled_for is already in the past but it has not expired yet. This
-  -- prevents backlog for offline agents and short intervals without
-  -- canceling manual or already executing commands. Expired commands are
-  -- excluded by the expiry update above.
-  WHERE NOT EXISTS (
-   SELECT 1 FROM mirv_agent.commands c
-   WHERE c.agent_id=e.agent_id AND c.schedule_id=e.schedule_id
+  -- Coalesce scheduled commands: never create another scheduled inventory
+  -- command while any scheduled one for this agent is active (queued,
+  -- delivered, accepted or running), including a command from the previous
+  -- effective rule that cannot be safely canceled. Manual and executing
+  -- commands are neither canceled nor coalesced into this rule. Expired and
+  -- canceled commands were excluded above.
+  WHERE e.agent_id NOT IN (
+   SELECT c.agent_id FROM mirv_agent.commands c
+   WHERE c.kind='inventory' AND c.reason='schedule'
     AND c.state IN ('queued','delivered','accepted','running'))
    -- A future occurrence is already pending: never pile up future commands
    -- on repeated ticks. Once p_now reaches it, the next future one may be

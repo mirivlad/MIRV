@@ -33,7 +33,7 @@ func TestMain(m *testing.M) {
 const (
 	testAgentID    = "11111111-1111-4111-8111-111111111111"
 	testOrgID      = "22222222-2222-4222-8222-222222222222"
-	testCommandID  = "44444444-4444-4444-8444-444444444444"
+	testRequestID  = "44444444-4444-4444-8444-444444444444"
 	testCredential = "mirva_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 )
 
@@ -131,8 +131,8 @@ func TestConfiguredStartupReconcilesAwaitingRestartState(t *testing.T) {
 	writeState := func(version, artifact string) {
 		t.Helper()
 		record := update.Record{
-			CommandID: testCommandID, Version: version, Artifact: artifact, SHA256: digest,
-			State: update.StateAwaitingRestart, LeaseToken: "lease-token", ResultPending: true,
+			RequestID: testRequestID, Version: version, Artifact: artifact, SHA256: digest,
+			State:     update.StateAwaitingRestart,
 			UpdatedAt: time.Unix(0, 0).UTC().Format(time.RFC3339),
 		}
 		raw, err := json.Marshal(record)
@@ -197,7 +197,7 @@ func TestApplyUpdateFailsClosedForValidHandoff(t *testing.T) {
 		SHA256: strings.Repeat("a", 64), Size: 10, MinVersion: "0.5.0", KeyID: "k1", Signature: "sig",
 	}
 	requestPath := filepath.Join(t.TempDir(), "update.json")
-	raw, err := json.Marshal(update.Handoff{CommandID: testCommandID, Manifest: manifest})
+	raw, err := json.Marshal(update.Handoff{RequestID: testRequestID, Manifest: manifest})
 	if err != nil {
 		t.Fatal(err)
 	}

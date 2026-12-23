@@ -23,32 +23,31 @@ import (
 	"github.com/mirivlad/MIRV/agent/internal/update"
 )
 
-// integrationUpdateServer implements the authenticated agent command contract
-// used by transport.Client, including lease expiry/renewal, terminal result
-// replay/conflict and a dropped response after accepting a result.
+// integrationUpdateServer implements the authenticated agent request contract
+// used by transport.Client: config polling redelivers active requests, results
+// are posted directly with no ack/status/lease, and identical terminal results
+// replay idempotently.
 type integrationUpdateServer struct {
-	t              *testing.T
-	mu             sync.Mutex
-	command        protocol.Command
-	artifact       []byte
-	artifactName   string
-	revision       int
-	state          string
-	leaseToken     string
-	leaseExpired   bool
-	result         json.RawMessage
-	resultState    string
-	resultAttempts int
-	resultStored   int
-	resultReplays  int
-	statusRenewals int
-	dropNextResult bool
+	t               *testing.T
+	mu              sync.Mutex
+	request         protocol.Request
+	artifact        []byte
+	artifactName    string
+	revision        int
+	state           string
+	result          json.RawMessage
+	resultState     string
+	resultAttempts  int
+	resultStored    int
+	resultReplays   int
+	dropNextResult  bool
+	deliverTerminal bool
 }
 
-func (server *integrationUpdateServer) snapshot() (state string, resultStored, resultReplays, statusRenewals, resultAttempts int) {
+func (server *integrationUpdateServer) snapshot() (state string, resultStored, resultReplays, resultAttempts int) {
 	server.mu.Lock()
 	defer server.mu.Unlock()
-	return server.state, server.resultStored, server.resultReplays, server.statusRenewals, server.resultAttempts
+	return server.state, server.resultStored, server.resultReplays, server.resultAttempts
 }
 
 func (server *integrationUpdateServer) writeJSON(w http.ResponseWriter, status int, body any) {
@@ -69,9 +68,12 @@ func (server *integrationUpdateServer) ServeHTTP(w http.ResponseWriter, r *http.
 		return
 	}
 	server.mu.Lock()
-	commandID := server.command.CommandID
+	request := server.request
+	requestID := request.RequestID
 	artifactName := server.artifactName
 	revision := server.revision
+	state := server.state
+	deliverTerminal := server.deliverTerminal
 	server.mu.Unlock()
 	switch r.URL.Path {
 	case "/api/v1/mirv-agent/config":
@@ -79,151 +81,53 @@ func (server *integrationUpdateServer) ServeHTTP(w http.ResponseWriter, r *http.
 			server.failure(w, http.StatusMethodNotAllowed, "method")
 			return
 		}
-		since, _ := strconv.Atoi(r.URL.Query().Get("since"))
-		if since >= revision {
-			w.WriteHeader(http.StatusNotModified)
-			return
+		var requests []protocol.Request
+		if state == "running" || (state != "running" && deliverTerminal) {
+			requests = []protocol.Request{request}
 		}
-		server.mu.Lock()
-		command := server.command
-		server.mu.Unlock()
 		server.writeJSON(w, http.StatusOK, protocol.RemoteConfig{
 			ConfigRevision: revision, ServerTime: "2026-12-20T00:00:00Z",
-			Commands: []protocol.Command{command},
+			Requests: requests,
 			Limits:   protocol.Limits{PollSeconds: 60, SnapshotBytes: 4 << 20, ResultBytes: 65536},
 		})
-	case "/api/v1/mirv-agent/commands/" + commandID + "/ack":
-		var in struct {
-			LeaseToken string `json:"lease_token"`
-			Accepted   *bool  `json:"accepted"`
-			Reason     string `json:"reason"`
-		}
-		if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&in) != nil || in.Accepted == nil {
-			server.failure(w, http.StatusBadRequest, "invalid_input")
-			return
-		}
-		server.mu.Lock()
-		defer server.mu.Unlock()
-		if in.LeaseToken != server.leaseToken {
-			server.failure(w, http.StatusGone, "command_unavailable")
-			return
-		}
-		if *in.Accepted {
-			switch server.state {
-			case "accepted":
-				server.writeJSON(w, http.StatusOK, map[string]any{"command_id": commandID, "state": "accepted", "replayed": true})
-			case "delivered":
-				server.state = "accepted"
-				server.writeJSON(w, http.StatusOK, map[string]any{"command_id": commandID, "state": "accepted", "replayed": false})
-			default:
-				server.failure(w, http.StatusConflict, "lifecycle_conflict")
-			}
-			return
-		}
-		switch server.state {
-		case "delivered", "accepted", "running":
-			server.state = "canceled"
-			server.writeJSON(w, http.StatusOK, map[string]any{"command_id": commandID, "state": "canceled", "replayed": false})
-		default:
-			server.failure(w, http.StatusConflict, "lifecycle_conflict")
-		}
-	case "/api/v1/mirv-agent/commands/" + commandID + "/status":
-		var in struct {
-			LeaseToken string          `json:"lease_token"`
-			State      string          `json:"state"`
-			Progress   json.RawMessage `json:"progress"`
-		}
-		if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&in) != nil {
-			server.failure(w, http.StatusBadRequest, "invalid_input")
-			return
-		}
-		server.mu.Lock()
-		defer server.mu.Unlock()
-		if in.LeaseToken != server.leaseToken {
-			server.failure(w, http.StatusGone, "command_unavailable")
-			return
-		}
-		switch server.state {
-		case "succeeded", "failed":
-			if in.State != server.state {
-				server.failure(w, http.StatusConflict, "lifecycle_conflict")
-				return
-			}
-			server.writeJSON(w, http.StatusOK, map[string]any{"command_id": commandID, "state": server.state, "replayed": true})
-			return
-		case "delivered", "queued":
-			server.failure(w, http.StatusConflict, "lifecycle_conflict")
-			return
-		}
-		allowed := (server.state == "accepted" && (in.State == "accepted" || in.State == "running" || in.State == "succeeded" || in.State == "failed" || in.State == "canceled")) ||
-			(server.state == "running" && (in.State == "running" || in.State == "succeeded" || in.State == "failed" || in.State == "canceled"))
-		if !allowed {
-			server.failure(w, http.StatusConflict, "lifecycle_conflict")
-			return
-		}
-		if server.leaseExpired && (server.state == "accepted" || server.state == "running") {
-			// The additive command_status renewal path refreshes an expired
-			// active lease using the original token.
-			server.leaseExpired = false
-			server.statusRenewals++
-		} else if server.leaseExpired {
-			server.failure(w, http.StatusGone, "command_unavailable")
-			return
-		}
-		server.state = in.State
-		server.writeJSON(w, http.StatusOK, map[string]any{"command_id": commandID, "state": in.State, "replayed": false})
-	case "/api/v1/mirv-agent/commands/" + commandID + "/result":
+	case "/api/v1/mirv-agent/requests/" + requestID + "/result":
 		if r.Method != http.MethodPost {
 			server.failure(w, http.StatusBadRequest, "invalid_input")
 			return
 		}
-		raw, err := io.ReadAll(r.Body)
-		if err != nil {
-			server.failure(w, http.StatusBadRequest, "invalid_input")
-			return
-		}
 		var in struct {
-			LeaseToken string          `json:"lease_token"`
-			State      string          `json:"state"`
-			Result     json.RawMessage `json:"result"`
+			State        string          `json:"state"`
+			Result       json.RawMessage `json:"result"`
+			ErrorCode    string          `json:"error_code"`
+			ErrorMessage string          `json:"error_message"`
 		}
-		if err := json.Unmarshal(raw, &in); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			server.failure(w, http.StatusBadRequest, "invalid_input")
 			return
 		}
 		server.mu.Lock()
 		defer server.mu.Unlock()
 		server.resultAttempts++
-		if in.LeaseToken != server.leaseToken {
-			server.failure(w, http.StatusGone, "command_unavailable")
-			return
-		}
 		if server.state == "succeeded" || server.state == "failed" {
-			if in.State != server.resultState || !sameJSON(in.Result, server.result) {
-				server.failure(w, http.StatusConflict, "result_conflict")
+			if in.State == server.resultState && sameJSON(in.Result, server.result) {
+				server.resultReplays++
+				server.writeJSON(w, http.StatusOK, map[string]any{"request_id": requestID, "state": server.state, "replayed": true})
 				return
 			}
-			server.resultReplays++
-			server.writeJSON(w, http.StatusOK, map[string]any{"command_id": commandID, "state": server.state, "replayed": true})
+			server.failure(w, http.StatusConflict, "result_conflict")
 			return
 		}
-		if server.leaseExpired {
-			server.failure(w, http.StatusGone, "command_unavailable")
-			return
-		}
-		if server.state != "accepted" && server.state != "running" {
-			server.failure(w, http.StatusConflict, "lifecycle_conflict")
+		if server.state != "running" {
+			server.failure(w, http.StatusConflict, "request_not_active")
 			return
 		}
 		if in.State != "succeeded" || !validIntegrationUpdateResult(in.Result) {
 			server.failure(w, http.StatusBadRequest, "invalid_input")
 			return
 		}
-		server.resultStored++
-		server.state = in.State
-		server.resultState = in.State
-		server.result = append(json.RawMessage(nil), in.Result...)
 		if server.dropNextResult {
+			// Simulate a lost response before the result is stored: the server
+			// keeps the request running and redelivers it on the next poll.
 			server.dropNextResult = false
 			hijacker, ok := w.(http.Hijacker)
 			if !ok {
@@ -237,7 +141,11 @@ func (server *integrationUpdateServer) ServeHTTP(w http.ResponseWriter, r *http.
 			}
 			server.t.Errorf("hijack dropped result response: %v", err)
 		}
-		server.writeJSON(w, http.StatusOK, map[string]any{"command_id": commandID, "state": in.State, "replayed": false})
+		server.resultStored++
+		server.state = in.State
+		server.resultState = in.State
+		server.result = append(json.RawMessage(nil), in.Result...)
+		server.writeJSON(w, http.StatusOK, map[string]any{"request_id": requestID, "state": in.State, "replayed": false})
 	case "/api/v1/mirv-agent/snapshots":
 		raw, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -250,7 +158,7 @@ func (server *integrationUpdateServer) ServeHTTP(w http.ResponseWriter, r *http.
 			return
 		}
 		server.writeJSON(w, http.StatusCreated, map[string]string{"sample_id": metadata.SampleID, "status": "accepted"})
-	case "/api/v1/mirv-agent/updates/" + commandID + "/" + string(artifactName):
+	case "/api/v1/mirv-agent/updates/" + requestID + "/" + artifactName:
 		server.mu.Lock()
 		artifact := append([]byte(nil), server.artifact...)
 		server.mu.Unlock()
@@ -299,7 +207,7 @@ type selfUpdateFixture struct {
 	queuePath  string
 	artifact   []byte
 	manifest   protocol.UpdateManifest
-	command    protocol.Command
+	request    protocol.Request
 	server     *integrationUpdateServer
 	httpServer *httptest.Server
 	client     *transport.Client
@@ -319,14 +227,12 @@ func newSelfUpdateFixture(t *testing.T) *selfUpdateFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	command := protocol.Command{
-		CommandID: testCommandID, Kind: "update", Reason: "manual",
-		LeaseToken: "integration-lease-token", Payload: payload,
+	request := protocol.Request{
+		RequestID: testRequestID, Kind: "update", Reason: "manual", Payload: payload,
 	}
 	server := &integrationUpdateServer{
-		t: t, command: command, artifact: artifact, revision: 2,
-		state: "delivered", leaseToken: command.LeaseToken,
-		artifactName: "linux-amd64",
+		t: t, request: request, artifact: artifact, revision: 2,
+		state: "running", artifactName: "linux-amd64",
 	}
 	httpServer := httptest.NewServer(server)
 	t.Cleanup(httpServer.Close)
@@ -344,7 +250,7 @@ func newSelfUpdateFixture(t *testing.T) *selfUpdateFixture {
 	client := transport.New(configuration, "0.5.0")
 	return &selfUpdateFixture{
 		t: t, configPath: configPath, queuePath: configuration.QueuePath,
-		artifact: artifact, manifest: manifest, command: command,
+		artifact: artifact, manifest: manifest, request: request,
 		server: server, httpServer: httpServer, client: client,
 		now: time.Unix(1000, 0).UTC(),
 	}
@@ -385,8 +291,11 @@ func (fixture *selfUpdateFixture) runner(manager update.Manager) (*Runner, error
 func TestSelfUpdateRestartPendingLostResponseIntegration(t *testing.T) {
 	fixture := newSelfUpdateFixture(t)
 	applied := 0
-	apply := func(_ context.Context, _ string, _ protocol.UpdateManifest, staged string) error {
+	apply := func(_ context.Context, requestID string, _ protocol.UpdateManifest, staged string) error {
 		applied++
+		if requestID != testRequestID {
+			t.Fatalf("applied request id = %q", requestID)
+		}
 		contents, err := os.ReadFile(staged)
 		if err != nil || string(contents) != string(fixture.artifact) {
 			t.Fatalf("staged artifact = %q, %v", contents, err)
@@ -403,16 +312,13 @@ func TestSelfUpdateRestartPendingLostResponseIntegration(t *testing.T) {
 	if applied != 1 {
 		t.Fatalf("apply count = %d, want 1", applied)
 	}
-	state, resultStored, _, _, attempts := fixture.server.snapshot()
+	state, resultStored, _, attempts := fixture.server.snapshot()
 	if state != "running" || resultStored != 0 || attempts != 0 {
 		t.Fatalf("before restart server state=%q stored=%d attempts=%d", state, resultStored, attempts)
 	}
-	if _, exists := runner.journal.Get(fixture.command.CommandID); exists {
-		t.Fatal("terminal update result was journaled before the restart")
-	}
 	store := update.NewStore(fixture.queuePath)
 	record, err := store.Read()
-	if err != nil || record.State != update.StateAwaitingRestart || !record.ResultPending || record.LeaseToken != fixture.command.LeaseToken || record.SHA256 != fixture.manifest.SHA256 {
+	if err != nil || record.State != update.StateAwaitingRestart || record.RequestID != testRequestID || record.SHA256 != fixture.manifest.SHA256 {
 		t.Fatalf("pre-restart update state = %+v, %v", record, err)
 	}
 
@@ -426,48 +332,63 @@ func TestSelfUpdateRestartPendingLostResponseIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	record, err = store.Read()
-	if err != nil || record.State != update.StateSucceeded || !record.ResultPending || record.LeaseToken != fixture.command.LeaseToken {
+	if err != nil || record.State != update.StateSucceeded || record.RequestID != testRequestID {
 		t.Fatalf("post-restart reconciled state = %+v, %v", record, err)
 	}
+	// The next regular API poll reports the reconciled success, but the
+	// response is lost before the server stores it; the server keeps the
+	// request running and redelivers it on the next poll.
 	fixture.server.mu.Lock()
 	fixture.server.dropNextResult = true
 	fixture.server.mu.Unlock()
 	if err := restarted.Cycle(context.Background()); err == nil {
 		t.Fatal("cycle succeeded despite dropped result response")
 	}
-	jRecord, exists := restarted.journal.Get(fixture.command.CommandID)
-	if !exists || jRecord.State != "succeeded" || !strings.Contains(string(jRecord.Result), `"outcome":"succeeded"`) {
-		t.Fatalf("post-restart journal = %+v exists=%v", jRecord, exists)
-	}
-	record, err = store.Read()
-	if err != nil || !record.ResultPending {
-		t.Fatalf("pending cleared before confirmed response: %+v, %v", record, err)
-	}
-	state, resultStored, _, _, attempts = fixture.server.snapshot()
-	if state != "succeeded" || resultStored != 1 || attempts != 1 {
+	state, resultStored, _, attempts = fixture.server.snapshot()
+	if state != "running" || resultStored != 0 || attempts != 1 {
 		t.Fatalf("after dropped response server state=%q stored=%d attempts=%d", state, resultStored, attempts)
 	}
+	record, err = store.Read()
+	if err != nil || record.State != update.StateSucceeded || record.RequestID != testRequestID {
+		t.Fatalf("state changed on lost result response = %+v, %v", record, err)
+	}
 
-	// Retry replays the exact terminal result; the dropped response is
-	// acknowledged as a replay and the pending outbox clears once.
+	// The next config poll retries the same terminal result from the durable
+	// update record without re-applying the artifact.
+	fixture.now = fixture.now.Add(2 * time.Minute)
 	if err := restarted.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	state, resultStored, resultReplays, _, attempts := fixture.server.snapshot()
-	if state != "succeeded" || resultStored != 1 || resultReplays != 1 || attempts != 2 {
+	state, resultStored, resultReplays, attempts := fixture.server.snapshot()
+	if state != "succeeded" || resultStored != 1 || resultReplays != 0 || attempts != 2 {
+		t.Fatalf("after retry server state=%q stored=%d replays=%d attempts=%d", state, resultStored, resultReplays, attempts)
+	}
+	if applied != 1 {
+		t.Fatalf("apply count = %d after restart retry, want 1", applied)
+	}
+
+	// A duplicated terminal delivery is idempotent and still never re-applies.
+	fixture.server.mu.Lock()
+	fixture.server.deliverTerminal = true
+	fixture.server.mu.Unlock()
+	fixture.now = fixture.now.Add(2 * time.Minute)
+	if err := restarted.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	state, resultStored, resultReplays, attempts = fixture.server.snapshot()
+	if state != "succeeded" || resultStored != 1 || resultReplays != 1 || attempts != 3 {
 		t.Fatalf("after replay server state=%q stored=%d replays=%d attempts=%d", state, resultStored, resultReplays, attempts)
 	}
-	record, err = store.Read()
-	if err != nil || record.ResultPending || record.LeaseToken != "" || record.State != update.StateSucceeded {
-		t.Fatalf("delivered update state = %+v, %v", record, err)
+	if applied != 1 {
+		t.Fatalf("apply count = %d after duplicate result, want 1", applied)
 	}
-	again, exists := restarted.journal.Get(fixture.command.CommandID)
-	if !exists || !sameJSON(again.Result, jRecord.Result) {
-		t.Fatalf("journal result changed across retry: %+v -> %+v", jRecord, again)
+	record, err = store.Read()
+	if err != nil || record.State != update.StateSucceeded || record.RequestID != testRequestID {
+		t.Fatalf("final update state = %+v, %v", record, err)
 	}
 }
 
-func TestSelfUpdateExpiredLeaseRenewalIntegration(t *testing.T) {
+func TestSelfUpdateRestartAfterLongDowntimeIntegration(t *testing.T) {
 	fixture := newSelfUpdateFixture(t)
 	applied := 0
 	apply := func(context.Context, string, protocol.UpdateManifest, string) error {
@@ -481,27 +402,28 @@ func TestSelfUpdateExpiredLeaseRenewalIntegration(t *testing.T) {
 	if err := runner.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	// The host was down longer than the five-minute command lease.
-	fixture.now = fixture.now.Add(20 * time.Minute)
-	fixture.server.mu.Lock()
-	fixture.server.leaseExpired = true
-	fixture.server.mu.Unlock()
-	restarted, err := fixture.runner(fixture.manager("0.6.0", apply))
+	// The host is down for three weeks. No lease or expiry exists in the
+	// server-addressed request contract, so the same request is redelivered.
+	fixture.now = fixture.now.Add(21 * 24 * time.Hour)
+	restarted, err := fixture.runner(fixture.manager("0.6.0", func(context.Context, string, protocol.UpdateManifest, string) error {
+		t.Error("update was re-applied after long downtime")
+		return nil
+	}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := restarted.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	state, resultStored, _, statusRenewals, attempts := fixture.server.snapshot()
-	if state != "succeeded" || resultStored != 1 || statusRenewals != 1 || attempts != 2 {
-		t.Fatalf("renewal server state=%q stored=%d renewals=%d attempts=%d", state, resultStored, statusRenewals, attempts)
+	state, resultStored, resultReplays, attempts := fixture.server.snapshot()
+	if state != "succeeded" || resultStored != 1 || resultReplays != 0 || attempts != 1 {
+		t.Fatalf("after downtime server state=%q stored=%d replays=%d attempts=%d", state, resultStored, resultReplays, attempts)
 	}
 	if applied != 1 {
 		t.Fatalf("apply count = %d, want 1", applied)
 	}
 	record, err := update.NewStore(fixture.queuePath).Read()
-	if err != nil || record.State != update.StateSucceeded || record.ResultPending || record.LeaseToken != "" {
+	if err != nil || record.State != update.StateSucceeded || record.RequestID != testRequestID {
 		t.Fatalf("delivered update state = %+v, %v", record, err)
 	}
 }

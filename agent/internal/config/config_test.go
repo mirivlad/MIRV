@@ -160,7 +160,7 @@ func TestApplyRemoteUpdatesRevisionAndSchedule(t *testing.T) {
 			ScopeType: "org", ScopeID: &scope, Kind: "interval",
 			IntervalSeconds: &interval, Timezone: "UTC", JitterSeconds: 10, Enabled: true,
 		},
-		Commands: []protocol.Command{},
+		Requests: []protocol.Request{},
 		Limits:   protocol.Limits{PollSeconds: 60, SnapshotBytes: 4 << 20, ResultBytes: 65536},
 	}
 	updated, err := ApplyRemote(configuration, remote)

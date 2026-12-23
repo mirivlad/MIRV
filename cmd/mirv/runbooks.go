@@ -45,7 +45,7 @@ func kbError(w http.ResponseWriter, err error) {
 			failure(w, 429, "rate_limited")
 			return
 		case "M0015":
-			failure(w, 410, "command_unavailable")
+			failure(w, 410, "request_unavailable")
 			return
 		case "M0029":
 			failure(w, 409, "ambiguous_stock_destination")

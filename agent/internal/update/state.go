@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strings"
 	"time"
 
 	"github.com/mirivlad/MIRV/agent/internal/atomicfile"
@@ -30,7 +29,7 @@ const (
 )
 
 var (
-	ErrInvalidCommand    = errors.New("invalid update command")
+	ErrInvalidRequest    = errors.New("invalid update request")
 	ErrUpdateInProgress  = errors.New("another update is in progress")
 	ErrInvalidTransition = errors.New("invalid update transition")
 	detailCodePattern    = regexp.MustCompile(`^[a-z0-9_.-]{1,64}$`)
@@ -40,15 +39,13 @@ var (
 // Record is the durable update state stored beside the queue. It never
 // contains credentials or server URLs.
 type Record struct {
-	CommandID     string `json:"command_id"`
-	Version       string `json:"version"`
-	Artifact      string `json:"artifact"`
-	SHA256        string `json:"sha256,omitempty"`
-	State         string `json:"state"`
-	DetailCode    string `json:"detail_code,omitempty"`
-	LeaseToken    string `json:"lease_token,omitempty"`
-	ResultPending bool   `json:"result_pending,omitempty"`
-	UpdatedAt     string `json:"updated_at"`
+	RequestID  string `json:"request_id"`
+	Version    string `json:"version"`
+	Artifact   string `json:"artifact"`
+	SHA256     string `json:"sha256,omitempty"`
+	State      string `json:"state"`
+	DetailCode string `json:"detail_code,omitempty"`
+	UpdatedAt  string `json:"updated_at"`
 }
 
 // Store owns update-state.json beside the durable queue.
@@ -82,16 +79,16 @@ func (store Store) Read() (Record, error) {
 }
 
 // Accept records a new authorized update if no other update is in progress.
-func (store Store) Accept(commandID string, manifest protocol.UpdateManifest, now time.Time) (Record, bool, error) {
-	if !protocol.IsUUID(commandID) || manifest.Validate() != nil {
-		return Record{}, false, ErrInvalidCommand
+func (store Store) Accept(requestID string, manifest protocol.UpdateManifest, now time.Time) (Record, bool, error) {
+	if !protocol.IsUUID(requestID) || manifest.Validate() != nil {
+		return Record{}, false, ErrInvalidRequest
 	}
 	current, err := store.Read()
 	if err == nil {
-		if current.CommandID == commandID {
+		if current.RequestID == requestID {
 			if current.Version != manifest.Version || current.Artifact != manifest.Artifact ||
 				(current.SHA256 != "" && current.SHA256 != manifest.SHA256) {
-				return Record{}, false, ErrInvalidCommand
+				return Record{}, false, ErrInvalidRequest
 			}
 			return current, false, nil
 		}
@@ -102,7 +99,7 @@ func (store Store) Accept(commandID string, manifest protocol.UpdateManifest, no
 		return Record{}, false, err
 	}
 	record := Record{
-		CommandID: commandID,
+		RequestID: requestID,
 		Version:   manifest.Version,
 		Artifact:  manifest.Artifact,
 		SHA256:    manifest.SHA256,
@@ -115,19 +112,19 @@ func (store Store) Accept(commandID string, manifest protocol.UpdateManifest, no
 	return record, true, nil
 }
 
-// Advance moves a command through the fixed state machine. Failed and
+// Advance moves a request through the fixed state machine. Failed and
 // rolled_back are terminal from any non-terminal state.
-func (store Store) Advance(commandID, next, detailCode string, now time.Time) error {
+func (store Store) Advance(requestID, next, detailCode string, now time.Time) error {
 	record, err := store.Read()
 	if err != nil {
 		return err
 	}
-	if record.CommandID != commandID {
-		return ErrInvalidCommand
+	if record.RequestID != requestID {
+		return ErrInvalidRequest
 	}
 	if next == StateFailed || next == StateRolledBack {
 		if !detailCodePattern.MatchString(detailCode) {
-			return ErrInvalidCommand
+			return ErrInvalidRequest
 		}
 		if isTerminal(record.State) {
 			return ErrInvalidTransition
@@ -192,92 +189,48 @@ func (store Store) ReconcileInstalled(version, artifact string, now time.Time, r
 	return store.write(record)
 }
 
-// SetAwaitingRestart records the verified-and-applied update together with the
-// still-active command lease needed to deliver its single terminal result after
-// the host restarts. No terminal result is persisted before that restart.
-func (store Store) SetAwaitingRestart(commandID, leaseToken string, now time.Time) error {
+// SetAwaitingRestart records the verified-and-applied update. No terminal
+// result is persisted before an actual restart; the server keeps the request
+// active until the agent reports it.
+func (store Store) SetAwaitingRestart(requestID string, now time.Time) error {
 	record, err := store.Read()
 	if err != nil {
 		return err
 	}
-	if record.CommandID != commandID {
-		return ErrInvalidCommand
+	if record.RequestID != requestID {
+		return ErrInvalidRequest
 	}
 	if record.State != StateInstalling {
 		return ErrInvalidTransition
 	}
-	if !validLeaseToken(leaseToken) {
-		return ErrInvalidCommand
-	}
 	record.State = StateAwaitingRestart
 	record.DetailCode = ""
-	record.LeaseToken = leaseToken
-	record.ResultPending = true
-	record.UpdatedAt = now.UTC().Format(time.RFC3339)
-	return store.write(record)
-}
-
-// MarkResultDelivered clears the post-restart result outbox only after the
-// server accepted the terminal result (or confirmed it already has it).
-func (store Store) MarkResultDelivered(commandID string, now time.Time) error {
-	record, err := store.Read()
-	if err != nil {
-		return err
-	}
-	if record.CommandID != commandID {
-		return ErrInvalidCommand
-	}
-	if !record.ResultPending {
-		return nil
-	}
-	if record.State == StateAwaitingRestart || !isTerminal(record.State) {
-		return ErrInvalidTransition
-	}
-	record.ResultPending = false
-	record.LeaseToken = ""
 	record.UpdatedAt = now.UTC().Format(time.RFC3339)
 	return store.write(record)
 }
 
 // Validate checks the persisted record shape.
 func (record Record) Validate() error {
-	if !protocol.IsUUID(record.CommandID) || record.Version == "" || len(record.Version) > 64 ||
+	if !protocol.IsUUID(record.RequestID) || record.Version == "" || len(record.Version) > 64 ||
 		record.Artifact == "" || len(record.Artifact) > 255 {
-		return ErrInvalidCommand
+		return ErrInvalidRequest
 	}
 	switch record.State {
 	case StatePending, StateAccepted, StateDownloading, StateInstalling, StateAwaitingRestart,
 		StateSucceeded, StateFailed, StateRolledBack:
 	default:
-		return ErrInvalidCommand
+		return ErrInvalidRequest
 	}
 	if record.DetailCode != "" && !detailCodePattern.MatchString(record.DetailCode) {
-		return ErrInvalidCommand
+		return ErrInvalidRequest
 	}
 	if record.SHA256 != "" && !sha256Pattern.MatchString(record.SHA256) {
-		return ErrInvalidCommand
-	}
-	if record.LeaseToken != "" && !validLeaseToken(record.LeaseToken) {
-		return ErrInvalidCommand
-	}
-	if record.ResultPending {
-		if record.LeaseToken == "" {
-			return ErrInvalidCommand
-		}
-		switch record.State {
-		case StateAwaitingRestart, StateSucceeded, StateFailed, StateRolledBack:
-		default:
-			return ErrInvalidCommand
-		}
+		return ErrInvalidRequest
 	}
 	if _, err := time.Parse(time.RFC3339, record.UpdatedAt); err != nil {
-		return ErrInvalidCommand
+		return ErrInvalidRequest
 	}
 	return nil
-}
-
-func validLeaseToken(value string) bool {
-	return len(value) >= 1 && len(value) <= 256 && !strings.ContainsRune(value, 0)
 }
 
 func (store Store) write(record Record) error {

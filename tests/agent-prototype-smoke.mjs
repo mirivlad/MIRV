@@ -65,11 +65,11 @@ try {
     await page.locator('main .crumb').count() === 1 &&
     (await mainText()).includes('Явное отключение'));
   await page.locator('main [data-action=agent-inventory]').click();
-  await check('manual inventory command queued', async () =>
-    (await page.locator('#live').innerText()).includes('Команда инвентаризации поставлена') &&
+  await check('manual inventory request queued', async () =>
+    (await page.locator('#live').innerText()).includes('Запрос инвентаризации поставлен') &&
     (await mainText()).includes('inventory'));
   await page.locator('main [data-action=agent-diagnostics]').click();
-  await check('diagnostics command queued', async () => (await page.locator('#live').innerText()).includes('Команда диагностики поставлена'));
+  await check('diagnostics request queued', async () => (await page.locator('#live').innerText()).includes('Запрос диагностики поставлен'));
   await page.locator('main [data-action=agent-rotate]').click();
   await check('confirmation dialog is modal and focus is inside', async () =>
     await page.locator('dialog').evaluate(d => d.open && d.contains(document.activeElement)));
@@ -183,7 +183,7 @@ try {
     return (await mainText()).includes('Правило организации: Организация А') && !(await mainText()).includes('Явное отключение');
   });
 
-  // 5. Command queue: bulk run, cancel and filters.
+  // 5. Request queue: bulk run, cancel and filters.
   await go('#commands');
   await page.locator('main h1').waitFor();
   await check('commands default to all organizations', async () =>
@@ -198,23 +198,22 @@ try {
   await page.locator('dialog #m-org').selectOption('a');
   await page.locator('dialog #m-agents input[value=a-01]').check();
   await page.locator('dialog #m-kind').selectOption('inventory');
-  await page.locator('dialog #m-expires').fill('30');
   await page.locator('dialog #m-jitter').fill('15');
   await submitDialog();
-  await check('bulk commands created', async () => await rows() === 8 && (await mainText()).includes('Массовый запуск'));
+  await check('bulk requests created', async () => await rows() === 8 && (await mainText()).includes('Массовый запуск'));
   await page.locator('main [data-select-command=c2]').first().check();
   await page.locator('main [data-action=cancel-selected]').click();
-  await check('selected command canceled', async () => {
+  await check('selected request canceled', async () => {
     const row = page.locator('main .desktop-list tbody tr').filter({has: page.locator('[data-select-command=c2]')});
     return (await row.innerText()).includes('Отменена');
   });
   await page.locator('main #f-state').selectOption('canceled');
-  await check('command state filter', async () => await rows() === 2);
+  await check('request state filter', async () => await rows() === 2);
   await page.locator('main #f-state').selectOption('');
   await page.locator('main [data-action=bulk-run]').click();
   await page.locator('dialog #m-agents input[value=a-01]').check();
   await submitDialog();
-  await check('command batch blocks browser alert', async () => await rows() === 9 && errors.length === 0);
+  await check('request batch blocks browser alert', async () => await rows() === 9 && errors.length === 0);
 
   // 6. Discovered devices, policies, discrepancies and stock suggestions.
   await go('#discovered');
@@ -400,7 +399,7 @@ try {
   await check('mobile escape closes modal', async () => !(await page.locator('dialog').evaluate(d => d.open)));
   await go('#commands');
   await page.locator('main h1').waitFor();
-  await check('mobile command cards visible', async () => await page.locator('main .mobile-list').isVisible() && await noOverflow());
+  await check('mobile request cards visible', async () => await page.locator('main .mobile-list').isVisible() && await noOverflow());
 
   assert.deepEqual(errors, []);
   console.log('MIRV Agent prototype smoke passed.');

@@ -152,7 +152,7 @@ func TestLinuxUncertainContainmentKeepsReservation(t *testing.T) {
 	unixLifecycleHooks.groupGone = unwrapped.groupGone
 	done, err = process.cleanupStep()
 	if !done || err != nil {
-		t.Fatalf("cleanupStep after identity restored done=%v err=%v", done, err)
+		t.Fatalf("cleanupStep after group probe restored done=%v err=%v", done, err)
 	}
 	gone, err := linuxGroupGone(process.platform.pgid)
 	if !gone || err != nil {

@@ -160,45 +160,51 @@ expect(ap+"/config",403,"GET",headers={**auth1,"Origin":"https://evil.example"},
 expect("/api/v1/agents/"+agent1+"/revoke",403,"POST",{"request_key":rkey("x")},csrf=False,error="csrf_rejected")
 print("auth negatives ok")
 
-# Config: delivers enroll command; since matches only after commands handled -> 304
+# Config: delivers immediate enroll inventory request; since matches only when no active request remains -> 304
 cfg=expect(ap+"/config?since=1",200,headers=auth1,opener=agentop)
-assert cfg["config_revision"]==1 and len(cfg["commands"])>=1
-enroll_cmd=[x for x in cfg["commands"] if x["reason"]=="enroll"][0]
-cmd1=enroll_cmd["command_id"]; lease1=enroll_cmd["lease_token"]
-# lease token digest only? test via psql later
-# wrong lease
-expect(ap+"/commands/"+cmd1+"/ack",410,"POST",{"lease_token":"wrong","accepted":True},headers={**auth1,"Content-Type":"application/json"},opener=agentop,error="command_unavailable")
-# other agent cannot ack -> 404
-expect(ap+"/commands/"+cmd1+"/ack",404,"POST",{"lease_token":lease1,"accepted":True},headers={**auth2,"Content-Type":"application/json"},opener=agentop)
-# proper ack
-ack=expect(ap+"/commands/"+cmd1+"/ack",200,"POST",{"lease_token":lease1,"accepted":True},headers={**auth1,"Content-Type":"application/json"},opener=agentop)
-assert ack["state"]=="accepted"
-ack2=expect(ap+"/commands/"+cmd1+"/ack",200,"POST",{"lease_token":lease1,"accepted":True},headers={**auth1,"Content-Type":"application/json"},opener=agentop)
-assert ack2.get("replayed") is True
-stt=expect(ap+"/commands/"+cmd1+"/status",200,"POST",{"lease_token":lease1,"state":"running","progress":{"step":1}},headers={**auth1,"Content-Type":"application/json"},opener=agentop)
-assert stt["state"]=="running"
+assert cfg["config_revision"]==1 and len(cfg["requests"])>=1
+assert "commands" not in cfg and "update" not in cfg and "lease_token" not in json.dumps(cfg)
+enroll_req=[x for x in cfg["requests"] if x["reason"]=="enroll"][0]
+rid1=enroll_req["request_id"]
+assert set(enroll_req)=={"request_id","kind","reason","payload"} and enroll_req["kind"]=="inventory" and enroll_req["payload"]=={}
+# eligible pending request became running and is re-returned until result
+cfg_running=expect(ap+"/config?since=1",200,headers=auth1,opener=agentop)
+assert any(x["request_id"]==rid1 for x in cfg_running["requests"])
+# another agent cannot report a result for this request
+expect(ap+"/requests/"+rid1+"/result",404,"POST",{"state":"succeeded","result":{"sample_id":str(uuid.uuid4()),"snapshot_status":"accepted"}},headers={**auth2,"Content-Type":"application/json"},opener=agentop,error="not_found")
 # invalid succeeded result payload is rejected before state change
-expect(ap+"/commands/"+cmd1+"/result",400,"POST",{"lease_token":lease1,"state":"succeeded","result":{"bad":True}},headers={**auth1,"Content-Type":"application/json"},opener=agentop,error="invalid_input")
-# result inventory with sample_id matching uploaded snapshot later; use arbitrary uuid for now
+expect(ap+"/requests/"+rid1+"/result",400,"POST",{"state":"succeeded","result":{"bad":True}},headers={**auth1,"Content-Type":"application/json"},opener=agentop,error="invalid_input")
+# result inventory requires sample_id and snapshot_status
 sample1=str(uuid.uuid4())
-res=expect(ap+"/commands/"+cmd1+"/result",200,"POST",{"lease_token":lease1,"state":"succeeded","result":{"sample_id":sample1,"snapshot_status":"accepted"}},headers={**auth1,"Content-Type":"application/json"},opener=agentop)
-assert res["state"]=="succeeded"
-res2=expect(ap+"/commands/"+cmd1+"/result",200,"POST",{"lease_token":lease1,"state":"succeeded","result":{"sample_id":sample1,"snapshot_status":"accepted"}},headers={**auth1,"Content-Type":"application/json"},opener=agentop)
+res=expect(ap+"/requests/"+rid1+"/result",200,"POST",{"state":"succeeded","result":{"sample_id":sample1,"snapshot_status":"accepted"}},headers={**auth1,"Content-Type":"application/json"},opener=agentop)
+assert res["state"]=="succeeded" and res.get("replayed") is False
+res2=expect(ap+"/requests/"+rid1+"/result",200,"POST",{"state":"succeeded","result":{"sample_id":sample1,"snapshot_status":"accepted"}},headers={**auth1,"Content-Type":"application/json"},opener=agentop)
 assert res2.get("replayed") is True
-expect(ap+"/commands/"+cmd1+"/result",409,"POST",{"lease_token":lease1,"state":"succeeded","result":{"sample_id":str(uuid.uuid4()),"snapshot_status":"accepted"}},headers={**auth1,"Content-Type":"application/json"},opener=agentop,error="result_conflict")
+expect(ap+"/requests/"+rid1+"/result",409,"POST",{"state":"succeeded","result":{"sample_id":str(uuid.uuid4()),"snapshot_status":"accepted"}},headers={**auth1,"Content-Type":"application/json"},opener=agentop,error="result_conflict")
+# result is accepted only for running requests (failed state conflict)
+new_pending=admin("/agents/"+agent1+"/requests",200,"POST",{"kind":"config","request_key":rkey("pendingres")})
+expect(ap+"/requests/"+new_pending["request_id"]+"/result",409,"POST",{"state":"succeeded","result":{"config_revision":1}},headers={**auth1,"Content-Type":"application/json"},opener=agentop,error="lifecycle_conflict")
+admin("/agents/requests/"+new_pending["request_id"]+"/cancel",200,"POST",{"request_key":rkey("pendingcancel")})
 st,val,_=rawreq(ap+"/config?since=1",headers=auth1,opener=agentop)
 assert st==304,(st,val)
-print("command lifecycle ok")
+print("request lifecycle ok")
 
-# ack accepted=false cancels command and prevents result
-ackcmd=admin("/agents/"+agent1+"/commands",200,"POST",{"kind":"config","request_key":rkey("ackfalse")})
-cf=expect(ap+"/config?since=2",200,headers=auth1,opener=agentop)
-ac=[x for x in cf["commands"] if x["command_id"]==ackcmd["command_id"]][0]
-expect(ap+"/commands/"+ac["command_id"]+"/ack",200,"POST",{"lease_token":ac["lease_token"],"accepted":False,"reason":"unsupported"},headers={**auth1,"Content-Type":"application/json"},opener=agentop)
-expect(ap+"/commands/"+ac["command_id"]+"/result",410,"POST",{"lease_token":ac["lease_token"],"state":"succeeded","result":{"config_revision":1}},headers={**auth1,"Content-Type":"application/json"},opener=agentop,error="command_unavailable")
-cd=admin("/agents/commands/"+ac["command_id"])
-assert cd["state"]=="canceled",cd
-print("ack false ok")
+# canceled request ignores late agent result as replayed canceled; canceled pending is not delivered
+cancel_req=admin("/agents/"+agent1+"/requests",200,"POST",{"kind":"config","request_key":rkey("cancelres")})
+cf=expect(ap+"/config?since=1",200,headers=auth1,opener=agentop)
+ac=[x for x in cf["requests"] if x["request_id"]==cancel_req["request_id"]][0]
+can=admin("/agents/requests/"+ac["request_id"]+"/cancel",200,"POST",{"request_key":rkey("cancelac")})
+assert can["state"]=="canceled"
+late=expect(ap+"/requests/"+ac["request_id"]+"/result",200,"POST",{"state":"succeeded","result":{"config_revision":1}},headers={**auth1,"Content-Type":"application/json"},opener=agentop)
+assert late["state"]=="canceled" and late.get("replayed") is True
+cd=admin("/agents/requests/"+ac["request_id"])
+assert cd["state"]=="canceled" and len(cd.get("events",[]))>=3,cd
+# pending cancellation is never delivered by config poll
+pending_only=admin("/agents/"+agent1+"/requests",200,"POST",{"kind":"inventory","request_key":rkey("cancelpend")})
+admin("/agents/requests/"+pending_only["request_id"]+"/cancel",200,"POST",{"request_key":rkey("cancelpendok")})
+cfg_clean=expect(ap+"/config",200,headers=auth1,opener=agentop)
+assert pending_only["request_id"] not in {x["request_id"] for x in cfg_clean["requests"]}
+print("cancel late result ok")
 
 # Snapshot upload: use fixture
 snap=json.load(open("tests/fixtures/mirv-agent/snapshot-linux-agent.json"))
@@ -325,33 +331,40 @@ expect("/api/v1/agents/policies/"+orgA,409,"PUT",{"auto_create_unrecorded":False
 expect("/api/v1/agents/policies/"+orgA,400,"PUT",{"auto_create_unrecorded":False,"retention_days":0,"version":1,"request_key":rkey("polbad")},csrf=True,error="invalid_input")
 print("policy ok")
 
-# Admin commands: diagnostics, cancel, bulk, detail
-diag_cmd=admin("/agents/"+agent1+"/commands",200,"POST",{"kind":"diagnostics","payload":{"checks":["version","queue_size"]},"request_key":rkey("cmd")})
-cid=diag_cmd["command_id"]
+# Admin requests: diagnostics, coalescing, cancel, bulk, detail
+diag_req=admin("/agents/"+agent1+"/requests",200,"POST",{"kind":"diagnostics","payload":{"checks":["version","queue_size"]},"request_key":rkey("req")})
+rid=diag_req["request_id"]
+assert diag_req["id"]==rid and diag_req["state"]=="pending" and diag_req["request_id"]==rid
 # invalid update without release
-expect("/api/v1/agents/"+agent1+"/commands",409,"POST",{"kind":"update","payload":{"version":"1.0.0","artifact":"mirv-agent-linux-amd64","os":"linux","arch":"amd64","sha256":"0"*64,"size":10,"min_version":"1.0.0","key_id":"k","signature":"s"},"request_key":rkey("upd")},csrf=True,error="lifecycle_conflict")
+expect("/api/v1/agents/"+agent1+"/requests",409,"POST",{"kind":"update","payload":{"version":"1.0.0","artifact":"mirv-agent-linux-amd64","os":"linux","arch":"amd64","sha256":"0"*64,"size":10,"min_version":"1.0.0","key_id":"k","signature":"s"},"request_key":rkey("upd")},csrf=True,error="lifecycle_conflict")
 # invalid payload for diagnostics
-expect("/api/v1/agents/"+agent1+"/commands",400,"POST",{"kind":"diagnostics","payload":{"checks":["evil"]},"request_key":rkey("cmdbad")},csrf=True,error="invalid_input")
-# cancel queued command
-can=admin("/agents/commands/"+cid+"/cancel",200,"POST",{"request_key":rkey("cancel")})
-assert can["cancel_requested"] is True
-cd=admin("/agents/commands/"+cid)
-assert len(cd.get("events",[]))>=1
-# bulk create for agent1 and agent2 (agent1 has queued canceled still state queued; cancel flag)
-bulk=admin("/agents/commands/bulk",200,"POST",{"org_id":orgA,"agent_ids":[agent1,agent2],"kind":"inventory","reason":"bulk","jitter_seconds":5,"request_key":rkey("bulk")})
-assert bulk["batch_id"] and len(bulk["commands"])==2
-bulk_ids=[x["command_id"] for x in bulk["commands"]]
-cb=admin("/agents/commands/cancel-bulk",200,"POST",{"ids":bulk_ids,"request_key":rkey("bulkc")})
-assert len(cb["commands"])==2
-cl=admin("/agents/commands?org_id="+orgA)
-assert len(cl)>=4
-print("commands admin ok")
+expect("/api/v1/agents/"+agent1+"/requests",400,"POST",{"kind":"diagnostics","payload":{"checks":["evil"]},"request_key":rkey("reqbad")},csrf=True,error="invalid_input")
+# newer pending request of same kind cancels older pending one
+newer=admin("/agents/"+agent1+"/requests",200,"POST",{"kind":"diagnostics","payload":{"checks":["version"]},"request_key":rkey("newer")})
+old_detail=admin("/agents/requests/"+rid)
+assert old_detail["state"]=="canceled" and any(e["details"].get("reason")=="coalesced" for e in old_detail["events"]),old_detail
+assert newer["state"]=="pending"
+# cancel pending request
+can=admin("/agents/requests/"+newer["request_id"]+"/cancel",200,"POST",{"request_key":rkey("cancel")})
+assert can["state"]=="canceled"
+cd=admin("/agents/requests/"+newer["request_id"])
+assert len(cd.get("events",[]))>=2 and cd["state"]=="canceled"
+# bulk create for agent1 and agent2
+bulk=admin("/agents/requests/bulk",200,"POST",{"org_id":orgA,"agent_ids":[agent1,agent2],"kind":"config","reason":"bulk","jitter_seconds":5,"request_key":rkey("bulk")})
+assert bulk["batch_id"] and len(bulk["requests"])==2
+bulk_ids=[x["request_id"] for x in bulk["requests"]]
+assert all(x["kind"]=="config" and x["reason"]=="bulk" and x["state"]=="pending" for x in bulk["requests"])
+cb=admin("/agents/requests/cancel-bulk",200,"POST",{"ids":bulk_ids,"request_key":rkey("bulkc")})
+assert len(cb["requests"])==2 and all(x["state"]=="canceled" for x in cb["requests"])
+cl=admin("/agents/requests?org_id="+orgA)
+assert len(cl)>=6
+assert all(x["id"] in bulk_ids or x["id"] in (rid,newer["request_id"]) for x in cl if x["request_id"] in bulk_ids+[rid,newer["request_id"]])
+print("requests admin ok")
 
-# Config poll cancels flagged commands and delivers none? For agent1 all queued canceled; agent2 queued cancel_requested
+# Config poll delivers no canceled requests and detail remains canceled
 cfg_after=expect(ap+"/config",200,headers=auth1,opener=agentop)
-assert all(x["kind"]!="diagnostics" or True for x in cfg_after["commands"])
-# verify canceled command detail state after poll
-cd2=admin("/agents/commands/"+cid)
+assert not ({rid,newer["request_id"]} & {x["request_id"] for x in cfg_after["requests"]})
+cd2=admin("/agents/requests/"+newer["request_id"])
 assert cd2["state"]=="canceled",cd2
 
 # Discovered / stock suggestions from snapshot observations
@@ -500,8 +513,8 @@ assert {x["id"] for x in ls}>={agent1,agent2}
 assert mcp_call(rt,"get_agent",{"org_id":orgA,"id":agent1})["id"]==agent1
 hist=mcp_call(rt,"list_agent_history",{"org_id":orgA,"id":agent1})
 assert isinstance(hist,list) and len(hist)>=1
-cmds=mcp_call(rt,"list_agent_commands",{"org_id":orgA,"agent_id":agent1})
-assert isinstance(cmds,list) and len(cmds)>=1
+reqs=mcp_call(rt,"list_agent_requests",{"org_id":orgA,"agent_id":agent1})
+assert isinstance(reqs,list) and len(reqs)>=1
 keysm=mcp_call(rt,"list_registration_keys",{"org_id":orgA})
 j=json.dumps(keysm)
 assert "secret" not in j and "digest" not in j and "mirvk_" not in j
@@ -511,7 +524,7 @@ assert isinstance(mcp_call(rt,"list_discrepancies",{"org_id":orgA}),list)
 assert isinstance(mcp_call(rt,"list_stock_suggestions",{"org_id":orgA}),list)
 assert mcp_call(rt,"get_agent_policy",{"org_id":orgA})["retention_days"]==30
 # read-only denied write and cross-org denied
-mcp_call(rt,"create_agent_command",{"org_id":orgA,"agent_id":agent1,"kind":"config","request_key":rkey("mcpread")},error=True)
+mcp_call(rt,"create_agent_request",{"org_id":orgA,"agent_id":agent1,"kind":"config","request_key":rkey("mcpread")},error=True)
 mcp_call(rt,"list_agents",{"org_id":orgB},error=True)
 po=admin("/agents/policies/"+orgA)
 newpol={"org_id":orgA,"auto_create_unrecorded":False,"retention_days":45,"version":po["version"],"request_key":rkey("mcppol")}
@@ -524,12 +537,11 @@ mcp_call(wt,"write_group",{"org_id":orgA,"id":grp["id"],"action":"delete","versi
 schm=mcp_call(wt,"write_schedule",{"org_id":orgA,"scope_type":"org","kind":"time","time_of_day":"05:00","timezone":"UTC","jitter_seconds":10,"enabled":True,"request_key":rkey("mcpsch")})
 # replace org schedule? We created/deleted earlier, okay
 mcp_call(wt,"write_schedule",{"org_id":orgA,"id":schm["id"],"action":"delete","fields":{},"version":schm["version"],"request_key":rkey("mcpschd")})
-mc=mcp_call(wt,"create_agent_command",{"org_id":orgA,"agent_id":agent1,"kind":"config","request_key":rkey("mcpcmd")})
+mc=mcp_call(wt,"create_agent_request",{"org_id":orgA,"agent_id":agent1,"kind":"config","request_key":rkey("mcpreq")})
 assert mc["kind"]=="config"
-# list commands includes MCP-created command
 # cancel it through MCP
-cc=mcp_call(wt,"cancel_agent_command",{"org_id":orgA,"id":mc["command_id"],"request_key":rkey("mcpcancel")})
-assert cc["cancel_requested"] is True
+cc=mcp_call(wt,"cancel_agent_request",{"org_id":orgA,"id":mc["request_id"],"request_key":rkey("mcpcancel")})
+assert cc["state"]=="canceled"
 # agent bearer rejected on MCP
 rpc(cred1,"tools/list",status=401)
 # audit recorded for MCP action in integration_audit (checked via psql later)
@@ -575,7 +587,7 @@ expect(ap+"/snapshots",403,"POST",snap,headers={**auth1,"Content-Type":"applicat
 expect(ap+"/enroll",403,"POST",enroll_payload(k2["secret"],org=orgA),headers={"Content-Type":"application/json"},opener=agentop,error="organization_archived")
 # admin key creation and mutations in archived org blocked
 expect("/api/v1/agents/registration-keys",403,"POST",{"scope":"org","org_id":orgA,"label":"arch test2","binding":{},"request_key":rkey("karch2")},csrf=True,error="forbidden")
-expect("/api/v1/agents/"+agent1+"/commands",404,"POST",{"kind":"inventory","request_key":rkey("archcmd")},csrf=True,error="not_found")
+expect("/api/v1/agents/"+agent1+"/requests",404,"POST",{"kind":"inventory","request_key":rkey("archreq")},csrf=True,error="not_found")
 admin("/organizations/"+orgA+"/change",200,"POST",{"action":"restore"})
 expect(ap+"/config",200, "GET",headers=auth1,opener=agentop)
 print("archive/rotate/revoke ok")

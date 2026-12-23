@@ -94,7 +94,7 @@ func (process *managedProcess) waitLeader() error {
 // terminate requests termination of the whole owned group/job. Controlled
 // commands are owned by the enclosing worker and are never signaled here.
 // Once containment has been confirmed empty, the group/PID identity is never
-// signaled again (on Linux a pidfd pins the numeric PID/PGID while held).
+// signaled again.
 func (process *managedProcess) terminate() error {
 	if process == nil || process.cmd == nil || process.cmd.Process == nil {
 		return nil

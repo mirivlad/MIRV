@@ -41,10 +41,10 @@ func (function VerifierFunc) Verify(manifest protocol.UpdateManifest) error {
 }
 
 // OutcomeAwaitingRestart marks a pending update that must not be persisted or
-// sent as a terminal command result before the host actually restarts.
+// sent as a terminal request result before the host actually restarts.
 const OutcomeAwaitingRestart = "awaiting_restart"
 
-// Result is the fixed command result payload for an update command. Pending
+// Result is the fixed request result payload for an update request. Pending
 // results are local progress only and are never sent on the wire.
 type Result struct {
 	Version    string `json:"version"`
@@ -53,29 +53,21 @@ type Result struct {
 }
 
 // IsPending reports whether the update is still awaiting an actual restart
-// and therefore has no terminal command result yet.
+// and therefore has no terminal request result yet.
 func (result Result) IsPending() bool {
 	return result.Outcome == OutcomeAwaitingRestart
 }
 
-// PendingResult is one reconciled terminal result whose delivery must be
-// retried idempotently with the original command lease.
-type PendingResult struct {
-	CommandID  string
-	LeaseToken string
-	Result     Result
-}
-
 // Handoff is the strict request file shape accepted by apply-update.
 type Handoff struct {
-	CommandID string                  `json:"command_id"`
+	RequestID string                  `json:"request_id"`
 	Manifest  protocol.UpdateManifest `json:"manifest"`
 }
 
 // Validate checks the handoff request shape.
 func (handoff Handoff) Validate() error {
-	if !protocol.IsUUID(handoff.CommandID) || handoff.Manifest.Validate() != nil {
-		return ErrInvalidCommand
+	if !protocol.IsUUID(handoff.RequestID) || handoff.Manifest.Validate() != nil {
+		return ErrInvalidRequest
 	}
 	return nil
 }
@@ -97,14 +89,14 @@ type Manager struct {
 	Now              func() time.Time
 }
 
-// Process handles one validated update command and returns its fixed result.
-func (manager Manager) Process(ctx context.Context, command protocol.Command) (Result, error) {
-	if command.Kind != "update" || command.Validate() != nil {
-		return Result{}, protocol.ErrInvalidCommand
+// Process handles one validated update request and returns its fixed result.
+func (manager Manager) Process(ctx context.Context, request protocol.Request) (Result, error) {
+	if request.Kind != "update" || request.Validate() != nil {
+		return Result{}, protocol.ErrInvalidRequest
 	}
 	var manifest protocol.UpdateManifest
-	if err := json.Unmarshal(command.Payload, &manifest); err != nil || manifest.Validate() != nil {
-		return Result{}, protocol.ErrInvalidCommand
+	if err := json.Unmarshal(request.Payload, &manifest); err != nil || manifest.Validate() != nil {
+		return Result{}, protocol.ErrInvalidRequest
 	}
 	fail := func(detail string) (Result, error) {
 		return Result{Version: manifest.Version, Outcome: "failed", DetailCode: detail}, nil
@@ -113,9 +105,9 @@ func (manager Manager) Process(ctx context.Context, command protocol.Command) (R
 	if manager.Now != nil {
 		now = manager.Now
 	}
-	// A repeated delivery of the same command after apply/restart is answered
+	// A repeated delivery of the same request after apply/restart is answered
 	// from the durable record without re-verifying the artifact or re-applying.
-	if record, readErr := manager.Store.Read(); readErr == nil && record.CommandID == command.CommandID {
+	if record, readErr := manager.Store.Read(); readErr == nil && record.RequestID == request.RequestID {
 		if record.Version != manifest.Version || record.Artifact != manifest.Artifact ||
 			(record.SHA256 != "" && record.SHA256 != manifest.SHA256) {
 			return fail("update_mismatch")
@@ -167,7 +159,7 @@ func (manager Manager) Process(ctx context.Context, command protocol.Command) (R
 			return fail("min_version_not_met")
 		}
 	}
-	record, accepted, err := manager.Store.Accept(command.CommandID, manifest, now().UTC())
+	record, accepted, err := manager.Store.Accept(request.RequestID, manifest, now().UTC())
 	if err != nil {
 		if errors.Is(err, ErrUpdateInProgress) {
 			return fail("update_in_progress")
@@ -178,14 +170,14 @@ func (manager Manager) Process(ctx context.Context, command protocol.Command) (R
 		return resultForRecord(record), nil
 	}
 	if record.State == StateAccepted {
-		if err := manager.Store.Advance(command.CommandID, StateDownloading, "", now().UTC()); err != nil {
+		if err := manager.Store.Advance(request.RequestID, StateDownloading, "", now().UTC()); err != nil {
 			return Result{}, err
 		}
 		record.State = StateDownloading
 	}
 	if record.State == StateDownloading {
 		if manager.Downloader.Client == nil {
-			if err := manager.Store.Advance(command.CommandID, StateFailed, "download_unavailable", now().UTC()); err != nil {
+			if err := manager.Store.Advance(request.RequestID, StateFailed, "download_unavailable", now().UTC()); err != nil {
 				return Result{}, fmt.Errorf("update state: %w", err)
 			}
 			return fail("download_unavailable")
@@ -196,17 +188,17 @@ func (manager Manager) Process(ctx context.Context, command protocol.Command) (R
 			suffix = ".exe"
 		}
 		stagedPath := filepath.Join(directory, "update-staged"+suffix)
-		if err := manager.Downloader.Stage(ctx, command.CommandID, manifest, stagedPath); err != nil {
+		if err := manager.Downloader.Stage(ctx, request.RequestID, manifest, stagedPath); err != nil {
 			detail := "download_failed"
 			if errors.Is(err, ErrChecksumMismatch) {
 				detail = "checksum_mismatch"
 			}
-			if advanceErr := manager.Store.Advance(command.CommandID, StateFailed, detail, now().UTC()); advanceErr != nil {
+			if advanceErr := manager.Store.Advance(request.RequestID, StateFailed, detail, now().UTC()); advanceErr != nil {
 				return Result{}, fmt.Errorf("update state: %w", advanceErr)
 			}
 			return fail(detail)
 		}
-		if err := manager.Store.Advance(command.CommandID, StateInstalling, "", now().UTC()); err != nil {
+		if err := manager.Store.Advance(request.RequestID, StateInstalling, "", now().UTC()); err != nil {
 			return Result{}, err
 		}
 		record.State = StateInstalling
@@ -220,7 +212,7 @@ func (manager Manager) Process(ctx context.Context, command protocol.Command) (R
 	}
 	if record.State == StateInstalling {
 		if manager.Apply == nil {
-			if err := manager.Store.Advance(command.CommandID, StateFailed, "apply_unavailable", now().UTC()); err != nil {
+			if err := manager.Store.Advance(request.RequestID, StateFailed, "apply_unavailable", now().UTC()); err != nil {
 				return Result{}, fmt.Errorf("update state: %w", err)
 			}
 			return fail("apply_unavailable")
@@ -230,19 +222,19 @@ func (manager Manager) Process(ctx context.Context, command protocol.Command) (R
 			suffix = ".exe"
 		}
 		stagedPath := filepath.Join(filepath.Dir(manager.Store.Path()), "update-staged"+suffix)
-		if err := manager.Apply(ctx, command.CommandID, manifest, stagedPath); err != nil {
+		if err := manager.Apply(ctx, request.RequestID, manifest, stagedPath); err != nil {
 			if errors.Is(err, ErrRolledBack) {
-				if advanceErr := manager.Store.Advance(command.CommandID, StateRolledBack, "rollback_completed", now().UTC()); advanceErr != nil {
+				if advanceErr := manager.Store.Advance(request.RequestID, StateRolledBack, "rollback_completed", now().UTC()); advanceErr != nil {
 					return Result{}, fmt.Errorf("update state: %w", advanceErr)
 				}
 				return Result{Version: manifest.Version, Outcome: "rolled_back", DetailCode: "rollback_completed"}, nil
 			}
-			if advanceErr := manager.Store.Advance(command.CommandID, StateFailed, "apply_failed", now().UTC()); advanceErr != nil {
+			if advanceErr := manager.Store.Advance(request.RequestID, StateFailed, "apply_failed", now().UTC()); advanceErr != nil {
 				return Result{}, fmt.Errorf("update state: %w", advanceErr)
 			}
 			return fail("apply_failed")
 		}
-		if err := manager.Store.SetAwaitingRestart(command.CommandID, command.LeaseToken, now().UTC()); err != nil {
+		if err := manager.Store.SetAwaitingRestart(request.RequestID, now().UTC()); err != nil {
 			if atomicfile.Committed(err) {
 				return pendingResult(manifest.Version), err
 			}
@@ -296,6 +288,9 @@ func ExecutableSHA256() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("locate running executable: %w", err)
 	}
+	if runtime.GOOS == "linux" {
+		executable = "/proc/self/exe"
+	}
 	file, err := os.Open(executable)
 	if err != nil {
 		return "", fmt.Errorf("open running executable: %w", err)
@@ -306,35 +301,6 @@ func ExecutableSHA256() (string, error) {
 		return "", fmt.Errorf("hash running executable: %w", err)
 	}
 	return hex.EncodeToString(hash.Sum(nil)), nil
-}
-
-// PendingResult returns the single post-restart terminal result that still
-// needs idempotent delivery with its original command lease.
-func (manager Manager) PendingResult() (PendingResult, bool, error) {
-	record, err := manager.Store.Read()
-	if os.IsNotExist(err) {
-		return PendingResult{}, false, nil
-	}
-	if err != nil {
-		return PendingResult{}, false, err
-	}
-	if !record.ResultPending || record.State == StateAwaitingRestart {
-		return PendingResult{}, false, nil
-	}
-	if !validLeaseToken(record.LeaseToken) {
-		return PendingResult{}, false, ErrInvalidCommand
-	}
-	return PendingResult{
-		CommandID:  record.CommandID,
-		LeaseToken: record.LeaseToken,
-		Result:     resultForRecord(record),
-	}, true, nil
-}
-
-// MarkResultDelivered clears the pending terminal result after the server
-// accepted it (or an idempotent replay confirmed it already has it).
-func (manager Manager) MarkResultDelivered(commandID string, now time.Time) error {
-	return manager.Store.MarkResultDelivered(commandID, now)
 }
 
 func resultForRecord(record Record) Result {
@@ -358,21 +324,21 @@ func resultForRecord(record Record) Result {
 func ReadHandoff(path string) (Handoff, error) {
 	info, err := os.Stat(path)
 	if err != nil || info.IsDir() || info.Size() > 16*1024 {
-		return Handoff{}, ErrInvalidCommand
+		return Handoff{}, ErrInvalidRequest
 	}
 	contents, err := os.ReadFile(path)
 	if err != nil {
-		return Handoff{}, ErrInvalidCommand
+		return Handoff{}, ErrInvalidRequest
 	}
 	var handoff Handoff
 	decoder := json.NewDecoder(bytes.NewReader(contents))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&handoff); err != nil {
-		return Handoff{}, ErrInvalidCommand
+		return Handoff{}, ErrInvalidRequest
 	}
 	var trailing any
 	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-		return Handoff{}, ErrInvalidCommand
+		return Handoff{}, ErrInvalidRequest
 	}
 	if err := handoff.Validate(); err != nil {
 		return Handoff{}, err

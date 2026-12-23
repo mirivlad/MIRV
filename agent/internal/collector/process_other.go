@@ -9,18 +9,17 @@ import (
 )
 
 type platformProcess struct {
-	pgid     int
-	identity int
+	pgid int
 }
 
 func preparePlatformProcess(command *exec.Cmd, controlled bool) (platformProcess, error) {
 	if controlled {
 		// Internal commands inherit the worker's process group. Never create
 		// a nested group that could escape the parent's group termination.
-		return platformProcess{identity: -1}, nil
+		return platformProcess{}, nil
 	}
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	return platformProcess{identity: -1}, nil
+	return platformProcess{}, nil
 }
 
 func afterStartPlatformProcess(command *exec.Cmd, platform *platformProcess, controlled bool) error {
@@ -31,11 +30,6 @@ func afterStartPlatformProcess(command *exec.Cmd, platform *platformProcess, con
 		return errors.New("process isolation unavailable")
 	}
 	platform.pgid = command.Process.Pid
-	identity, err := openProcessIdentity(command.Process.Pid)
-	if err != nil {
-		return err
-	}
-	platform.identity = identity
 	return nil
 }
 
@@ -66,11 +60,6 @@ func containmentGonePlatform(platform *platformProcess) (bool, error) {
 	return unixLifecycleHooks.groupGone(platform.pgid)
 }
 
-func closePlatformProcess(platform *platformProcess) error {
-	if platform == nil || platform.identity < 0 {
-		return nil
-	}
-	identity := platform.identity
-	platform.identity = -1
-	return closeProcessIdentity(identity)
+func closePlatformProcess(*platformProcess) error {
+	return nil
 }

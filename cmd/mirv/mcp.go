@@ -265,7 +265,7 @@ type mcpAgentHistory struct {
 	ID     string `json:"id"`
 	Offset int    `json:"offset,omitempty"`
 }
-type mcpAgentCommands struct {
+type mcpAgentRequests struct {
 	OrgID   string `json:"org_id"`
 	AgentID string `json:"agent_id,omitempty"`
 	State   string `json:"state,omitempty"`
@@ -324,7 +324,7 @@ type mcpAgentGroupWrite struct {
 	Version     *int   `json:"version,omitempty"`
 	Key         string `json:"request_key"`
 }
-type mcpAgentCommandCreate struct {
+type mcpAgentRequestCreate struct {
 	OrgID   string         `json:"org_id"`
 	AgentID string         `json:"agent_id"`
 	Kind    string         `json:"kind" jsonschema:"inventory, config, diagnostics or update"`
@@ -332,16 +332,15 @@ type mcpAgentCommandCreate struct {
 	Payload map[string]any `json:"payload,omitempty"`
 	Key     string         `json:"request_key"`
 }
-type mcpAgentCommandBulk struct {
+type mcpAgentRequestBulk struct {
 	OrgID         string         `json:"org_id"`
 	AgentIDs      []string       `json:"agent_ids"`
 	Kind          string         `json:"kind" jsonschema:"inventory, config or diagnostics"`
 	Payload       map[string]any `json:"payload,omitempty"`
 	JitterSeconds *int           `json:"jitter_seconds,omitempty"`
-	ExpiresAt     string         `json:"expires_at,omitempty"`
 	Key           string         `json:"request_key"`
 }
-type mcpAgentCommandCancel struct {
+type mcpAgentRequestCancel struct {
 	OrgID string `json:"org_id"`
 	ID    string `json:"id"`
 	Key   string `json:"request_key"`
@@ -403,7 +402,7 @@ func mcpAdd[T any](s *identity, server *mcp.Server, name, action, description st
 					case "M0030":
 						return nil, nil, errors.New("organization archived")
 					case "M0015":
-						return nil, nil, errors.New("command unavailable")
+						return nil, nil, errors.New("request unavailable")
 					case "M0038":
 						return nil, nil, errors.New("rate limited")
 					case "M0011", "M0014", "M0001", "M0025", "M0026", "M0028", "M0029", "23505":
@@ -436,7 +435,7 @@ func (s *identity) mcpServer(write bool) *mcp.Server {
 	mcpAdd[mcpAgentList](s, server, "list_agents", "agent.list", "List agents in one explicit authorized organization; page size 100.", false)
 	mcpAdd[mcpAgentGet](s, server, "get_agent", "agent.get", "Read one agent registration in the explicit organization.", false)
 	mcpAdd[mcpAgentHistory](s, server, "list_agent_history", "agent.history", "Read append-only history of one agent.", false)
-	mcpAdd[mcpAgentCommands](s, server, "list_agent_commands", "agent.commands", "List command queue/history in one organization, optionally for one agent.", false)
+	mcpAdd[mcpAgentRequests](s, server, "list_agent_requests", "agent.requests", "List addressed agent requests/history in one organization, optionally for one agent.", false)
 	mcpAdd[mcpAgentKeys](s, server, "list_registration_keys", "agent.registration_keys", "List registration key metadata in one organization; secrets and digests are never returned.", false)
 	mcpAdd[mcpAgentSchedules](s, server, "list_schedules", "agent.schedules", "List agent schedules visible in one organization.", false)
 	mcpAdd[mcpAgentDiscovered](s, server, "list_discovered", "agent.discovered", "List discovered observations in one organization.", false)
@@ -457,9 +456,9 @@ func (s *identity) mcpServer(write bool) *mcp.Server {
 		mcpAdd[mcpDocumentUpdate](s, server, "update_document", "document.update", "Save a new revision without overwriting history; requires current revision and request key.", true)
 		mcpAdd[mcpAgentScheduleWrite](s, server, "write_schedule", "agent.schedule_write", "Create, update or delete an organization-scoped agent schedule with request key and version.", true)
 		mcpAdd[mcpAgentGroupWrite](s, server, "write_group", "agent.group_write", "Create, update or delete an agent group in one organization.", true)
-		mcpAdd[mcpAgentCommandCreate](s, server, "create_agent_command", "agent.command_create", "Queue one fixed-body agent command using a unique request key.", true)
-		mcpAdd[mcpAgentCommandBulk](s, server, "bulk_agent_command", "agent.command_bulk", "Queue the same fixed-body command for up to 100 agents in one organization.", true)
-		mcpAdd[mcpAgentCommandCancel](s, server, "cancel_agent_command", "agent.command_cancel", "Request cancellation of a queued or running agent command.", true)
+		mcpAdd[mcpAgentRequestCreate](s, server, "create_agent_request", "agent.request_create", "Create one fixed-body agent request using a unique request key.", true)
+		mcpAdd[mcpAgentRequestBulk](s, server, "bulk_agent_request", "agent.request_bulk", "Create the same fixed-body request for up to 100 agents in one organization.", true)
+		mcpAdd[mcpAgentRequestCancel](s, server, "cancel_agent_request", "agent.request_cancel", "Cancel a pending or running agent request.", true)
 		mcpAdd[mcpAgentDiscoveredMatch](s, server, "resolve_discovered_match", "agent.discovered_match", "Link, create, ignore or unlink a discovered observation without cascading Inventory changes.", true)
 		mcpAdd[mcpAgentResolve](s, server, "resolve_discrepancy", "agent.discrepancy_resolve", "Acknowledge, ignore or reopen an agent discrepancy.", true)
 		mcpAdd[mcpAgentResolve](s, server, "resolve_stock_suggestion", "agent.stock_suggestion_resolve", "Confirm or reject an agent stock suggestion without automatic movement.", true)

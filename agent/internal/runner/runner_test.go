@@ -25,25 +25,25 @@ import (
 const (
 	testAgentID    = "11111111-1111-4111-8111-111111111111"
 	testOrgID      = "22222222-2222-4222-8222-222222222222"
-	testCommandID  = "44444444-4444-4444-8444-444444444444"
-	testCommandID2 = "55555555-5555-4555-8555-555555555555"
+	testRequestID  = "44444444-4444-4444-8444-444444444444"
+	testRequestID2 = "55555555-5555-4555-8555-555555555555"
 	testSampleID   = "66666666-6666-4666-8666-666666666666"
 	testCredential = "mirva_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 )
 
 type fakeAPI struct {
-	pullFn        func(context.Context, int) (protocol.RemoteConfig, bool, error)
-	uploadFn      func(context.Context, []byte) (transport.SnapshotReceipt, transport.Outcome, error)
-	ackFn         func(context.Context, string, string, bool, string) error
-	statusFn      func(context.Context, string, string, string, json.RawMessage) error
-	resultFn      func(context.Context, string, string, string, json.RawMessage, string, string) error
-	diagnosticsFn func(context.Context, protocol.DiagnosticReport) error
-	pullSince     []int
-	uploads       [][]byte
-	acks          []bool
-	resultStates  []string
-	resultBodies  [][]byte
-	diagnostics   []protocol.DiagnosticReport
+	pullFn         func(context.Context, int) (protocol.RemoteConfig, bool, error)
+	uploadFn       func(context.Context, []byte) (transport.SnapshotReceipt, transport.Outcome, error)
+	resultFn       func(context.Context, string, string, json.RawMessage, string, string) error
+	diagnosticsFn  func(context.Context, protocol.DiagnosticReport) error
+	pullSince      []int
+	uploads        [][]byte
+	resultIDs      []string
+	resultStates   []string
+	resultCodes    []string
+	resultMessages []string
+	resultBodies   [][]byte
+	diagnostics    []protocol.DiagnosticReport
 }
 
 func (api *fakeAPI) PullConfig(ctx context.Context, since int) (protocol.RemoteConfig, bool, error) {
@@ -62,26 +62,14 @@ func (api *fakeAPI) UploadSnapshot(ctx context.Context, snapshot []byte) (transp
 	return transport.SnapshotReceipt{SampleID: testSampleID, Status: "accepted"}, transport.Accepted, nil
 }
 
-func (api *fakeAPI) AckCommand(ctx context.Context, commandID, leaseToken string, accepted bool, reason string) error {
-	api.acks = append(api.acks, accepted)
-	if api.ackFn != nil {
-		return api.ackFn(ctx, commandID, leaseToken, accepted, reason)
-	}
-	return nil
-}
-
-func (api *fakeAPI) CommandStatus(ctx context.Context, commandID, leaseToken, state string, progress json.RawMessage) error {
-	if api.statusFn != nil {
-		return api.statusFn(ctx, commandID, leaseToken, state, progress)
-	}
-	return nil
-}
-
-func (api *fakeAPI) CommandResult(ctx context.Context, commandID, leaseToken, state string, result json.RawMessage, errorCode, errorMessage string) error {
+func (api *fakeAPI) RequestResult(ctx context.Context, requestID, state string, result json.RawMessage, errorCode, errorMessage string) error {
+	api.resultIDs = append(api.resultIDs, requestID)
 	api.resultStates = append(api.resultStates, state)
+	api.resultCodes = append(api.resultCodes, errorCode)
+	api.resultMessages = append(api.resultMessages, errorMessage)
 	api.resultBodies = append(api.resultBodies, append([]byte(nil), result...))
 	if api.resultFn != nil {
-		return api.resultFn(ctx, commandID, leaseToken, state, result, errorCode, errorMessage)
+		return api.resultFn(ctx, requestID, state, result, errorCode, errorMessage)
 	}
 	return nil
 }
@@ -167,13 +155,13 @@ func newEnvironment(t *testing.T, mutate func(*config.Config), collector HostCol
 	return environment
 }
 
-func remoteConfig(revision int, commands ...protocol.Command) protocol.RemoteConfig {
-	if commands == nil {
-		commands = []protocol.Command{}
+func remoteConfig(revision int, requests ...protocol.Request) protocol.RemoteConfig {
+	if requests == nil {
+		requests = []protocol.Request{}
 	}
 	return protocol.RemoteConfig{
 		ConfigRevision: revision, ServerTime: "2026-12-20T00:00:00Z",
-		Commands: commands,
+		Requests: requests,
 		Limits:   protocol.Limits{PollSeconds: 60, SnapshotBytes: 4 << 20, ResultBytes: 65536},
 	}
 }
@@ -335,18 +323,18 @@ func TestPermanentRejectionDropsSnapshotWithoutQuarantine(t *testing.T) {
 	}
 }
 
-func TestCommandProcessingDuplicateReplayAndCancel(t *testing.T) {
+func TestRequestProcessingSequentialResults(t *testing.T) {
 	environment := newEnvironment(t, nil, nil, nil)
-	inventory := protocol.Command{CommandID: testCommandID, Kind: "inventory", Reason: "enroll", LeaseToken: "lease-1", Payload: json.RawMessage(`{}`)}
-	configCommand := protocol.Command{CommandID: testCommandID2, Kind: "config", Reason: "manual", LeaseToken: "lease-2", Payload: json.RawMessage(`{}`)}
+	inventory := protocol.Request{RequestID: testRequestID, Kind: "inventory", Reason: "enroll", Payload: json.RawMessage(`{}`)}
+	configRequest := protocol.Request{RequestID: testRequestID2, Kind: "config", Reason: "manual", Payload: json.RawMessage(`{}`)}
 	environment.api.pullFn = func(_ context.Context, _ int) (protocol.RemoteConfig, bool, error) {
-		return remoteConfig(3, inventory, configCommand), true, nil
+		return remoteConfig(3, inventory, configRequest), true, nil
 	}
 	if err := environment.runner.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(environment.api.acks) != 2 || !environment.api.acks[0] || !environment.api.acks[1] {
-		t.Fatalf("acks = %+v", environment.api.acks)
+	if len(environment.api.resultIDs) != 2 || environment.api.resultIDs[0] != testRequestID || environment.api.resultIDs[1] != testRequestID2 {
+		t.Fatalf("result ids = %+v", environment.api.resultIDs)
 	}
 	if len(environment.api.resultStates) != 2 || environment.api.resultStates[0] != "succeeded" || environment.api.resultStates[1] != "succeeded" {
 		t.Fatalf("result states = %+v", environment.api.resultStates)
@@ -363,45 +351,51 @@ func TestCommandProcessingDuplicateReplayAndCancel(t *testing.T) {
 		t.Fatalf("config result = %+v, %v", configResult, err)
 	}
 	if len(environment.api.uploads) != 1 {
-		t.Fatalf("uploads=%d, want one snapshot for the inventory command", len(environment.api.uploads))
-	}
-
-	uploads := len(environment.api.uploads)
-	environment.now = environment.now.Add(2 * time.Minute)
-	duplicateInventory := inventory
-	duplicateInventory.LeaseToken = "lease-3"
-	environment.api.pullFn = func(_ context.Context, _ int) (protocol.RemoteConfig, bool, error) {
-		return remoteConfig(3, duplicateInventory), true, nil
-	}
-	if err := environment.runner.Cycle(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if len(environment.api.uploads) != uploads {
-		t.Fatal("duplicate inventory command was re-executed")
-	}
-	if len(environment.api.acks) != 3 || !environment.api.acks[2] {
-		t.Fatalf("duplicate ack = %+v", environment.api.acks)
-	}
-
-	environment.now = environment.now.Add(2 * time.Minute)
-	canceled := protocol.Command{CommandID: "77777777-7777-4777-8777-777777777777", Kind: "diagnostics", Reason: "manual", LeaseToken: "lease-4", Payload: json.RawMessage(`{}`)}
-	environment.api.pullFn = func(_ context.Context, _ int) (protocol.RemoteConfig, bool, error) {
-		return remoteConfig(3, canceled), true, nil
-	}
-	environment.api.ackFn = func(context.Context, string, string, bool, string) error {
-		return transport.ErrCommandUnavailable
-	}
-	if err := environment.runner.Cycle(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if len(environment.api.diagnostics) != 0 {
-		t.Fatal("canceled command was executed")
+		t.Fatalf("uploads=%d, want one snapshot for the inventory request", len(environment.api.uploads))
 	}
 }
 
-func TestDiagnosticsCommandAndRedactedCollectionError(t *testing.T) {
+func TestRequestResultUnavailableAndConflictAreIgnored(t *testing.T) {
+	for _, resultErr := range []error{transport.ErrRequestUnavailable, transport.ErrRequestConflict} {
+		t.Run(resultErr.Error(), func(t *testing.T) {
+			environment := newEnvironment(t, nil, nil, nil)
+			diagnostics := protocol.Request{RequestID: testRequestID, Kind: "diagnostics", Reason: "manual", Payload: json.RawMessage(`{"checks":["version"]}`)}
+			environment.api.pullFn = func(_ context.Context, _ int) (protocol.RemoteConfig, bool, error) {
+				return remoteConfig(2, diagnostics), true, nil
+			}
+			environment.api.resultFn = func(context.Context, string, string, json.RawMessage, string, string) error {
+				return resultErr
+			}
+			if err := environment.runner.Cycle(context.Background()); err != nil {
+				t.Fatalf("cycle error = %v, want ignored result conflict/unavailable", err)
+			}
+			if len(environment.api.diagnostics) != 1 {
+				t.Fatal("request was not executed before result retirement")
+			}
+		})
+	}
+}
+
+func TestInvalidRequestReportsFailedResult(t *testing.T) {
 	environment := newEnvironment(t, nil, nil, nil)
-	diagnostics := protocol.Command{CommandID: testCommandID, Kind: "diagnostics", Reason: "manual", LeaseToken: "lease", Payload: json.RawMessage(`{"checks":["version","queue_size"]}`)}
+	environment.api.resultFn = func(_ context.Context, requestID, state string, result json.RawMessage, errorCode, _ string) error {
+		if requestID != testRequestID || state != "failed" || errorCode != "invalid_request" || len(result) != 0 {
+			t.Fatalf("invalid request result id=%q state=%q code=%q result=%s", requestID, state, errorCode, result)
+		}
+		return nil
+	}
+	invalid := protocol.Request{RequestID: testRequestID, Kind: "inventory", Reason: "manual", Payload: json.RawMessage(`{"unknown":true}`)}
+	if err := environment.runner.processRequest(context.Background(), invalid); err != nil {
+		t.Fatal(err)
+	}
+	if len(environment.api.resultStates) != 1 || len(environment.api.uploads) != 0 {
+		t.Fatalf("invalid request states=%+v uploads=%d", environment.api.resultStates, len(environment.api.uploads))
+	}
+}
+
+func TestDiagnosticsRequestAndRedactedCollectionError(t *testing.T) {
+	environment := newEnvironment(t, nil, nil, nil)
+	diagnostics := protocol.Request{RequestID: testRequestID, Kind: "diagnostics", Reason: "manual", Payload: json.RawMessage(`{"checks":["version","queue_size"]}`)}
 	environment.api.pullFn = func(_ context.Context, _ int) (protocol.RemoteConfig, bool, error) {
 		return remoteConfig(2, diagnostics), true, nil
 	}
@@ -417,13 +411,13 @@ func TestDiagnosticsCommandAndRedactedCollectionError(t *testing.T) {
 
 	secretCollector := &failingOnceCollector{message: "collect failed credential " + testCredential}
 	environment2 := newEnvironment(t, nil, secretCollector, nil)
-	inventory := protocol.Command{CommandID: testCommandID, Kind: "inventory", Reason: "manual", LeaseToken: "lease", Payload: json.RawMessage(`{}`)}
+	inventory := protocol.Request{RequestID: testRequestID, Kind: "inventory", Reason: "manual", Payload: json.RawMessage(`{}`)}
 	environment2.api.pullFn = func(_ context.Context, _ int) (protocol.RemoteConfig, bool, error) {
 		return remoteConfig(2, inventory), true, nil
 	}
-	environment2.api.resultFn = func(_ context.Context, _ string, _ string, state string, _ json.RawMessage, code, message string) error {
+	environment2.api.resultFn = func(_ context.Context, _ string, state string, _ json.RawMessage, code, message string) error {
 		if strings.Contains(message, strings.TrimPrefix(testCredential, "mirva_")) {
-			t.Fatalf("command error leaked credential: %q", message)
+			t.Fatalf("request error leaked credential: %q", message)
 		}
 		if state != "failed" || code != "collection_failed" {
 			t.Fatalf("unexpected failed result state=%q code=%q", state, code)
@@ -435,7 +429,7 @@ func TestDiagnosticsCommandAndRedactedCollectionError(t *testing.T) {
 	}
 }
 
-func TestUpdateCommandScaffoldOutcomes(t *testing.T) {
+func TestUpdateRequestScaffoldOutcomes(t *testing.T) {
 	manifest := protocol.UpdateManifest{
 		Version: "0.6.0", Artifact: "linux-amd64", OS: "linux", Arch: "amd64",
 		SHA256: strings.Repeat("a", 64), Size: 10, MinVersion: "0.5.0", KeyID: "k1", Signature: "sig",
@@ -444,17 +438,17 @@ func TestUpdateCommandScaffoldOutcomes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	command := protocol.Command{CommandID: testCommandID, Kind: "update", Reason: "manual", LeaseToken: "lease", Payload: raw}
+	request := protocol.Request{RequestID: testRequestID, Kind: "update", Reason: "manual", Payload: raw}
 	updater := updateManagerStub{result: update.Result{Version: "0.6.0", Outcome: "failed", DetailCode: "signature_verification_unavailable"}}
 	environment := newEnvironment(t, nil, nil, updater)
 	environment.api.pullFn = func(_ context.Context, _ int) (protocol.RemoteConfig, bool, error) {
-		return remoteConfig(2, command), true, nil
+		return remoteConfig(2, request), true, nil
 	}
 	if err := environment.runner.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if len(environment.api.resultStates) != 1 || environment.api.resultStates[0] != "succeeded" {
-		t.Fatalf("update command state = %+v", environment.api.resultStates)
+		t.Fatalf("update request state = %+v", environment.api.resultStates)
 	}
 	if !strings.Contains(string(environment.api.resultBodies[0]), "signature_verification_unavailable") {
 		t.Fatalf("update result = %s", environment.api.resultBodies[0])
@@ -462,9 +456,9 @@ func TestUpdateCommandScaffoldOutcomes(t *testing.T) {
 
 	environment2 := newEnvironment(t, nil, nil, nil)
 	environment2.api.pullFn = func(_ context.Context, _ int) (protocol.RemoteConfig, bool, error) {
-		return remoteConfig(2, command), true, nil
+		return remoteConfig(2, request), true, nil
 	}
-	environment2.api.resultFn = func(_ context.Context, _ string, _ string, state string, _ json.RawMessage, code, _ string) error {
+	environment2.api.resultFn = func(_ context.Context, _ string, state string, _ json.RawMessage, code, _ string) error {
 		if state != "failed" || code != "update_unavailable" {
 			t.Fatalf("nil updater state=%q code=%q", state, code)
 		}
@@ -480,7 +474,7 @@ type updateManagerStub struct {
 	err    error
 }
 
-func (stub updateManagerStub) Process(context.Context, protocol.Command) (update.Result, error) {
+func (stub updateManagerStub) Process(context.Context, protocol.Request) (update.Result, error) {
 	return stub.result, stub.err
 }
 
@@ -505,7 +499,7 @@ func TestIntervalScheduleFallbackCollectsWhileServerUnavailable(t *testing.T) {
 	interval := 300
 	environment := newEnvironment(t, func(configuration *config.Config) {
 		configuration.Schedule = &protocol.Schedule{
-			ID: testCommandID, ScopeType: "agent", Kind: "interval",
+			ID: testRequestID, ScopeType: "agent", Kind: "interval",
 			IntervalSeconds: &interval, Timezone: "UTC", Enabled: true,
 		}
 	}, nil, nil)
@@ -539,7 +533,7 @@ func TestDisabledScheduleOverrideSuppressesFallbackCollection(t *testing.T) {
 	scopeID := testOrgID
 	environment := newEnvironment(t, func(configuration *config.Config) {
 		configuration.Schedule = &protocol.Schedule{
-			ID: testCommandID, ScopeType: "org", ScopeID: &scopeID, Kind: "interval",
+			ID: testRequestID, ScopeType: "org", ScopeID: &scopeID, Kind: "interval",
 			IntervalSeconds: &interval, Timezone: "UTC", Enabled: false,
 		}
 	}, nil, nil)
@@ -558,7 +552,7 @@ func TestCachedRemoteCronScheduleFallbackAndJitter(t *testing.T) {
 	scopeID := testOrgID
 	remote := remoteConfig(2)
 	remote.Schedule = &protocol.Schedule{
-		ID: testCommandID, ScopeType: "org", ScopeID: &scopeID, Kind: "cron",
+		ID: testRequestID, ScopeType: "org", ScopeID: &scopeID, Kind: "cron",
 		Cron: &cron, Timezone: "Europe/Moscow", JitterSeconds: jitter, Enabled: true,
 	}
 	var failPull bool
@@ -581,7 +575,7 @@ func TestCachedRemoteCronScheduleFallbackAndJitter(t *testing.T) {
 	// 1970-01-02 00:00 MSK = 1970-01-01 21:00 UTC.
 	candidate := time.Date(1970, 1, 1, 21, 0, 0, 0, time.UTC)
 	spec := agentSchedule.Spec{
-		ID: testCommandID, ScopeType: "org", ScopeID: testOrgID, AgentID: testAgentID,
+		ID: testRequestID, ScopeType: "org", ScopeID: testOrgID, AgentID: testAgentID,
 		Kind: "cron", Cron: cron, Timezone: "Europe/Moscow", JitterSeconds: jitter, Enabled: true,
 	}
 	jitterDelay := spec.Jitter(candidate)
@@ -608,7 +602,7 @@ func TestTimeScheduleUsesTimezone(t *testing.T) {
 	timeOfDay := "03:00"
 	environment := newEnvironment(t, func(configuration *config.Config) {
 		configuration.Schedule = &protocol.Schedule{
-			ID: testCommandID, ScopeType: "global", Kind: "time",
+			ID: testRequestID, ScopeType: "global", Kind: "time",
 			TimeOfDay: &timeOfDay, Timezone: "Europe/Moscow", JitterSeconds: 0, Enabled: true,
 		}
 	}, nil, nil)
@@ -1224,7 +1218,7 @@ func TestNegotiatedSnapshotLimitEnforced(t *testing.T) {
 	commandEnvironment := newEnvironment(t, nil, nil, nil)
 	commandCollector := &sliceCollector{raws: [][]byte{large}}
 	commandEnvironment.runner.collector = commandCollector
-	inventory := protocol.Command{CommandID: testCommandID, Kind: "inventory", Reason: "schedule", LeaseToken: "lease-1", Payload: json.RawMessage(`{}`)}
+	inventory := protocol.Request{RequestID: testRequestID, Kind: "inventory", Reason: "schedule", Payload: json.RawMessage(`{}`)}
 	commandLimited := remoteConfig(2, inventory)
 	commandLimited.Limits = protocol.Limits{PollSeconds: 60, SnapshotBytes: len(large) - 1, ResultBytes: 65536}
 	commandEnvironment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
@@ -1269,7 +1263,7 @@ func TestNegotiatedResultLimitEnforcedAndBounded(t *testing.T) {
 	}
 	// Pre-load cached limits at the lower negotiated value via a config
 	// response carrying one diagnostics command.
-	diagnostics := protocol.Command{CommandID: testCommandID, Kind: "diagnostics", Reason: "manual", LeaseToken: "lease-1", Payload: json.RawMessage(`{"checks":["last_errors"]}`)}
+	diagnostics := protocol.Request{RequestID: testRequestID, Kind: "diagnostics", Reason: "manual", Payload: json.RawMessage(`{"checks":["last_errors"]}`)}
 	limited := remoteConfig(2, diagnostics)
 	limited.Limits = protocol.Limits{PollSeconds: 60, SnapshotBytes: 4 << 20, ResultBytes: 256}
 	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
@@ -1282,7 +1276,7 @@ func TestNegotiatedResultLimitEnforcedAndBounded(t *testing.T) {
 	}
 	var gotState, gotCode string
 	var gotResult json.RawMessage
-	environment.api.resultFn = func(_ context.Context, _, _, state string, result json.RawMessage, errorCode, _ string) error {
+	environment.api.resultFn = func(_ context.Context, _ string, state string, result json.RawMessage, errorCode, _ string) error {
 		gotState, gotCode, gotResult = state, errorCode, result
 		if len(result) > 256 {
 			t.Fatalf("result size %d exceeds negotiated result_bytes", len(result))
@@ -1302,7 +1296,7 @@ func TestNegotiatedResultLimitEnforcedAndBounded(t *testing.T) {
 	// A small result under the same negotiated limit succeeds.
 	environment.runner.lastErrors = []protocol.DiagnosticError{}
 	environment.now = environment.now.Add(61 * time.Second)
-	second := protocol.Command{CommandID: testCommandID2, Kind: "diagnostics", Reason: "manual", LeaseToken: "lease-2", Payload: json.RawMessage(`{"checks":["last_errors"]}`)}
+	second := protocol.Request{RequestID: testRequestID2, Kind: "diagnostics", Reason: "manual", Payload: json.RawMessage(`{"checks":["last_errors"]}`)}
 	smallLimited := remoteConfig(3, second)
 	smallLimited.Limits = limited.Limits
 	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
@@ -1317,7 +1311,7 @@ func TestNegotiatedResultLimitEnforcedAndBounded(t *testing.T) {
 }
 
 func TestNegotiatedResultLimitBoundary(t *testing.T) {
-	command := protocol.Command{CommandID: testCommandID, Kind: "diagnostics", Reason: "manual", LeaseToken: "lease-1", Payload: json.RawMessage(`{"checks":["last_errors"]}`)}
+	command := protocol.Request{RequestID: testRequestID, Kind: "diagnostics", Reason: "manual", Payload: json.RawMessage(`{"checks":["last_errors"]}`)}
 	setup := func(limit int) *testEnvironment {
 		environment := newEnvironment(t, nil, nil, nil)
 		environment.runner.lastCollection = environment.now.UTC()
@@ -1365,12 +1359,11 @@ func TestNegotiatedResultLimitBoundary(t *testing.T) {
 			if string(got) != string(tc.result) {
 				t.Fatalf("result body len=%d, want len=%d", len(got), len(tc.result))
 			}
-			record, ok := environment.runner.journal.Get(command.CommandID)
-			if !ok || record.State != tc.state {
-				t.Fatalf("journal record = %+v ok=%v", record, ok)
+			if len(environment.api.resultIDs) != 1 || environment.api.resultIDs[0] != testRequestID {
+				t.Fatalf("result ids = %+v", environment.api.resultIDs)
 			}
-			if tc.name == "over" && record.ErrorCode != "result_too_large" {
-				t.Fatalf("journal error code = %q, want result_too_large", record.ErrorCode)
+			if tc.name == "over" && (len(environment.api.resultCodes) != 1 || environment.api.resultCodes[0] != "result_too_large") {
+				t.Fatalf("result error codes = %+v, want result_too_large", environment.api.resultCodes)
 			}
 		})
 	}
@@ -1381,9 +1374,13 @@ func TestOneScheduledCommandDoesNotTriggerDuplicateCollection(t *testing.T) {
 	environment := newEnvironment(t, nil, nil, nil)
 	collector := &sliceCollector{raws: [][]byte{raw}}
 	environment.runner.collector = collector
-	inventory := protocol.Command{CommandID: testCommandID, Kind: "inventory", Reason: "schedule", LeaseToken: "lease-1", Payload: json.RawMessage(`{}`)}
+	inventory := protocol.Request{RequestID: testRequestID, Kind: "inventory", Reason: "schedule", Payload: json.RawMessage(`{}`)}
+	withRequest := true
 	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
-		return remoteConfig(2, inventory), true, nil
+		if withRequest {
+			return remoteConfig(2, inventory), true, nil
+		}
+		return remoteConfig(2), true, nil
 	}
 	environment.api.uploadFn = func(context.Context, []byte) (transport.SnapshotReceipt, transport.Outcome, error) {
 		return transport.SnapshotReceipt{}, transport.Retry, errors.New("offline")
@@ -1392,11 +1389,15 @@ func TestOneScheduledCommandDoesNotTriggerDuplicateCollection(t *testing.T) {
 		t.Fatal(err)
 	}
 	if collector.calls != 1 || len(environment.api.uploads) != 1 {
-		t.Fatalf("one scheduled command caused calls=%d uploads=%d in one cycle", collector.calls, len(environment.api.uploads))
+		t.Fatalf("one scheduled request caused calls=%d uploads=%d in one cycle", collector.calls, len(environment.api.uploads))
 	}
-	// The retry remains pending but does not replays a second upload in the
-	// same cycle; the next cycle redelivers the same snapshot without
-	// re-collecting.
+	if len(environment.api.resultCodes) != 1 || environment.api.resultCodes[0] != "delivery_pending" {
+		t.Fatalf("inventory delivery failure codes = %+v", environment.api.resultCodes)
+	}
+	// The request is now terminal server-side (failed/delivery_pending), while
+	// the snapshot remains current and pending. The next cycle redelivers the
+	// same snapshot without re-collecting.
+	withRequest = false
 	environment.api.uploadFn = func(context.Context, []byte) (transport.SnapshotReceipt, transport.Outcome, error) {
 		return transport.SnapshotReceipt{SampleID: testSampleID, Status: "accepted"}, transport.Accepted, nil
 	}
@@ -1429,7 +1430,7 @@ func TestDuplicateSnapshotReceiptIsAcceptedWithoutRecollection(t *testing.T) {
 	environment := newEnvironment(t, nil, nil, nil)
 	collector := &sliceCollector{raws: [][]byte{raw}}
 	environment.runner.collector = collector
-	inventory := protocol.Command{CommandID: testCommandID, Kind: "inventory", Reason: "schedule", LeaseToken: "lease-1", Payload: json.RawMessage(`{}`)}
+	inventory := protocol.Request{RequestID: testRequestID, Kind: "inventory", Reason: "schedule", Payload: json.RawMessage(`{}`)}
 	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
 		return remoteConfig(2, inventory), true, nil
 	}
@@ -1461,7 +1462,7 @@ func TestFailedLastCollectionSaveDuringInventoryKeepsStateConsistent(t *testing.
 	}
 	collector := &sliceCollector{raws: snapshots}
 	environment.runner.collector = collector
-	inventory := protocol.Command{CommandID: testCommandID, Kind: "inventory", Reason: "schedule", LeaseToken: "lease-1", Payload: json.RawMessage(`{}`)}
+	inventory := protocol.Request{RequestID: testRequestID, Kind: "inventory", Reason: "schedule", Payload: json.RawMessage(`{}`)}
 	revision := 2
 	withCommand := true
 	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
@@ -1589,7 +1590,7 @@ func TestOnceFailsOnPermanentRejection(t *testing.T) {
 }
 
 func TestOnceFailsWhenInventoryCommandCannotConfirmDelivery(t *testing.T) {
-	inventory := protocol.Command{CommandID: testCommandID, Kind: "inventory", Reason: "schedule", LeaseToken: "lease-1", Payload: json.RawMessage(`{}`)}
+	inventory := protocol.Request{RequestID: testRequestID, Kind: "inventory", Reason: "schedule", Payload: json.RawMessage(`{}`)}
 	cases := []struct {
 		name      string
 		collector func(t *testing.T) HostCollector

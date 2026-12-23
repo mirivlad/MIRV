@@ -11,7 +11,7 @@ CREATE FUNCTION mirv_agent.command_lease_check_renewal(p_org uuid,p_agent uuid,p
  IF NOT FOUND THEN RAISE EXCEPTION 'not found' USING ERRCODE='M0010'; END IF;
  d:=sha256(convert_to(p_lease,'UTF8'));
  IF c.lease_token_digest IS NULL OR c.lease_token_digest<>d THEN RAISE EXCEPTION 'stale lease' USING ERRCODE='M0015'; END IF;
- IF c.state IN ('canceled','expired','superseded') OR c.cancel_requested THEN RAISE EXCEPTION 'command unavailable' USING ERRCODE='M0015'; END IF;
+ IF c.state IN ('canceled','expired','superseded') OR c.cancel_requested OR (c.state NOT IN ('succeeded','failed') AND c.expires_at<=clock_timestamp()) THEN RAISE EXCEPTION 'command unavailable' USING ERRCODE='M0015'; END IF;
  -- Only an already-accepted/running command may renew an elapsed lease;
  -- delivered/queued commands still require the original lease window (or a
  -- fresh delivery) before acknowledgement.

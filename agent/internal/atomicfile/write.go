@@ -1,5 +1,5 @@
 // Package atomicfile provides durable same-directory file replacement for
-// configuration, queue, journal, and health-state files.
+// configuration, queue, and health-state files.
 package atomicfile
 
 import (

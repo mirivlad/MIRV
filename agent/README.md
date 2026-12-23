@@ -9,9 +9,10 @@ and no remote activation through MirvMon.
 
 The authoritative protocol, API, schema, ACL, update and verification contract
 is [`docs/agent.md`](../docs/agent.md) with [ADR 0021](../docs/adr/0021-mirv-agent.md).
-The module implements the stage-3 scaffold plus the stage-4 full host
-inventory collectors and snapshot v1 format; later stages own
-commands/schedules/credentials, signed updates and installers.
+The module implements the stage-3 scaffold, the stage-4 full host
+inventory collectors and snapshot v1 format, and the simplified request
+control plane (revised TMS #230); later stages own signed updates and
+installers.
 
 ## Stage 3 and 4 scope
 
@@ -40,9 +41,9 @@ Implemented:
   delivery only when the returned sample_id equals the sent snapshot (a
   foreign/malformed UUID is a retryable unconfirmed delivery), mandatory
   `Once` succeeds only after confirmed acceptance, negotiated snapshot/result
-  limits are enforced locally, persisted last collection time, and command
-  journal with duplicate replay (pre-commit `Put` failures leave records,
-  order and eviction untouched; post-commit state is retained and reported).
+  limits are enforced locally, persisted last collection time, one collection
+  at a time, and only the latest actual snapshot retained while offline (no
+  FIFO).
 - Bounded, redacted snapshot v1 collectors for Linux (amd64/arm64) and Windows
   (modern and legacy amd64): system/SMBIOS/BIOS/baseboard/chassis, CPU, DIMM,
   disks/volumes, GPUs, NICs, EDID monitors, OS, software, USB/Bluetooth/printer
@@ -56,13 +57,13 @@ Implemented:
   previous snapshot survives failures. Unix workers are separate process
   groups: termination signals the whole group (`kill(-pgid, SIGKILL)`)
   and never signals individual scanned PIDs, so a reused PID/PGID cannot
-  be signaled; the Linux worker PID/process-group ID is pinned with
-  `pidfd_open` while containment is pending, `/proc` is used only to
-  classify members of the one owned process group (live vs zombies,
-  bounded), and any uncertainty fails closed. The reservation is held
-  until the whole group is gone (SIGKILL alone does not mean the group
-  exited), an unreapable worker degrades collection until reaped, and a
-  single bounded reaper (20ms..500ms backoff) drives the wait. Windows
+  be signaled. There is no pidfd-based PID reservation; after the leader is
+  reaped, `/proc` is used only to classify members of the owned process
+  group and `kill(-pgid, 0)` probes group identity, with bounded entries and
+  fail-closed uncertainty. Containment is held until the kernel reports the
+  group gone, an unreapable worker degrades collection and blocks new workers
+  until it exits, and a single bounded reaper (20ms..500ms backoff) drives
+  the wait. Windows
   workers are assigned to a Job Object with `KILL_ON_JOB_CLOSE` before
   collection starts, job containment (`ActiveProcesses==0`) is checked
   before the handle is released, fail closed when isolation fails, and
@@ -79,9 +80,11 @@ Implemented:
   `tests/mirv-agent-schema-smoke.mjs`; server upload/import
   preview, idempotency, conflict, gzip storage and retention are covered by
   the existing API and smoke tests.
-- Configuration/command polling, fixed command handling (`inventory`,
-  `config`, `diagnostics`, `update` scaffold), ack/status/result lifecycle and
-  authentication pause on 401/403.
+- Configuration/request polling, fixed server-addressed request handling
+  (`inventory`, `config`, `diagnostics`, `update` scaffold), one terminal
+  result per request with UUID idempotency and authentication pause on
+  401/403. There is no lease, renewal, expiry or universal local command
+  journal.
 - Cached schedule evaluation shared with PostgreSQL semantics: classic cron
   DOM/DOW OR and `0/7` Sunday union, ten-year rare-date search (including
   2096-2104), DST gap skips and overlap enumeration, and deterministic MD5
@@ -91,10 +94,10 @@ Implemented:
   signature boundary. Applying an update persists `awaiting_restart` and
   reports pending; startup reconciliation verifies the actually running
   version/artifact/binary SHA-256 before reporting success or diagnosing
-  mismatch, and the single reconciled terminal result is delivered once
-  with idempotent retry (replay accepted) using the original command
-  lease, renewing an expired active lease via the existing status
-  transition; repeated commands do not re-apply. Signed Ed25519 trust,
+  mismatch, and the reconciled result is reported on the next regular API
+  cycle when the update request is polled again; repeated requests report
+  the reconciled state without re-applying. Success depends on the actual
+  running identity, never on a lease or expiry. Signed Ed25519 trust,
   privileged replacement and rollback belong to stage #221;
   `apply-update` fails closed in this stage.
 - Secret-safe health state and diagnostics redaction.
@@ -117,7 +120,7 @@ runtime integration.
 | Windows install/state | `%ProgramFiles%\MIRV\Agent`, `%ProgramData%\MIRV\Agent` |
 | Windows service | `MirvAgent` |
 | API namespace | `/api/v1/mirv-agent/*` |
-| State files | `queue.json` (the single actual snapshot; a legacy FIFO JSON array is migrated to the newest snapshot), `last-collection.json`, `snapshot-delivery.json` (confirmed delivery keyed by sample_id and digest), `command-journal.json`, `health.json`, `update-state.json` beside `queue_path` |
+| State files | `queue.json` (the single actual snapshot; a legacy FIFO JSON array is migrated to the newest snapshot), `last-collection.json`, `snapshot-delivery.json` (confirmed delivery keyed by sample_id and digest), `health.json`, `update-state.json` beside `queue_path` |
 
 ## Target OS and toolchain baseline
 
@@ -168,8 +171,8 @@ manual (`workflow_dispatch`) and is not triggered by branch pushes.
 Unit tests cover config permissions (`0600`) and Windows ACL compilation,
 strict JSON decoding plus legacy `queue_limit` acceptance, atomic replacement
 with pre-commit/post-commit failure injection and real-file-change checks,
-CommittedError propagation without secret leakage in config/enroll/journal/
-update/health/CLI, journal pre/post-commit failure and reopen, single-snapshot
+CommittedError propagation without secret leakage in config/enroll/update/
+health/CLI, single-snapshot
 replacement with fault injection (disk write/delete failures) and legacy FIFO
 JSON-array migration, pending delivery not blocking due collection, multi-day
 offline/restart recovery delivering only the latest snapshot, persisted
@@ -177,8 +180,9 @@ delivery state across restart/crash/replacement with no re-upload of confirmed
 snapshots, upload receipt sample_id mismatch/foreign UUID handling, mandatory
 `Once` rejecting permanent/local limit/inventory failures, redelivery/duplicate
 receipts without duplicate sample_id or duplicate collection for one scheduled
-command, negotiated snapshot/result limits, persisted last collection with
-failure consistency including committed warnings, command journal replay,
+request, negotiated snapshot/result limits, persisted last collection with
+failure consistency including committed warnings, request coalescing/cancel/
+result replay,
 schedule DOM/DOW OR, rare dates 2096-2104, DST gap/overlap and shared jitter
 vectors, health/diagnostic redaction, transport TLS enforcement, same-origin
 redirect limits, timeout, backoff, response limits, 401/403 negative paths,
@@ -189,7 +193,7 @@ blocking and recovery, bounded own-PGID `/proc` classification plus
 directory/registry partial-EOF checks,
 update state/download/version/awaiting-restart crash-restart reconciliation
 and mismatch diagnosis, fail-closed manager behavior, runner
-command/delivery/auth flows, and CLI exit codes. The Windows ACL test
+request/delivery/auth flows, and CLI exit codes. The Windows ACL test
 (`internal/config/config_windows_test.go`) is build-tagged `windows` and
 compiled for the Windows targets in CI; runtime execution requires a real
 Windows host.

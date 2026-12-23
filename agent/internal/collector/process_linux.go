@@ -10,8 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-
-	"golang.org/x/sys/unix"
 )
 
 const (
@@ -35,33 +33,6 @@ func init() {
 		groupGone:      linuxGroupGone,
 		groupMembers:   linuxGroupMembers,
 	}
-}
-
-// openProcessIdentity pins the leader's numeric PID with a pidfd. While the
-// descriptor is open the kernel cannot recycle that PID number, so the worker
-// process-group ID (leader PID) cannot be reused by an unrelated group before
-// containment is confirmed and the descriptor is closed. Kernels without
-// pidfd_open fall back to process-group verification and the documented
-// limitation.
-func openProcessIdentity(pid int) (int, error) {
-	if pid <= 0 {
-		return -1, errors.New("invalid process identity")
-	}
-	fd, err := unix.PidfdOpen(pid, 0)
-	if err == nil {
-		return fd, nil
-	}
-	if errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EINVAL) {
-		return -1, nil
-	}
-	return -1, err
-}
-
-func closeProcessIdentity(fd int) error {
-	if fd < 0 {
-		return nil
-	}
-	return unix.Close(fd)
 }
 
 // linuxGroupMembers inspects /proc only to classify members of one owned

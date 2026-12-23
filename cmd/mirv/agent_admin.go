@@ -80,13 +80,13 @@ func (s *identity) agentAdminDispatch(w http.ResponseWriter, r *http.Request) {
 			}
 			notFound()
 			return
-		case "commands":
+		case "requests":
 			if method == "GET" {
-				s.agentCommandsList(w, r)
+				s.agentRequestsList(w, r)
 				return
 			}
 			if method == "POST" {
-				s.agentCommandCreateAny(w, r)
+				s.agentRequestCreateAny(w, r)
 				return
 			}
 			notFound()
@@ -185,27 +185,27 @@ func (s *identity) agentAdminDispatch(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-	case "commands":
+	case "requests":
 		if len(segs) == 2 {
 			if segs[1] == "bulk" {
 				if method == "POST" {
-					s.agentCommandsBulk(w, r)
+					s.agentRequestsBulk(w, r)
 					return
 				}
-			} else if segs[1] == "bulk-cancel" || segs[1] == "cancel-bulk" {
+			} else if segs[1] == "cancel-bulk" {
 				if method == "POST" {
-					s.agentCommandsCancelBulk(w, r)
+					s.agentRequestsCancelBulk(w, r)
 					return
 				}
 			} else if method == "GET" {
 				r.SetPathValue("id", segs[1])
-				s.agentCommandDetail(w, r)
+				s.agentRequestDetail(w, r)
 				return
 			}
 		}
 		if len(segs) == 3 && segs[2] == "cancel" && method == "POST" {
 			r.SetPathValue("id", segs[1])
-			s.agentCommandCancel(w, r)
+			s.agentRequestCancel(w, r)
 			return
 		}
 	case "discovered":
@@ -254,8 +254,8 @@ func (s *identity) agentAdminDispatch(w http.ResponseWriter, r *http.Request) {
 			}
 			if method == "POST" {
 				switch segs[1] {
-				case "commands":
-					s.agentCommandCreate(w, r)
+				case "requests":
+					s.agentRequestCreate(w, r)
 					return
 				case "revoke":
 					s.agentRevoke(w, r)
@@ -445,7 +445,7 @@ func (s *identity) agentSnapshotDetail(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, 200, obj)
 }
 
-func (s *identity) agentCommandCreate(w http.ResponseWriter, r *http.Request) {
+func (s *identity) agentRequestCreate(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !orgIDPattern.MatchString(id) {
 		if !s.mutation(w, r) {
@@ -457,14 +457,14 @@ func (s *identity) agentCommandCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	s.agentCommandCreateFor(w, r, id)
+	s.agentRequestCreateFor(w, r, id)
 }
 
-func (s *identity) agentCommandCreateAny(w http.ResponseWriter, r *http.Request) {
-	s.agentCommandCreateFor(w, r, "")
+func (s *identity) agentRequestCreateAny(w http.ResponseWriter, r *http.Request) {
+	s.agentRequestCreateFor(w, r, "")
 }
 
-func (s *identity) agentCommandCreateFor(w http.ResponseWriter, r *http.Request, pathAgent string) {
+func (s *identity) agentRequestCreateFor(w http.ResponseWriter, r *http.Request, pathAgent string) {
 	if !s.mutation(w, r) {
 		return
 	}
@@ -504,7 +504,7 @@ func (s *identity) agentCommandCreateFor(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	var out json.RawMessage
-	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.command_create($1,$2::uuid,$3,$4,$5::jsonb,$6)",
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.request_create($1,$2::uuid,$3,$4,$5::jsonb,$6)",
 		digest, agentID, in.Kind, in.Reason, payload, in.RequestKey).Scan(&out); err != nil {
 		kbError(w, err)
 		return

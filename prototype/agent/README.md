@@ -5,7 +5,7 @@ Standalone synthetic UX prototype for the independent MIRV Agent design
 never contacts the application, changes real records or persists state.
 
 Screens: agents, registration keys, installation, agent card, schedules,
-command queue, discovered devices/discrepancies/stock suggestions and offline
+request queue, discovered devices/discrepancies/stock suggestions and offline
 JSON import. Local organization filters default to all accessible
 organizations in every module; there is no global organization selector.
 The header data-state selector demonstrates loaded, loading, empty and error

@@ -1,17 +1,20 @@
 # MIRV Agent — stage 1 design contract (protocol v1)
 
-Status: stage 1 design approved in TMS #216; stage 2 server foundation
-implemented in TMS #217 (migrations 035–038, `mirv_agent` schema, admin/agent/
-MCP API, artifact metadata and worker). Agent binaries, installers, signed
-update pipeline, host system tests and release remain future work; no release
-is published by this stage. The decision record is
-[ADR 0021](adr/0021-mirv-agent.md); TMS #213 is the parent task and #215 is
-the technical project.
+Status: stage 1 design approved in TMS #216; server foundation and simplified
+request control plane implemented through migration 042 (revised TMS #230).
+Agent binaries, installers, signed update pipeline, host system tests and
+release remain future work; no release is published by this stage. The
+decision record is [ADR 0021](adr/0021-mirv-agent.md); TMS #213 is the parent
+task and #215 is the technical project.
 
 This document is the single implementation contract for namespace, HTTP API,
-database schema, keys/credentials/ACL, schedules, commands, snapshots,
+database schema, keys/credentials/ACL, schedules, requests, snapshots,
 offline import, updates, threat model and verification. Where another file
 or an older direction conflicts, this document and ADR 0021 take precedence.
+Server-addressed requests replace the former leased command queue, lease
+tokens, expiry, delivery attempts and local command journal. Design and
+history stay simple: the server writes addressed request rows, the agent
+polls and executes supported requests sequentially, and reports one result.
 
 ## 1. Fixed owner decisions
 
@@ -147,25 +150,25 @@ response `201`:
   "config_revision": 1,
   "server_time": "2026-12-19T10:00:00Z",
   "schedule": { "scope_type": "global", "kind": "time", "time_of_day": "03:00", "timezone": "UTC", "jitter_seconds": 300 },
-  "limits": { "poll_seconds": 60, "snapshot_bytes": 4194304, "command_result_bytes": 65536 },
+  "limits": { "poll_seconds": 60, "snapshot_bytes": 4194304, "result_bytes": 65536 },
   "capabilities": ["snapshot_v1", "offline_collect", "self_update_v1"]
 }
 ```
 The credential is shown/returned only here and stored by the agent with
 owner-only ACL; enrollment bootstrap parameters are deleted after success.
 The server stores the key digest, increments use count, records agent
-registration/history and audit, and queues the immediate primary `inventory`
-command with reason `enroll`. Repeating enroll with the same key creates a
+registration/history and audit, and queues an immediate primary `inventory`
+request with reason `enroll`. Repeating enroll with the same key creates a
 new agent and is controlled by key limits/rate limit/audit; an agent cannot
 enroll a second credential without rotation.
 
-### 4.2 Configuration and command poll
+### 4.2 Configuration and request poll
 
 `GET /api/v1/mirv-agent/config` (Bearer). Default poll 60 seconds with
-server-directed jitter (0–15%) and backoff; the agent sends its current
+agent-side jitter (0–15%) and backoff; the agent sends its current
 version/capabilities in `User-Agent: mirv-agent/<version>` and optional query
-`?since=<config_revision>` (response may be `304` when unchanged). Timeout is
-bounded; response <= 256 KiB.
+`?since=<config_revision>` (response may be `304` when the revision is
+unchanged and no request is active). Timeout is bounded; response <= 256 KiB.
 
 Response `200`:
 ```json
@@ -173,80 +176,79 @@ Response `200`:
   "config_revision": 4,
   "server_time": "2026-12-19T10:01:00Z",
   "schedule": { "scope_type": "org", "kind": "cron", "cron": "0 3 * * *", "timezone": "Europe/Moscow", "jitter_seconds": 300 },
-  "commands": [
+  "requests": [
     {
-      "command_id": "uuid",
+      "request_id": "uuid",
       "kind": "inventory",
       "reason": "manual",
-      "lease_token": "random opaque token",
-      "lease_expires_at": "2026-12-19T10:06:00Z",
-      "expires_at": "2026-12-19T12:00:00Z",
       "payload": {}
     }
   ],
-  "update": null,
-  "limits": { "snapshot_bytes": 4194304, "result_bytes": 65536 }
+  "limits": { "poll_seconds": 60, "snapshot_bytes": 4194304, "result_bytes": 65536 }
 }
 ```
 The schedule is the resolved effective schedule cached locally as fallback.
-`commands` contains only this agent's queued/expired-lease work; delivery
-stores a lease token and advances `queued -> delivered`. A canceled/expired
-command is not delivered or is delivered as canceled status. `update` is
-only a signed manifest reference delivered through an `update` command, not
-an unsigned URL. The agent enforces the negotiated limits locally: uploads
-are bounded by `min(snapshot_bytes, 4 MiB)` and command results by
-`min(result_bytes, 64 KiB)` (the unchanged command journal maximum). A
-stored snapshot that exceeds a newly negotiated smaller limit is rejected
-locally, and an oversized command result is reported as failed
-`result_too_large` before journaling/upload. Legacy local configuration
-files containing the removed `queue_limit` field are accepted on load,
-ignored, and never written again; all other unknown fields remain rejected.
+`requests` contains only this agent's eligible work: pending requests whose
+`scheduled_for` is unset or due, plus running requests re-returned until a
+result is reported. A pending request becomes `running` when delivered and
+stays active until the agent reports a terminal result; there is no lease,
+renewal, expiry, acknowledgement or redelivery token. `update` payloads carry
+only the signed manifest fields, never an unsigned URL. The agent enforces
+the negotiated limits locally: uploads are bounded by
+`min(snapshot_bytes, 4 MiB)` and request results by
+`min(result_bytes, 64 KiB)`. A stored snapshot that exceeds a newly
+negotiated smaller limit is rejected locally, and an oversized request result
+is reported as failed `result_too_large` before upload. Legacy local
+configuration files containing the removed `queue_limit` field are accepted
+on load, ignored, and never written again; all other unknown fields remain
+rejected.
 
-### 4.3 Command lifecycle
+### 4.3 Request lifecycle and coalescing
 
-States: `queued -> delivered -> accepted -> running -> succeeded|failed|canceled|expired|superseded`.
-The server permits only forward transitions; invalid transitions return 409.
-A lease expires without ack and may be redelivered with a new lease token
-for the same `command_id` (bounded attempts). The agent keeps a local journal
-of recent command IDs and results; a duplicate delivery is acknowledged
-without re-execution. `lease_token` is required on all calls below.
+States: `pending -> running -> succeeded|failed|canceled`. Pending and
+running are active; succeeded, failed and canceled are terminal. The server
+permits only forward transitions; invalid transitions return 409 (`M0014`).
 
-- `POST /api/v1/mirv-agent/commands/{command_id}/ack` — `{lease_token,
-  accepted, reason?}` -> `200 {state}`; `running`/`succeeded` requires prior
-  ack. If canceled/expired/stale lease -> `409` or `410`, and the agent marks
-  it canceled without starting.
-- `POST /api/v1/mirv-agent/commands/{command_id}/status` — `{lease_token,
-  state, progress?}` for `accepted`, `running`, `succeeded`, `failed` or
-  `canceled`; `progress` is a bounded fixed object (no arbitrary text).
-- `POST /api/v1/mirv-agent/commands/{command_id}/result` — final
-  `{lease_token, state: succeeded|failed|canceled, result: object|null,
-  error_code?, error_message?}`. Result <= 64 KiB; retry of the same final
-  result is idempotent `200`; a different result is 409. Successful result
-  payloads per kind:
+At most one pending request exists per agent and kind: creating a newer
+pending request cancels older pending requests for that agent and kind with
+event reason `coalesced`. Running requests are never replaced or canceled by
+coalescing. Request kinds are fixed and validated (`inventory`, `config`,
+`diagnostics`, `update`); there is no arbitrary shell, path, environment or
+flag. An update request is rejected while another update is running and
+requires a signed active artifact for the agent's os/arch and capability
+`self_update_v1`. At most 50 pending/running requests are allowed per agent.
+Manual and bulk creates are idempotent by `request_key`.
+
+The agent executes delivered requests sequentially and reports one terminal
+result per request through:
+- `POST /api/v1/mirv-agent/requests/{request_id}/result` — `{state:
+  succeeded|failed|canceled, result?: object|null, error_code?,
+  error_message?}`. Result <= 64 KiB; error code is a bounded lowercase
+  identifier and error message is bounded/redacted. A result is accepted only
+  while the request is `running`. Retrying the same terminal result returns
+  `200 {request_id, state, replayed: true}`; a different result returns 409.
+  A server-canceled request remains `canceled` and ignores a late agent result
+  as an idempotent replay. Successful result payloads per kind:
   - `inventory`: `{sample_id, snapshot_status: accepted|duplicate}` (the
     snapshot itself is uploaded separately);
   - `config`: `{config_revision}`;
   - `diagnostics`: only the fixed safe fields of section 4.6;
   - `update`: `{version, outcome: succeeded|rolled_back|failed, detail_code?}`.
-    A successful apply persists `awaiting_restart` and keeps the command
-    result pending (`outcome: awaiting_restart`, `detail_code:
-    restart_pending`); no terminal result is persisted or sent before the
-    host actually restarts. Startup reconciliation verifies the actually
-    running version, artifact and binary SHA-256, confirming `succeeded`
-    only on a match and recording `failed/restart_mismatch`,
-    `failed/artifact_mismatch` or `failed/binary_mismatch` otherwise. The
-    single reconciled terminal result is then delivered exactly once with
-    idempotent retry (an identical replay is accepted), using the original
-    command lease; an elapsed active lease is renewed through the existing
-    accepted/running status transition. Repeated commands report the
+    A successful apply persists `awaiting_restart` and sends no terminal
+    result while the request remains active for a later poll; no success is
+    reported from the local state file alone or from command/lease expiry.
+    Startup reconciliation verifies the actually running version, artifact
+    and binary SHA-256, confirming `succeeded` only on a match and recording
+    `failed/restart_mismatch`, `failed/artifact_mismatch` or
+    `failed/binary_mismatch` otherwise. The reconciled result is reported on
+    the next regular API cycle; repeating the update request reports the
     reconciled state without re-applying.
 
-Command bodies are fixed and validated: `inventory` reason
+Request payloads are fixed and validated: `inventory` reason
 `enroll|schedule|manual|bulk`; `config` empty; `diagnostics` fixed checks
 `version|config_hash|server_reachable|queue_size|last_errors`; `update`
 manifest fields `version`, `artifact`, `os`, `arch`, `sha256`, `size`,
-`min_version`, `key_id`, `signature`. No arbitrary shell, path, environment
-or flag is accepted.
+`min_version`, `key_id`, `signature`.
 
 ### 4.4 Snapshot upload
 
@@ -280,12 +282,13 @@ receipt/status metadata, never another agent's snapshot or observation.
 
 ### 4.5 Updates download
 
-`GET /api/v1/mirv-agent/updates/{command_id}/{artifact}` (Bearer). The server
-checks that `command_id` is an active `update` command for this agent,
-artifact/version matches the signed manifest, size <= 128 MiB and serves the
-immutable artifact bytes with `Content-Length`, `ETag`/`sha256` and
-`Cache-Control: no-store`. The agent verifies SHA-256, Ed25519 signature and
-artifact version before installation. There is no MirvMon update endpoint.
+`GET /api/v1/mirv-agent/updates/{request_id}/{artifact}` (Bearer). The server
+checks that `request_id` is an active `update` request (`pending` or
+`running`) for this agent, artifact/version matches the signed manifest,
+size <= 128 MiB and serves the immutable artifact bytes with
+`Content-Length`, `ETag`/`sha256` and `Cache-Control: no-store`. The agent
+verifies SHA-256, Ed25519 signature and artifact version before installation.
+There is no MirvMon update endpoint.
 
 ### 4.6 Diagnostics and health
 
@@ -319,18 +322,18 @@ organization filter default all accessible organizations.
   Status thresholds derive from poll interval (online <= 2 intervals,
   degraded <= 10, else offline; never enrolled/seen = never_seen).
 - `GET /api/v1/agents/{id}` — detail, capabilities, last/next inventory,
-  effective schedule with source scope, pending commands, latest snapshot
-  summary, update/version history and role.
-- `GET /api/v1/agents/{id}/history?offset=` — agent/command/version/snapshot
+  effective schedule with source scope, pending/running requests, latest
+  snapshot summary, update/version history and role.
+- `GET /api/v1/agents/{id}/history?offset=` — agent/request/version/snapshot
   history (bounded/redacted).
 - `GET /api/v1/agents/{id}/snapshots?offset=` and
   `GET /api/v1/agents/{id}/snapshots/{sample_id}` — authorized summaries and
   schema-validated payload view (compressed storage is decompressed on read;
   ACL enforced server-side).
-- `POST /api/v1/agents/{id}/commands` — create one fixed command
+- `POST /api/v1/agents/{id}/requests` — create one fixed request
   (`inventory|config|diagnostics|update`) with `request_key`; `update`
   requires a signed release for the agent's os/arch and active capability
-  `self_update_v1`.
+  `self_update_v1`, and is rejected while another update is running.
 - `POST /api/v1/agents/{id}/revoke` — revoke active credentials and block
   agent API (`request_key`); `POST /api/v1/agents/{id}/rotate-credential` —
   issue a new individual credential (returned once) with optional bounded
@@ -403,30 +406,30 @@ organization filter default all accessible organizations.
   MD5 of lowercase `agentID|scheduleID|scopeType|scopeID|UTC timestamp` with
   fixed microsecond precision (`YYYY-MM-DDTHH:MM:SS.ffffffZ`), first four
   bytes big-endian modulo `jitter_seconds + 1`, yielding seconds in
-  `[0, jitter_seconds]`. `scheduler_tick`
-  supports interval, time and cron rules without catch-up and with
-  coalescing: it materializes at most one future occurrence (strictly after
-  `p_now`) when no scheduled command for that rule is already active
-  (`queued`, `delivered`, `accepted` or `running`). An active command is
-  never replaced or canceled; missed old occurrences are skipped without
-  stopping future ones, so offline agents and short intervals cannot
-  accumulate overdue commands or duplicate materialization after restart.
-  Manual and already executing commands are unaffected by coalescing.
+  `[0, jitter_seconds]`. The scheduler folds that jitter into the request's
+  `scheduled_for` and creates at most one future scheduled `inventory`
+  request per effective rule and agent (strictly after `p_now`) when no
+  scheduled inventory request for that rule is active (`pending` or
+  `running`) and no pending manual/bulk inventory request exists. Active
+  requests are never replaced or canceled by coalescing; missed old
+  occurrences are skipped without stopping future ones, so offline agents
+  and short intervals cannot accumulate overdue requests or duplicate
+  materialization after restart. A future scheduled request that is already
+  pending prevents duplicate future inserts.
   Under the same scheduler lock, an effective schedule change (rule update,
-  disable, removal or inheritance switch) cancels only queued scheduled
-  inventory commands from the outdated rule and appends a `command_events`
-  record with `details.reason = schedule_changed`. Delivered, accepted and
-  running scheduled commands are never canceled; they continue to block new
-  scheduled materialization until they reach a terminal state. Manual
-  commands are untouched and do not block scheduled commands.
-  Materialization is set-based under the scheduler advisory lock, with
-  index-backed per-schedule state checks and shared resolution of fleet-wide
-  time/cron candidates; a 10k-agent tick completes within the worker's 10s
-  timeout instead of rolling back and starving the fleet. Insertion is under
-  the scheduler advisory lock with unique
-  `(agent_id, schedule_id, scheduled_for)` and deterministic jitter. Command
-  expiry is relative to delivery (`deliver_after + 2 hours`), not to the
-  tick time.
+  disable, removal or inheritance switch) cancels only pending scheduled
+  inventory requests from the outdated rule and appends a `request_events`
+  record with `details.reason = schedule_changed`. Running scheduled
+  requests are never canceled; they continue to block new scheduled
+  materialization until they reach a terminal state. Manual and bulk
+  requests are untouched and pending manual/bulk inventory prevents
+  scheduled pile-up. Materialization is set-based under the scheduler
+  advisory lock, with index-backed per-schedule state checks and shared
+  resolution of fleet-wide time/cron candidates; a 10k-agent tick completes
+  within the worker's 10s timeout instead of rolling back and starving the
+  fleet. Insertion is under the scheduler advisory lock with unique
+  `(agent_id, schedule_id, scheduled_for)` and deterministic jitter. There is
+  no request expiry or delivery lease.
 - `GET/PUT /api/v1/agents/policies/{org_id}` — `{auto_create_unrecorded:
   false|true, retention_days: 365}` defaults `false` and `365`; owner/admin
   write, version/request key/audit. `retention_days` accepts an integer from
@@ -434,23 +437,34 @@ organization filter default all accessible organizations.
   snapshot for each agent and removes older snapshots beyond the configured
   days.
 
-### 5.4 Command queue
+### 5.4 Request queue
 
-- `GET /api/v1/agents/commands?org_id=&agent_id=&state=&kind=&offset=` —
-  ACL-filtered queue/history with lease/expiry/cancel/result metadata.
-- `POST /api/v1/agents/commands` — one command for an agent (as 5.1).
-- `POST /api/v1/agents/commands/bulk` — `{org_id, agent_ids[], kind,
-  reason:"bulk", payload?, jitter_seconds?, expires_at?, request_key}`;
-  validates all agents in the same org/permission scope, creates commands
-  atomically (or batch id), applies optional jitter per agent, rate/queue
-  limits and audit; returns `{batch_id, commands:[...]}`.
-- `POST /api/v1/agents/commands/{id}/cancel` —
-  `{request_key}`; allowed in queued/delivered/accepted/running; sets
-  `cancel_requested` and transitions to `canceled` when acknowledged/next
-  poll; server refuses start after cancel/expiry. Bulk cancel accepts exact
-  IDs in the same call with request key.
-- `GET /api/v1/agents/commands/{id}` — detail with transition history from
-  `command_events`; no secret values.
+Requests are server-addressed rows; there is no lease, expiry or retry
+attempt state. Admin/MCP lists and detail include `id`/`request_id`, org_id,
+agent_id, kind, reason, payload, state `pending|running|succeeded|failed|canceled`,
+requested_by, batch_id, schedule_id, scheduled_for, result, error_code,
+error_message, timestamps and version.
+
+- `GET /api/v1/agents/requests?org_id=&agent_id=&state=&kind=&offset=` —
+  ACL-filtered queue/history with result and transition metadata.
+- `POST /api/v1/agents/{id}/requests` or
+  `POST /api/v1/agents/requests` (`agent_id` in body) — one request for an
+  agent with `{kind, reason?: manual|bulk, payload?, request_key}`. A newer
+  pending request for the same agent/kind cancels older pending ones.
+- `POST /api/v1/agents/requests/bulk` — `{org_id, agent_ids[], kind,
+  reason:"bulk", payload?, jitter_seconds?, request_key}`; validates all
+  agents in the same org/permission scope (up to 100), creates requests
+  atomically with a batch id, applies optional deterministic jitter to
+  `scheduled_for`, rate/queue limits and audit; returns `{batch_id,
+  requests:[...]}`. Only `inventory`, `config` and `diagnostics` are allowed
+  in bulk.
+- `POST /api/v1/agents/requests/{id}/cancel` — `{request_key}`; allowed in
+  pending/running, transitions to canceled and appends a `request_events`
+  history entry; the agent sees cancellation instead of starting work.
+- `POST /api/v1/agents/requests/cancel-bulk` — `{ids[], request_key}`;
+  exact IDs in one organization, 1..100, transactional and audited.
+- `GET /api/v1/agents/requests/{id}` — detail with transition history from
+  `request_events`; no secret values.
 
 ### 5.5 Discovered devices, discrepancies, stock suggestions
 
@@ -528,11 +542,11 @@ Offline import:
 MCP shares the authorized service layer and audit, requires explicit
 `org_id`, intersects token organization scope with current membership role,
 uses request keys/versions and returns no secret values. v1 read tools:
-`list_agents`, `get_agent`, `list_agent_history`, `list_agent_commands`,
+`list_agents`, `get_agent`, `list_agent_history`, `list_agent_requests`,
 `list_registration_keys` (metadata only), `list_schedules`, `list_discovered`,
 `list_discrepancies`, `list_stock_suggestions`, `get_agent_policy`.
-Permitted write tools: `write_schedule`, `write_group`, `create_agent_command`,
-`bulk_agent_command`, `cancel_agent_command`, `resolve_discovered_match`,
+Permitted write tools: `write_schedule`, `write_group`, `create_agent_request`,
+`bulk_agent_request`, `cancel_agent_request`, `resolve_discovered_match`,
 `resolve_discrepancy`, `resolve_stock_suggestion` (only where the MCP
 credential has write scope and the user has write role), `write_agent_policy`.
 Explicitly excluded from MCP: creating or revealing registration-key secrets,
@@ -556,23 +570,25 @@ added explicitly before implementation and tested for existing tokens.
   format and canonicalization are versioned and tested; public keys are
   embedded by key_id and can be rotated with overlap. The same manifest
   validates installer packages and agent updates.
-- Update command payload contains only signed manifest fields. The agent
+- Update request payload contains only signed manifest fields. The agent
   downloads from the same origin over HTTPS with size/time limits, verifies
   manifest signature, artifact SHA-256 and size, checks semantic version and
   min_version, atomically installs, keeps `.previous`, restarts, confirms
-  the new version and rolls back to `.previous` on failure. Status transitions
-  are `pending -> accepted -> downloading -> installing -> awaiting_restart ->
-  succeeded|failed|rolled_back`; stale/superseded commands are not applied.
+  the new version and rolls back to `.previous` on failure. Local update
+  states are `pending -> accepted -> downloading -> installing ->
+  awaiting_restart -> succeeded|failed|rolled_back`. There is no lease or
+  terminal-result queue: after a successful apply the request remains active
+  (`running` on the server) while the agent reports nothing until startup
+  reconciliation against the actually running version/artifact/SHA-256
+  finishes; the next regular API cycle then reports the reconciled result.
+  Repeated requests report the reconciled state without re-applying.
   The privileged update helper (Linux systemd path/service, Windows service)
-  revalidates the signed command/manifest before applying. Wrong signature,
-  bad hash, oversize, old version and rollback failure are mandatory tests.
+  revalidates the signed manifest before applying. Wrong signature, bad hash,
+  oversize, old version and rollback failure are mandatory tests.
   Stage boundary: signed Ed25519 trust and the privileged replacement/rollback
   helper belong to stage #221; in this stage `apply-update` fails closed and
   no production wiring can reach `awaiting_restart`. The
-  `awaiting_restart` persistence, startup reconciliation against the
-  actually running version/artifact/binary SHA-256, and the single
-  post-restart terminal result delivery (idempotent replay, lease renewal
-  through the existing accepted/running status transition) are covered by
+  `awaiting_restart` persistence and startup reconciliation are covered by
   injected-apply tests.
 
 ## 7. Snapshot JSON Schema v1
@@ -635,7 +651,7 @@ Unknown facts must be `null` or absent, never `0` or `false`; known fields
 type/format/length/range validated; unknown future properties are tolerated
 in v1 and ignored by older servers; backward compatibility uses capability
 negotiation rather than breaking v1. Collectors never collect documents,
-browse history, passwords, process command lines or arbitrary files;
+browse history, passwords, license keys, process command lines or arbitrary files;
 production collection is isolated in one short-lived same-binary
 `collect-worker` child process whose strict startup gate and allowlisted
 environment exclude configuration/credentials and recursive collection.
@@ -643,15 +659,14 @@ The parent owns the real deadline, bounded stdout/stderr and canonical
 JSON validation/persistence, preserving the previous snapshot on failure.
 On Unix the worker is a separate process group: termination signals the
 whole group (`kill(-pgid, SIGKILL)`) and never signals individual scanned
-PIDs, so a reused PID/PGID cannot be signaled. The Linux worker
-PID/process-group ID is pinned with `pidfd_open` while containment is
-pending; `/proc` is used only to classify members of the one owned process
-group (live vs zombies, bounded entries), and any uncertainty fails
-closed. The reservation is held until the whole group is gone —
-`SIGKILL` alone does not mean the group exited (D-state members keep the
-reservation) — and an unreapable worker degrades collection and blocks
-new workers until it exits; a single bounded reaper (20ms..500ms backoff)
-drives that wait. On Windows the worker is assigned to a Job Object with
+PIDs, so a reused PID/PGID cannot be signaled. There is no pidfd-based PID
+reservation; after the leader is reaped, `/proc` is used only to classify
+members of the owned process group and `kill(-pgid, 0)` probes group
+identity, with bounded entries and fail-closed uncertainty. Containment is
+held until the kernel reports the group gone and an unreapable worker
+degrades collection and blocks new workers until it exits; a single bounded
+reaper (20ms..500ms backoff) drives that wait and is stopped on cleanup.
+On Windows the worker is assigned to a Job Object with
 `KILL_ON_JOB_CLOSE` before the startup gate opens, and job containment
 (`ActiveProcesses==0`) is checked before the Job Object handle is
 released; fail closed if isolation or termination cannot be established
@@ -677,9 +692,10 @@ details may refine column names without changing contracts):
   `agents`, `agent_credentials`, `agent_events`, `agent_requests`,
   `agent_audit_events`; enrollment/authentication functions; archive/purge
   guards and handlers.
-- **036 `agent_schedules_commands`**: `groups`, `group_members`, `schedules`,
-  `commands`, `command_events`, effective-schedule function, scheduler
-  materialization/expiry functions.
+- **036 `agent_schedules_commands`**: historical `groups`, `group_members`,
+  `schedules`, `commands`, `command_events`, effective-schedule function,
+  scheduler materialization/expiry functions (command queue tables/functions
+  replaced by 042).
 - **037 `agent_snapshots_observations`**: `snapshots`, `observations`,
   `observation_identifiers`, `observation_assets`, `discrepancies`,
   `stock_suggestions`, `agent_policies`, import/validation functions.
@@ -687,27 +703,38 @@ details may refine column names without changing contracts):
   manifest; public keys remain in application configuration), audit/retention
   cleanup indexes/functions and MCP integration functions. No private keys in
   DB.
-- **039 `agent_schedule_hardening`**: command expiry under the scheduler
-  advisory lock and idempotent schedule materialization; strict cron/timezone
-  validators; classic DOM/DOW OR day matching, Sunday `0/7` union, ten-year
-  rare-date search and shared DST gap/overlap helpers.
-- **040 `agent_single_snapshot`**: migration 036 remains unchanged;
-  `agent_config` drops the removed `queue_bytes` limit and advertises
-  `snapshot_bytes`/`result_bytes`. Restores no-catch-up `scheduler_tick` for
-  interval, time and cron rules via `cron_next`: only the next future
-  occurrence is materialized when no scheduled command is active
-  (`queued`/`delivered`/`accepted`/`running`), coalescing prevents backlog
-  for offline agents and short intervals without canceling manual or
-  executing commands, old occurrences are skipped without stopping future
-  scheduling, expiry is `deliver_after + 2 hours`, and jitter/unique
-  dedup/events are preserved. Adds the Go/PostgreSQL-identical deterministic
-  MD5 jitter function, set-based materialization that caches fleet-wide
-  time/cron resolution and a partial active-schedule command index so a large
-  fleet does not exceed the worker tick timeout and roll back. Effective
-  schedule changes cancel only queued outdated-rule scheduled inventory with
-  `schedule_changed` events; delivered/accepted/running scheduled commands
-  are never canceled and block new scheduled commands until terminal, while
-  manual commands remain untouched.
+- **039 `agent_schedule_hardening`**: historical command expiry/delivery
+  materialization (superseded by 042); strict cron/timezone validators;
+  classic DOM/DOW OR day matching, Sunday `0/7` union, ten-year rare-date
+  search and shared DST gap/overlap helpers.
+- **040 `agent_single_snapshot`**: historical migration 036 remains
+  unchanged; `agent_config` drops the removed `queue_bytes` limit and
+  advertises `snapshot_bytes`/`result_bytes`. Cached schedule/no-catch-up
+  semantics, deterministic MD5 jitter, set-based materialization and
+  effective-schedule cleanup originate here.
+- **041 `agent_command_lease_renewal`**: historical lease-renewal helper
+  (removed by 042).
+- **042 `agent_requests`**: replaces the leased command queue with
+  server-addressed `requests` and append-only `request_events`. Preserves
+  existing command rows and event history by mapping states (`queued`,
+  `delivered`, `accepted` to `pending`/`running`, canceled/expired/superseded
+  to `canceled`) and coalescing pending requests per agent/kind to the latest;
+  drops old command tables/functions. Adds `request_json`,
+  `request_payload_valid`, `request_result_valid`, `requests_list`,
+  `request_detail`, `request_create`, `request_cancel`, `requests_bulk`,
+  `requests_cancel_bulk`, `request_result`, `new_request`, and replaces
+  `enroll`, `agent_config`, `scheduler_tick`, `agent_list_json`,
+  `agent_detail`, `agent_history`, `artifact_for_update`,
+  `purge_organization`, `integration_call` and `agent_set_archived`.
+  States are `pending|running|succeeded|failed|canceled` with no lease,
+  expiry, attempt, delivery-after or cancel-requested columns. Scheduler
+  merges jitter into `scheduled_for`, coalesces pending/running scheduled
+  inventory and pending manual/bulk inventory, and cancels stale pending
+  scheduled requests with `schedule_changed` events. Requests are capped at
+  50 pending/running per agent; updates require a matching signed artifact
+  and reject a second running update. Request idempotency keys are
+  `agent.request.create`, `agent.request.bulk`, `agent.request.cancel` and
+  `agent.request.cancel_bulk`; audit object is `agent_request`.
 
 Core tables and invariants:
 
@@ -749,14 +776,16 @@ Core tables and invariants:
   NULL, org_id NULL)`; org rule is `(scope_type='org', scope_id=org_id)`;
   group/agent rules set `scope_id` to the group/agent id and `org_id` to its
   owning org; references must match org via function checks.
-- `commands(id, org_id, agent_id, kind, reason, payload jsonb, state,
-  lease_token_digest bytea, lease_expires_at, expires_at, requested_by,
-  batch_id, schedule_id, scheduled_for, attempts, result jsonb, error_code,
-  error_message, created_at, updated_at, version)` and append-only
-  `command_events`; unique scheduled key `(agent_id, schedule_id,
-  scheduled_for)` when schedule_id is not null; indexes by org/state/time;
-  state check enum; result size bounded. `lease_token` is sent to agent and
-  only its digest is stored.
+- `requests(id, org_id, agent_id, kind, reason, payload jsonb, state
+  'pending|running|succeeded|failed|canceled', requested_by, batch_id,
+  schedule_id, scheduled_for, result jsonb, error_code, error_message,
+  created_at, updated_at, version)` and append-only `request_events`;
+  unique scheduled key `(agent_id, schedule_id, scheduled_for)` when
+  schedule_id is not null; indexes by org/state/time; result size bounded.
+  No lease, expiry, attempt or delivery-after columns. A partial unique index
+  allows only one active (`pending`/`running`) update request per agent and a
+  pending request per agent/kind is coalesced by cancelling older pending
+  rows; active requests are capped at 50 per agent.
 - `snapshots(id, org_id, agent_id, source, sample_id uuid, schema_version,
   content_sha256 bytea, payload bytea, payload_bytes, uncompressed_bytes,
   collected_at, received_at, agent_version, collector_version, warnings
@@ -813,7 +842,7 @@ Roles, RLS and SECURITY DEFINER:
 Organization lifecycle:
 
 - Archive: block enrollments and agent API with `organization_archived`,
-  stop materializing schedules and cancel/reject commands; existing
+  stop materializing schedules and cancel/reject new requests; existing
   credentials/keys stay for possible restore, no data deleted. Restore
   resumes after revalidation.
 - Purge (archive first; exact confirmation and owner check per ADR 0014):
@@ -821,7 +850,7 @@ Organization lifecycle:
   transactionally. Detach and delete both apply the agent module handler;
   agent registrations/observations are not detachable accounting cards and
   cannot operate without their fixed organization, so their operational rows
-  (keys, credentials, agents, groups, schedules, commands, snapshots,
+  (keys, credentials, agents, groups, schedules, requests, snapshots,
   observations, matches, discrepancies, suggestions) are removed; Inventory
   assets remain governed by their own detach/delete handler and are never
   cascaded from agent rows. Minimal audit and request tombstones remain.
@@ -832,13 +861,13 @@ Organization lifecycle:
 ## 9. ACL model
 
 - Agent credential: scoped to one `agent_id` + fixed `org_id`; only its own
-  enroll result, config/commands, snapshots, diagnostics and update downloads.
+  enroll result, config/requests, snapshots, diagnostics and update downloads.
   Cannot list other agents, assets, stock, Vault, Runbooks, MCP or OAuth.
   Middleware binds the credential only on `/api/v1/mirv-agent/*`; cookie or
   CSRF on that prefix is ignored/rejected and Bearer on admin/other prefixes
   is rejected.
 - Admin browser session: existing membership roles. Owner/admin/editor write
-  organizations' agents/keys/groups/schedules/commands/discovered/import;
+  organizations' agents/keys/groups/schedules/requests/discovered/import;
   viewer read. Instance admin only creates/manages instance-scope keys and
   global schedules, never gains org asset/agent access implicitly.
 - Key scopes: org key bound to one org and optional directory bindings;
@@ -859,17 +888,17 @@ Organization lifecycle:
 
 | Threat | Assets at risk | Mitigations / verification |
 |---|---|---|
-| Stolen agent credential | own agent commands/snapshots, metadata | 256-bit secret stored only as SHA-256; owner-only file ACL (0600/Windows ACL); rotation/revocation, archive blocks API; agent cannot access Vault/Runbooks/other agents/orgs; TLS; no logging; negative tests. |
+| Stolen agent credential | own agent requests/snapshots, metadata | 256-bit secret stored only as SHA-256; owner-only file ACL (0600/Windows ACL); rotation/revocation, archive blocks API; agent cannot access Vault/Runbooks/other agents/orgs; TLS; no logging; negative tests. |
 | Leaked registration key | new enrollments into target org | Shown once, digest only, org/instance binding, expiry/max uses/revocation, directory/org validation, rate limit by IP/key, audit, secret not in GET URLs/logs. |
-| Replay/impostor enrollment or command result | agent identity, command state | TLS origin check, nonce in enroll, digest lookup, lease tokens + expiry, command state machine, idempotent sample_id/result hash, local command journal, audit. |
+| Replay/impostor enrollment or request result | agent identity, request state | TLS origin check, nonce in enroll, digest lookup, request state machine with UUID idempotency, idempotent sample_id/result hash, audit. |
 | Compromised update channel / malicious binary | all hosts running agent | Ed25519 manifest signature with built-in public key, sha256/size/version checks, immutable embedded artifacts, no private key on server/agent, atomic install + `.previous` rollback, privileged helper revalidates, key rotation/revocation; tests bad signature/hash/version/rollback. |
 | Cross-tenant or ACL bypass | other org data/assets/keys | Separate middleware prefixes, explicit org scope, composite integrity checks, RLS forced, SECURITY DEFINER fixed search_path, no direct runtime grants, live membership checks, MCP scope ∩ role, negative API/DB tests. |
-| Host privilege escalation / arbitrary execution | host, data | Fixed command set/no shell, bounded collectors/timeouts, daemon runs unprivileged except narrow update helper which verifies signature/command; no local listener; diagnostics fixed safe fields; no arbitrary paths. |
+| Host privilege escalation / arbitrary execution | host, data | Fixed request set/no shell, bounded collectors/timeouts, daemon runs unprivileged except narrow update helper which verifies signature/manifest; no local listener; diagnostics fixed safe fields; no arbitrary paths. |
 | Sensitive data leakage in snapshots/logs | secrets, documents, license keys, PII | Allowlisted collectors, explicit exclusion list, redaction, strict schema/size limits, gzip retention, no license keys/process command lines/arbitrary files; logs/config never contain credential; snapshots not in MCP secret surfaces; backup access controlled. |
-| Availability abuse / queue flooding | server, agent disk, DB | Rate limits enroll/poll/snapshot/import, fixed payload/size limits, command TTL/cancel/supersede, scheduler advisory lock/idempotent unique keys, jitter, bounded backoff <= 5 min, retention cleanup. |
-| Compromised MIRV server | inventory metadata, integration keys | Agent has no Vault/Runbooks access and stores no update signing key; signed updates limit code injection; fixed commands limit host action; server DB secrets hashed; root/backups protected. Residual: server can read snapshots/commands for its org scope. |
+| Availability abuse / queue flooding | server, agent disk, DB | Rate limits enroll/poll/snapshot/import, fixed payload/size limits, pending coalescing/cancel, active-request cap, scheduler advisory lock/idempotent unique keys, jitter, bounded backoff <= 5 min, retention cleanup. |
+| Compromised MIRV server | inventory metadata, integration keys | Agent has no Vault/Runbooks access and stores no update signing key; signed updates limit code injection; fixed requests limit host action; server DB secrets hashed; root/backups protected. Residual: server can read snapshots/requests for its org scope. |
 | MirvMon/namespace collision | joint host operation | Distinct names/paths/services/packages/ports/API/schema/keys; no runtime or remote activation; joint-install test required. |
-| Offline snapshot loss/corruption | current snapshot | The agent stores only the single actual snapshot (one snapshot envelope in `queue.json`), replaced atomically via rename (0600, fsync); the commit point is the atomic rename: pre-commit failures preserve the previous snapshot on disk and in memory (including journal `Put` records/order/eviction), while post-commit directory-sync warnings are applied to memory and reported so Store/journal/lastCollection/config/enroll/update/health/CLI never hide `CommittedError` or diverge from disk. Diagnostics are safe (redacted, no secrets) and never claim durability when post-rename sync failed. Legacy FIFO `queue.json` JSON arrays are migrated atomically to the newest valid snapshot (empty array to an empty store; corrupt/oversized input is rejected unchanged); no quantity limit and no quarantine. Pending delivery never blocks a due/forced collection: a new snapshot replaces the pending one and multi-day offline recovery delivers only the latest actual snapshot. Redelivery repeats the current snapshot while the server is unreachable and never creates duplicates by sample_id (idempotent update). Confirmed acceptance is persisted in `snapshot-delivery.json` keyed by sample_id and content digest, so a delivered snapshot is not uploaded again after restart while an undelivered one is redelivered with the same sample_id; a crash before the delivery record is written safely falls back to redelivery. Mandatory `Once(require_delivery)` succeeds only after a confirmed acceptance, not on permanent/local-limit rejection or failed inventory command. last collection time is persisted before memory updates in `last-collection.json`; negotiated snapshot/result limits are enforced locally; health file no secrets. |
+| Offline snapshot loss/corruption | current snapshot | The agent stores only the single actual snapshot (one snapshot envelope in `queue.json`), replaced atomically via rename (0600, fsync); the commit point is the atomic rename: pre-commit failures preserve the previous snapshot on disk and in memory, while post-commit directory-sync warnings are applied to memory and reported so Store/lastCollection/config/enroll/update/health/CLI never hide `CommittedError` or diverge from disk. Diagnostics are safe (redacted, no secrets) and never claim durability when post-rename sync failed. Legacy FIFO `queue.json` JSON arrays are migrated atomically to the newest valid snapshot (empty array to an empty store; corrupt/oversized input is rejected unchanged); no quantity limit and no quarantine. Pending delivery never blocks a due/forced collection: a new snapshot replaces the pending one and multi-day offline recovery delivers only the latest actual snapshot. Redelivery repeats the current snapshot while the server is unreachable and never creates duplicates by sample_id (idempotent update). Confirmed acceptance is persisted in `snapshot-delivery.json` keyed by sample_id and content digest, so a delivered snapshot is not uploaded again after restart while an undelivered one is redelivered with the same sample_id; a crash before the delivery record is written safely falls back to redelivery. Mandatory `Once(require_delivery)` succeeds only after a confirmed acceptance, not on permanent/local-limit rejection or failed inventory request. last collection time is persisted before memory updates in `last-collection.json`; negotiated snapshot/result limits are enforced locally; health file no secrets. |
 | Resource exhaustion via large/weird snapshots | server/DB | Server-side schema/size/string/array limits, 4 MiB JSON cap, compression bomb checks (uncompressed/gzip limits), gzip safe, rate limit, 413/422, bounded recursion, SQL parameterization. |
 
 Residual risks documented: server compromise can read inventory observations
@@ -897,7 +926,7 @@ it never calls the server or persists. It covers:
   templates with URL/key/org bindings, secret warning, copy affordance.
 - Agent card, schedules (global/org/group/individual, inheritance and
   override, simple interval/time and CRON, timezone, jitter, enabled),
-  command queue (bulk run, cancel/expiry/status, history), discovered
+  request queue (bulk run, cancel/status, history), discovered
   devices (candidate/ambiguous/manual match, create explicit asset, ignore,
   discrepancies, stock suggestions, optional auto-create policy/retention),
   offline JSON import (organization write scope, preview, validation
@@ -932,13 +961,13 @@ before an agent release.
   delivering only the latest snapshot; persisted delivery state across
   restart/crash and replacement, redelivery of the same sample_id, no upload
   of a confirmed snapshot after restart; mandatory Once rejecting permanent
-  rejection, local limit and failed inventory command; redelivery/duplicate
+  rejection, local limit and failed inventory request; redelivery/duplicate
   receipt without duplicate sample_id or second collection for one scheduled
-  command; persisted last collection and failure consistency including
-  committed warnings (config/enroll/journal/update/health/CLI and journal
-  pre/post-commit reopen); upload receipt sample_id mismatch/foreign UUID
-  unconfirmed; negotiated snapshot/result limits at and over bounds;
-  command lease/cancel/expiry/dedup after restart; collectors on synthetic
+  request; persisted last collection and failure consistency including
+  committed warnings (config/enroll/update/health/CLI pre/post-commit
+  reopen); upload receipt sample_id mismatch/foreign UUID unconfirmed;
+  negotiated snapshot/result limits at and over bounds; request
+  create/coalesce/cancel/result/dedup after restart; collectors on synthetic
   fixtures (SMBIOS/DIMM/disk/GPU/NIC/EDID/software/virtualization/placeholders/
   redaction) plus real timeout/cancellation/child-process/bounded-directory
   tests; schema v1/golden/limits; offline collect/import;
@@ -951,11 +980,12 @@ before an agent release.
   upgrade from v0.4.0-rc.2, checksum/replay (036 unchanged, 040 additive),
   RLS/SECURITY DEFINER grants, cross-tenant/wrong agent/expired/revoked/
   cookie/CSRF negatives, archive/purge detach and delete,
-  commands/schedules interval/time/cron no-catch-up, offline coalescing over
+  requests/schedules interval/time/cron no-catch-up, offline coalescing over
   repeated ticks/short intervals, future-occurrence preservation,
   cron/date/timezone/DOM-DOW-OR/DST-gap-overlap/rare-date checks, shared
-  Go/PostgreSQL jitter vector, delivery-relative expiry, deterministic
-  jitter/idempotency/unique dedup and storm prevention with injected clock,
+  Go/PostgreSQL jitter vector, request lifecycle/result/cancel replay,
+  deterministic jitter/idempotency/unique dedup and storm prevention with
+  injected clock,
   10k-agent scheduler load regression within the worker timeout, effective
   schedule-change stale cancellation/events with unsafe-state blocking and
   manual preservation on a mixed moderate fleet with accumulated history,
@@ -966,7 +996,7 @@ before an agent release.
   VM/container; Windows MSI/EXE silent install/service/update/rollback (CI/VM
   including legacy build); joint install with MirvMon Agent on one host;
   server outage redelivery of the current snapshot without duplicates; first
-  snapshot after enroll; bulk command/cancel/expiry; rotate/revoke; signed
+  snapshot after enroll; bulk request/cancel; rotate/revoke; signed
   update good/bad; rollback; offline JSON import; matching/manual resolve/
   stock suggestions; browser prototype checks in both themes/locales/
   mobile/keyboard.

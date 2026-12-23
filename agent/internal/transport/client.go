@@ -44,8 +44,8 @@ var (
 	ErrInvalidServerResponse   = errors.New("invalid server response")
 	ErrInvalidRemoteConfig     = errors.New("invalid remote configuration")
 	ErrResponseTooLarge        = errors.New("response body exceeds limit")
-	ErrCommandUnavailable      = errors.New("command unavailable")
-	ErrCommandConflict         = errors.New("command result conflict")
+	ErrRequestUnavailable      = errors.New("request unavailable")
+	ErrRequestConflict         = errors.New("request result conflict")
 	ErrUpdateDownload          = errors.New("update download rejected")
 )
 
@@ -144,7 +144,7 @@ func New(configuration config.Config, version string, options ...Option) *Client
 	return client
 }
 
-// PullConfig fetches remote configuration and pending commands. The boolean is
+// PullConfig fetches remote configuration and active requests. The boolean is
 // false for the server's 304 not-modified response.
 func (client *Client) PullConfig(ctx context.Context, since int) (protocol.RemoteConfig, bool, error) {
 	if client.initErr != nil {
@@ -238,27 +238,16 @@ func (client *Client) UploadSnapshot(ctx context.Context, snapshot []byte) (Snap
 	}
 }
 
-// AckCommand acknowledges a delivered command lease.
-func (client *Client) AckCommand(ctx context.Context, commandID, leaseToken string, accepted bool, reason string) error {
-	payload := map[string]any{"lease_token": leaseToken, "accepted": accepted}
-	if reason != "" {
-		payload["reason"] = reason
+// RequestResult reports a terminal request outcome. The request stays active
+// on the server until this result is accepted.
+func (client *Client) RequestResult(ctx context.Context, requestID, state string, result json.RawMessage, errorCode, errorMessage string) error {
+	if client.initErr != nil {
+		return client.initErr
 	}
-	return client.postCommand(ctx, commandID, "ack", payload, false)
-}
-
-// CommandStatus advances a command lease to accepted, running or terminal.
-func (client *Client) CommandStatus(ctx context.Context, commandID, leaseToken, state string, progress json.RawMessage) error {
-	payload := map[string]any{"lease_token": leaseToken, "state": state}
-	if len(progress) > 0 {
-		payload["progress"] = progress
+	if !protocol.IsUUID(requestID) {
+		return protocol.ErrInvalidRequest
 	}
-	return client.postCommand(ctx, commandID, "status", payload, false)
-}
-
-// CommandResult reports a terminal command outcome.
-func (client *Client) CommandResult(ctx context.Context, commandID, leaseToken, state string, result json.RawMessage, errorCode, errorMessage string) error {
-	payload := map[string]any{"lease_token": leaseToken, "state": state}
+	payload := map[string]any{"state": state}
 	if len(result) > 0 {
 		payload["result"] = result
 	}
@@ -268,21 +257,11 @@ func (client *Client) CommandResult(ctx context.Context, commandID, leaseToken, 
 	if errorMessage != "" {
 		payload["error_message"] = errorMessage
 	}
-	return client.postCommand(ctx, commandID, "result", payload, true)
-}
-
-func (client *Client) postCommand(ctx context.Context, commandID, action string, payload any, conflictIsSpecial bool) error {
-	if client.initErr != nil {
-		return client.initErr
-	}
-	if !protocol.IsUUID(commandID) {
-		return protocol.ErrInvalidCommand
-	}
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return fmt.Errorf("encode command request: %w", err)
+		return fmt.Errorf("encode request result: %w", err)
 	}
-	endpoint := client.endpoint("/commands/" + commandID + "/" + action)
+	endpoint := client.endpoint("/requests/" + requestID + "/result")
 	request, err := client.newJSONRequest(ctx, http.MethodPost, endpoint, body)
 	if err != nil {
 		return err
@@ -303,12 +282,9 @@ func (client *Client) postCommand(ctx context.Context, commandID, action string,
 	case http.StatusOK:
 		return nil
 	case http.StatusGone, http.StatusNotFound, http.StatusBadRequest:
-		return ErrCommandUnavailable
+		return ErrRequestUnavailable
 	case http.StatusConflict:
-		if conflictIsSpecial {
-			return ErrCommandConflict
-		}
-		return ErrCommandUnavailable
+		return ErrRequestConflict
 	default:
 		return fmt.Errorf("%w: HTTP %d", ErrUnexpectedResponse, response.StatusCode)
 	}
@@ -350,14 +326,14 @@ func (client *Client) SendDiagnostics(ctx context.Context, report protocol.Diagn
 
 // DownloadUpdate streams one authorized update artifact into destination,
 // enforcing the manifest size before hashing and installation.
-func (client *Client) DownloadUpdate(ctx context.Context, commandID, artifact string, size int64, destination io.Writer) error {
+func (client *Client) DownloadUpdate(ctx context.Context, requestID, artifact string, size int64, destination io.Writer) error {
 	if client.initErr != nil {
 		return client.initErr
 	}
-	if !protocol.IsUUID(commandID) || artifact == "" || size < 1 || size > maxDownloadBytes || destination == nil {
+	if !protocol.IsUUID(requestID) || artifact == "" || size < 1 || size > maxDownloadBytes || destination == nil {
 		return ErrUpdateDownload
 	}
-	endpoint := client.endpoint("/updates/" + commandID + "/" + url.PathEscape(artifact))
+	endpoint := client.endpoint("/updates/" + requestID + "/" + url.PathEscape(artifact))
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
 		return fmt.Errorf("create update download request: %w", err)

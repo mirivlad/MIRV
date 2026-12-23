@@ -96,18 +96,18 @@ Vault links (even labels) are deliberately excluded from MCP.
 
 Agent tools require an explicit organization UUID and intersect the token
 scope with current membership role. Read-only tools: list_agents, get_agent,
-list_agent_history, list_agent_commands, list_registration_keys,
+list_agent_history, list_agent_requests, list_registration_keys,
 list_schedules, list_discovered, list_discrepancies, list_stock_suggestions,
 get_agent_policy. Write tools: write_schedule, write_group,
-create_agent_command, bulk_agent_command, cancel_agent_command,
+create_agent_request, bulk_agent_request, cancel_agent_request,
 resolve_discovered_match, resolve_discrepancy, resolve_stock_suggestion,
-write_agent_policy. Commands use the fixed server command kinds and bounded
-payloads; cancellation is a request, not an immediate state change. Matching,
+write_agent_policy. Requests use the fixed server request kinds and bounded
+payloads; cancellation is a request, not an immediate remote command. Matching,
 discrepancy and stock-suggestion decisions never cascade Inventory changes.
 Registration-key metadata is readable but key creation, rotation and secret
-values are not available through MCP. Agent credentials, digests, lease
-tokens, snapshots and audit details are never returned. All calls are audited
-through the integration audit without secrets.
+values are not available through MCP. Agent credentials, digests, snapshots
+and audit details are never returned. All calls are audited through the
+integration audit without secrets.
 
 The tool catalog has 24 read tools and 44 tools with a writable credential
 (20 write tools).

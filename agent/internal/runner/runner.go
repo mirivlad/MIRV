@@ -1,4 +1,4 @@
-// Package runner coordinates configuration polling, fixed command handling,
+// Package runner coordinates configuration polling, fixed request handling,
 // minimal snapshot collection, redelivery of the single actual snapshot and
 // secret-safe health state. It opens no listening socket.
 package runner
@@ -18,7 +18,6 @@ import (
 	"github.com/mirivlad/MIRV/agent/internal/config"
 	"github.com/mirivlad/MIRV/agent/internal/diagnostic"
 	"github.com/mirivlad/MIRV/agent/internal/health"
-	"github.com/mirivlad/MIRV/agent/internal/journal"
 	"github.com/mirivlad/MIRV/agent/internal/lastcollection"
 	"github.com/mirivlad/MIRV/agent/internal/protocol"
 	agentSchedule "github.com/mirivlad/MIRV/agent/internal/schedule"
@@ -50,9 +49,7 @@ type SnapshotStore interface {
 type API interface {
 	PullConfig(context.Context, int) (protocol.RemoteConfig, bool, error)
 	UploadSnapshot(context.Context, []byte) (transport.SnapshotReceipt, transport.Outcome, error)
-	AckCommand(context.Context, string, string, bool, string) error
-	CommandStatus(context.Context, string, string, string, json.RawMessage) error
-	CommandResult(context.Context, string, string, string, json.RawMessage, string, string) error
+	RequestResult(context.Context, string, string, json.RawMessage, string, string) error
 	SendDiagnostics(context.Context, protocol.DiagnosticReport) error
 }
 
@@ -63,7 +60,7 @@ type HostCollector interface {
 
 // Updater is the self-update scaffold boundary.
 type Updater interface {
-	Process(context.Context, protocol.Command) (update.Result, error)
+	Process(context.Context, protocol.Request) (update.Result, error)
 }
 
 // Dependencies are the explicit runtime boundaries.
@@ -92,7 +89,6 @@ type Runner struct {
 	artifact           string
 	now                func() time.Time
 	updater            Updater
-	journal            *journal.Journal
 	health             health.Store
 	limits             protocol.Limits
 	startedAt          time.Time
@@ -105,7 +101,7 @@ type Runner struct {
 	deliveryPending    bool
 	lastErrors         []protocol.DiagnosticError
 	authPaused         bool
-	// Per-cycle bookkeeping prevents a single scheduled command from
+	// Per-cycle bookkeeping prevents a single scheduled request from
 	// triggering a second collection or upload in the same cycle, and lets
 	// mandatory Once report success only after a confirmed acceptance.
 	collectedThisCycle         bool
@@ -113,8 +109,7 @@ type Runner struct {
 	acceptedThisCycle          bool
 }
 
-// New validates dependencies, opens the command journal and clears stale
-// health state.
+// New validates dependencies and clears stale health state.
 func New(dependencies Dependencies) (*Runner, error) {
 	if dependencies.Snapshot == nil || dependencies.API == nil || dependencies.Collector == nil {
 		return nil, errors.New("runner dependencies are required")
@@ -124,10 +119,6 @@ func New(dependencies Dependencies) (*Runner, error) {
 	}
 	if dependencies.Now == nil {
 		dependencies.Now = time.Now
-	}
-	commandJournal, err := journal.Open(journal.Path(dependencies.Config.QueuePath))
-	if err != nil {
-		return nil, err
 	}
 	startedAt := dependencies.Now().UTC()
 	if reconciler, ok := dependencies.Updater.(interface{ Reconcile(time.Time) error }); ok {
@@ -152,7 +143,6 @@ func New(dependencies Dependencies) (*Runner, error) {
 		artifact:   dependencies.Artifact,
 		now:        dependencies.Now,
 		updater:    dependencies.Updater,
-		journal:    commandJournal,
 		health:     healthStore,
 		limits: protocol.Limits{
 			PollSeconds:   60,
@@ -174,17 +164,17 @@ func New(dependencies Dependencies) (*Runner, error) {
 	return runner, nil
 }
 
-// Cycle refreshes configuration if due, processes delivered commands, then
+// Cycle refreshes configuration if due, processes delivered requests, then
 // collects or redelivers the current snapshot.
 func (runner *Runner) Cycle(ctx context.Context) error {
 	return runner.cycle(ctx, false)
 }
 
 // Once performs one cycle; forceCollection guarantees one collection when no
-// current snapshot or inventory command already did work. When requireDelivery
+// current snapshot or inventory request already did work. When requireDelivery
 // is true, success requires a snapshot accepted by the server in this cycle:
 // a permanent rejection, a local limit rejection or a failed inventory
-// command is an error even when the cycle itself completed cleanly.
+// request is an error even when the cycle itself completed cleanly.
 func (runner *Runner) Once(ctx context.Context, requireDelivery bool) error {
 	err := runner.cycle(ctx, true)
 	if err != nil && !errors.Is(err, ErrDeliveryPending) {
@@ -214,14 +204,6 @@ func (runner *Runner) cycle(ctx context.Context, forceCollection bool) error {
 	runner.collectedThisCycle = false
 	runner.deliveryAttemptedThisCycle = false
 	runner.acceptedThisCycle = false
-	if err := runner.deliverPendingUpdate(ctx); err != nil {
-		if isAuthError(err) {
-			runner.authPaused = true
-			runner.writeHealth("authentication_error", diagnostic.AuthenticationError)
-			return fmt.Errorf("%w: %w", ErrAuthentication, err)
-		}
-		return err
-	}
 	var configErr error
 	if runner.configDue() {
 		runner.lastConfigPull = runner.now().UTC()
@@ -329,8 +311,8 @@ func (runner *Runner) refreshConfig(ctx context.Context) error {
 		runner.limits = remote.Limits
 	}
 	runner.authPaused = false
-	for _, command := range remote.Commands {
-		if err := runner.processCommand(ctx, command); err != nil {
+	for _, request := range remote.Requests {
+		if err := runner.processRequest(ctx, request); err != nil {
 			if isAuthError(err) {
 				runner.authPaused = true
 				return err
@@ -342,55 +324,26 @@ func (runner *Runner) refreshConfig(ctx context.Context) error {
 	return committedWarning
 }
 
-func (runner *Runner) processCommand(ctx context.Context, command protocol.Command) error {
-	if err := command.Validate(); err != nil {
-		if ackErr := runner.api.AckCommand(ctx, command.CommandID, command.LeaseToken, false, "invalid_command"); ackErr != nil {
-			if isAuthError(ackErr) {
-				return ackErr
-			}
-			if errors.Is(ackErr, transport.ErrCommandUnavailable) || errors.Is(ackErr, transport.ErrCommandConflict) {
-				return nil
-			}
-			return ackErr
-		}
-		runner.recordCanceled(command)
-		return nil
-	}
-	if record, ok := runner.journal.Get(command.CommandID); ok {
-		return runner.replayCommand(ctx, command, record)
-	}
-	if err := runner.api.AckCommand(ctx, command.CommandID, command.LeaseToken, true, ""); err != nil {
-		if isAuthError(err) {
-			return err
-		}
-		if errors.Is(err, transport.ErrCommandUnavailable) || errors.Is(err, transport.ErrCommandConflict) {
-			runner.recordCanceled(command)
+func (runner *Runner) processRequest(ctx context.Context, request protocol.Request) error {
+	if err := request.Validate(); err != nil {
+		if !protocol.IsUUID(request.RequestID) {
+			runner.rememberError("invalid_request")
 			return nil
 		}
-		return err
+		return runner.finishRequest(ctx, request.RequestID, "failed", nil, "invalid_request", "invalid request")
 	}
-	if err := runner.api.CommandStatus(ctx, command.CommandID, command.LeaseToken, "running", nil); err != nil {
-		if isAuthError(err) {
-			return err
-		}
-		if errors.Is(err, transport.ErrCommandUnavailable) || errors.Is(err, transport.ErrCommandConflict) {
-			runner.recordCanceled(command)
-			return nil
-		}
-		return err
-	}
-	state, result, errorCode, errorMessage, pending := runner.executeCommand(ctx, command)
+	state, result, errorCode, errorMessage, pending := runner.executeRequest(ctx, request)
 	if errorCode == "authentication_failed" {
 		return transport.ErrAuthentication
 	}
 	if pending {
 		return nil
 	}
-	return runner.finishCommand(ctx, command, state, result, errorCode, errorMessage)
+	return runner.finishRequest(ctx, request.RequestID, state, result, errorCode, errorMessage)
 }
 
-func (runner *Runner) executeCommand(ctx context.Context, command protocol.Command) (string, json.RawMessage, string, string, bool) {
-	switch command.Kind {
+func (runner *Runner) executeRequest(ctx context.Context, request protocol.Request) (string, json.RawMessage, string, string, bool) {
+	switch request.Kind {
 	case "inventory":
 		runner.collectedThisCycle = true
 		raw, err := runner.collector.CollectRaw(ctx, "agent", runner.config.AgentID)
@@ -478,7 +431,7 @@ func (runner *Runner) executeCommand(ctx context.Context, command protocol.Comma
 		if runner.updater == nil {
 			return "failed", nil, "update_unavailable", "update scaffold unavailable", false
 		}
-		updateResult, err := runner.updater.Process(ctx, command)
+		updateResult, err := runner.updater.Process(ctx, request)
 		if updateResult.IsPending() {
 			if err != nil {
 				if atomicfile.Committed(err) {
@@ -488,20 +441,18 @@ func (runner *Runner) executeCommand(ctx context.Context, command protocol.Comma
 				}
 			}
 			// The applied update stays pending until an actual restart and
-			// startup reconciliation. Do not journal or send a terminal result.
+			// startup reconciliation. Do not send a terminal result; the
+			// server keeps the request active for a later poll.
 			return "", nil, "", "", true
 		}
 		if err != nil {
-			if errors.Is(err, protocol.ErrInvalidCommand) {
-				return "failed", nil, "invalid_update", "invalid update command", false
+			if errors.Is(err, protocol.ErrInvalidRequest) || errors.Is(err, update.ErrInvalidRequest) {
+				return "failed", nil, "invalid_update", "invalid update request", false
 			}
 			if atomicfile.Committed(err) {
 				runner.rememberError("update_state_committed_warning")
 			}
 			return "failed", nil, "update_failed", safeError(err), false
-		}
-		if updateResult.IsPending() {
-			return "", nil, "", "", true
 		}
 		result, err := json.Marshal(updateResult)
 		if err != nil || len(result) > runner.resultLimit() {
@@ -509,93 +460,34 @@ func (runner *Runner) executeCommand(ctx context.Context, command protocol.Comma
 		}
 		return "succeeded", result, "", "", false
 	default:
-		return "failed", nil, "unsupported_command", "unsupported command", false
+		return "failed", nil, "unsupported_request", "unsupported request", false
 	}
 }
 
-func (runner *Runner) finishCommand(ctx context.Context, command protocol.Command, state string, result json.RawMessage, errorCode, errorMessage string) error {
+func (runner *Runner) finishRequest(ctx context.Context, requestID, state string, result json.RawMessage, errorCode, errorMessage string) error {
 	if errorCode != "" && !validErrorCode(errorCode) {
-		errorCode = "command_failed"
+		errorCode = "request_failed"
 	}
 	errorMessage = truncateRunes(protocol.RedactSecretMaterial(errorMessage), 512)
 	if len(result) > runner.resultLimit() {
-		state, result, errorCode, errorMessage = "failed", nil, "result_too_large", "command result too large"
+		state, result, errorCode, errorMessage = "failed", nil, "result_too_large", "request result too large"
 	}
-	record := journal.Record{
-		CommandID:    command.CommandID,
-		Kind:         command.Kind,
-		State:        state,
-		Result:       result,
-		ErrorCode:    errorCode,
-		ErrorMessage: errorMessage,
-		UpdatedAt:    runner.now().UTC().Format(time.RFC3339),
-	}
-	journalWarning := false
-	if err := runner.journal.Put(record); err != nil {
-		if !atomicfile.Committed(err) {
-			return err
-		}
-		journalWarning = true
-		runner.rememberError("journal_committed_warning")
-	}
-	if err := runner.api.CommandResult(ctx, command.CommandID, command.LeaseToken, state, result, errorCode, errorMessage); err != nil {
+	if err := runner.api.RequestResult(ctx, requestID, state, result, errorCode, errorMessage); err != nil {
 		if isAuthError(err) {
 			runner.authPaused = true
 			return err
 		}
-		if errors.Is(err, transport.ErrCommandUnavailable) || errors.Is(err, transport.ErrCommandConflict) {
+		if errors.Is(err, transport.ErrRequestUnavailable) || errors.Is(err, transport.ErrRequestConflict) {
 			return nil
 		}
 		return err
 	}
-	if journalWarning {
-		runner.writeHealth("command_result_recorded", "journal_committed_warning")
-	} else if state == "succeeded" {
+	if state == "succeeded" {
 		runner.writeHealth("accepted", "")
 	} else {
-		runner.writeHealth("command_failed", errorCode)
+		runner.writeHealth("request_failed", errorCode)
 	}
 	return nil
-}
-
-func (runner *Runner) replayCommand(ctx context.Context, command protocol.Command, record journal.Record) error {
-	if record.State == "canceled" {
-		return nil
-	}
-	if err := runner.api.AckCommand(ctx, command.CommandID, command.LeaseToken, true, "duplicate"); err != nil {
-		if isAuthError(err) {
-			return err
-		}
-		if errors.Is(err, transport.ErrCommandUnavailable) || errors.Is(err, transport.ErrCommandConflict) {
-			return nil
-		}
-		return err
-	}
-	if err := runner.api.CommandResult(ctx, command.CommandID, command.LeaseToken, record.State, record.Result, record.ErrorCode, record.ErrorMessage); err != nil {
-		if isAuthError(err) {
-			return err
-		}
-		if errors.Is(err, transport.ErrCommandUnavailable) || errors.Is(err, transport.ErrCommandConflict) {
-			return nil
-		}
-		return err
-	}
-	return nil
-}
-
-func (runner *Runner) recordCanceled(command protocol.Command) {
-	if err := runner.journal.Put(journal.Record{
-		CommandID: command.CommandID,
-		Kind:      command.Kind,
-		State:     "canceled",
-		UpdatedAt: runner.now().UTC().Format(time.RFC3339),
-	}); err != nil {
-		if atomicfile.Committed(err) {
-			runner.rememberError("journal_committed_warning")
-		} else {
-			runner.rememberError("journal_write_failed")
-		}
-	}
 }
 
 func (runner *Runner) collectAndFlush(ctx context.Context) error {
@@ -734,8 +626,8 @@ func (runner *Runner) snapshotLimit() int {
 	return limit
 }
 
-// resultLimit returns the effective negotiated command result byte limit,
-// bounded by the unchanged command journal maximum.
+// resultLimit returns the effective negotiated request result byte limit,
+// bounded by the protocol result maximum.
 func (runner *Runner) resultLimit() int {
 	limit := runner.limits.ResultBytes
 	if limit <= 0 || limit > 65536 {

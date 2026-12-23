@@ -82,7 +82,7 @@ test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.schedules WHERE scope_type
 echo 'PASS: agent fail-closed RLS, no direct sequence grants, digest-only columns and default global schedule'
 
 "${dc[@]}" run --rm --no-deps migrate
-test "$(owner_sql -c 'SELECT count(*) FROM public.mirv_schema_migrations')" = 41
+test "$(owner_sql -c 'SELECT count(*) FROM public.mirv_schema_migrations')" = 42
 test "$(owner_sql -c 'SELECT count(*) FROM mirv.users')" = 4
 echo 'PASS: repeat migration preserved data'
 owner_sql -c 'ALTER ROLE mirv_runtime BYPASSRLS'
@@ -98,10 +98,10 @@ if "${dc[@]}" run --rm --no-deps migrate; then echo 'Modified migration accepted
 owner_sql -c "UPDATE public.mirv_schema_migrations SET checksum='$checksum' WHERE version=1"
 curl --fail --silent "$base/readyz" >/dev/null
 echo 'PASS: modified migration history rejected by migration and readiness'
-owner_sql -c "INSERT INTO public.mirv_schema_migrations(version,checksum) VALUES(42,'future')"
+owner_sql -c "INSERT INTO public.mirv_schema_migrations(version,checksum) VALUES(43,'future')"
 if "${dc[@]}" run --rm --no-deps migrate; then echo 'Future schema accepted' >&2; exit 1; fi
 test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$base/readyz")" = 503
-owner_sql -c "DELETE FROM public.mirv_schema_migrations WHERE version=42"
+owner_sql -c "DELETE FROM public.mirv_schema_migrations WHERE version=43"
 curl --fail --silent "$base/readyz" >/dev/null
 echo 'PASS: future schema refused by older binary'
 # Agent schedule hardening SQL checks (task 220)
@@ -233,109 +233,97 @@ test "$(owner_sql -c "SELECT (s->>'scope_type') FROM mirv_agent.effective_schedu
 owner_sql -c "UPDATE mirv_agent.schedules SET enabled=false WHERE scope_type='agent' AND scope_id='$AS_A1';"
 test "$(owner_sql -c "SELECT (s->>'scope_type') FROM mirv_agent.effective_schedule('$AS_A1') s")" = agent
 test "$(owner_sql -c "SELECT (s->>'enabled') FROM mirv_agent.effective_schedule('$AS_A1') s")" = false
-# scheduler_tick S1 (TMS #229 no catch-up): p_now=2026-01-01 02:00:00+00.
+# scheduler_tick S1 (TMS #230 no catch-up): p_now=2026-01-01 02:00:00+00.
 # No old occurrences are materialized. Each enabled schedule gets exactly
-# one future occurrence: org interval (A2) 03:00, group interval (A5) 04:00,
-# agent interval (A1) is disabled, daily cron (A3) 12:00, monthly cron (A4)
-# 12:00, time schedule (A6) 03:15.
-owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-01 02:00:00+00'::timestamptz);"
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands")" = 5
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE scheduled_for <= '2026-01-01 02:00:00+00'::timestamptz")" = 0
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A1'")" = 0
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2'")" = 1
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A5'")" = 1
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A3'")" = 1
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A4'")" = 1
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A6'")" = 1
-test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.commands WHERE agent_id='$AS_A2'")" = '2026-01-01 03:00:00+00'
-test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.commands WHERE agent_id='$AS_A5'")" = '2026-01-01 04:00:00+00'
-test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.commands WHERE agent_id='$AS_A3'")" = '2026-01-01 12:00:00+00'
-test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.commands WHERE agent_id='$AS_A4'")" = '2026-01-01 12:00:00+00'
-test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.commands WHERE agent_id='$AS_A6'")" = '2026-01-01 03:15:00+00'
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE expires_at <> deliver_after + interval '2 hours' OR deliver_after <> scheduled_for")" = 0
-test "$(owner_sql -c "SELECT count(*) FROM (SELECT DISTINCT agent_id,schedule_id,scheduled_for FROM mirv_agent.commands) d")" = 5
-# restart with the same p_now must not duplicate or add further future commands
-owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-01 02:00:00+00'::timestamptz);"
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands")" = 5
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.command_events")" = 5
-# scheduler_tick S2: p_now=2026-01-05 10:00:00+00 after commands cleared.
+# one future pending request: org interval (A2) 03:00, group interval (A5)
+# 04:00, agent interval (A1) is disabled, daily cron (A3) 12:00, monthly
+# cron (A4) 12:00, time schedule (A6) 03:15.
+test "$(owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-01 02:00:00+00'::timestamptz)")" = 5
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.requests")" = 5
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.requests WHERE state='pending' AND kind='inventory' AND reason='schedule'")" = 5
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.requests WHERE scheduled_for <= '2026-01-01 02:00:00+00'::timestamptz")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.requests WHERE agent_id='$AS_A1'")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.requests WHERE agent_id='$AS_A2'")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.requests WHERE agent_id='$AS_A5'")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.requests WHERE agent_id='$AS_A3'")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.requests WHERE agent_id='$AS_A4'")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.requests WHERE agent_id='$AS_A6'")" = 1
+test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.requests WHERE agent_id='$AS_A2'")" = '2026-01-01 03:00:00+00'
+test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.requests WHERE agent_id='$AS_A5'")" = '2026-01-01 04:00:00+00'
+test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.requests WHERE agent_id='$AS_A3'")" = '2026-01-01 12:00:00+00'
+test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.requests WHERE agent_id='$AS_A4'")" = '2026-01-01 12:00:00+00'
+test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.requests WHERE agent_id='$AS_A6'")" = '2026-01-01 03:15:00+00'
+test "$(owner_sql -c "SELECT count(*) FROM (SELECT DISTINCT agent_id,schedule_id,scheduled_for FROM mirv_agent.requests) d")" = 5
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.request_events WHERE from_state IS NULL AND to_state='pending'")" = 5
+# restart with the same p_now must not duplicate or add further future requests
+test "$(owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-01 02:00:00+00'::timestamptz)")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.requests")" = 5
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.request_events")" = 5
+# scheduler_tick S2: p_now=2026-01-05 10:00:00+00 after requests cleared.
 # Old missed occurrences are skipped without stopping future ones and without
 # creating backlog: A2 2026-01-05 11:00, A5 2026-01-05 12:00, A3
 # 2026-01-05 12:00, A4 2026-02-01 12:00, A6 2026-01-06 03:15.
 owner_sql <<'SQL'
-DELETE FROM mirv_agent.command_events;
-DELETE FROM mirv_agent.commands;
+DELETE FROM mirv_agent.request_events;
+DELETE FROM mirv_agent.requests;
 SQL
-owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 10:00:00+00'::timestamptz);"
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands")" = 5
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE scheduled_for <= '2026-01-05 10:00:00+00'::timestamptz")" = 0
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A1'")" = 0
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2'")" = 1
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A5'")" = 1
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A3'")" = 1
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A4'")" = 1
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A6'")" = 1
-test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.commands WHERE agent_id='$AS_A2'")" = '2026-01-05 11:00:00+00'
-test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.commands WHERE agent_id='$AS_A5'")" = '2026-01-05 12:00:00+00'
-test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.commands WHERE agent_id='$AS_A3'")" = '2026-01-05 12:00:00+00'
-test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.commands WHERE agent_id='$AS_A4'")" = '2026-02-01 12:00:00+00'
-test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.commands WHERE agent_id='$AS_A6'")" = '2026-01-06 03:15:00+00'
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE expires_at <> deliver_after + interval '2 hours'")" = 0
-test "$(owner_sql -c "SELECT count(*) FROM (SELECT DISTINCT agent_id,schedule_id,scheduled_for FROM mirv_agent.commands) d")" = 5
-owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 10:00:00+00'::timestamptz);"
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands")" = 5
-# Offline coalescing with a short interval: while the agent is offline the
-# queued 11:00 occurrence for A2 stays active until deliver_after+2h=13:00.
-# Repeated ticks at 10:30, 11:00, 12:00 and 12:30 must not accumulate a
-# backlog of scheduled commands that are overdue but not expired yet.
-for tick_at in '2026-01-05 10:30:00+00' '2026-01-05 11:00:00+00' '2026-01-05 12:00:00+00' '2026-01-05 12:30:00+00'; do
-  owner_sql -c "SELECT mirv_agent.scheduler_tick('$tick_at'::timestamptz);"
-  test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands")" = 5
-  test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2'")" = 1
-  test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.commands WHERE agent_id='$AS_A2'")" = '2026-01-05 11:00:00+00'
+test "$(owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 10:00:00+00'::timestamptz)")" = 5
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.requests")" = 5
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.requests WHERE scheduled_for <= '2026-01-05 10:00:00+00'::timestamptz")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.requests WHERE agent_id='$AS_A1'")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.requests WHERE agent_id='$AS_A2'")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.requests WHERE agent_id='$AS_A5'")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.requests WHERE agent_id='$AS_A3'")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.requests WHERE agent_id='$AS_A4'")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.requests WHERE agent_id='$AS_A6'")" = 1
+test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.requests WHERE agent_id='$AS_A2'")" = '2026-01-05 11:00:00+00'
+test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.requests WHERE agent_id='$AS_A5'")" = '2026-01-05 12:00:00+00'
+test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.requests WHERE agent_id='$AS_A3'")" = '2026-01-05 12:00:00+00'
+test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.requests WHERE agent_id='$AS_A4'")" = '2026-02-01 12:00:00+00'
+test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.requests WHERE agent_id='$AS_A6'")" = '2026-01-06 03:15:00+00'
+test "$(owner_sql -c "SELECT count(*) FROM (SELECT DISTINCT agent_id,schedule_id,scheduled_for FROM mirv_agent.requests) d")" = 5
+test "$(owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 10:00:00+00'::timestamptz)")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.requests")" = 5
+# Offline coalescing without expiry or lease: while the agent is offline the
+# overdue 11:00 occurrence for A2 stays as the single active pending request.
+# Repeated ticks must not accumulate a backlog or expire the request; the next
+# collection remains the latest scheduled intent.
+for tick_at in '2026-01-05 10:30:00+00' '2026-01-05 11:00:00+00' '2026-01-05 12:00:00+00' '2026-01-05 13:00:00+00' '2026-01-05 14:00:00+00'; do
+  test "$(owner_sql -c "SELECT mirv_agent.scheduler_tick('$tick_at'::timestamptz)")" = 0
+  test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.requests")" = 5
+  test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.requests WHERE agent_id='$AS_A2'")" = 1
+  test "$(owner_sql -c "SELECT state FROM mirv_agent.requests WHERE agent_id='$AS_A2'")" = pending
+  test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.requests WHERE agent_id='$AS_A2'")" = '2026-01-05 11:00:00+00'
 done
-# At 13:00 the queued 11:00 occurrence expires (deliver_after+2h). Exactly
-# one future A2 occurrence (14:00) is materialized; missed ones are skipped.
-owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 13:00:00+00'::timestamptz);"
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2'")" = 2
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2' AND state='expired' AND scheduled_for='2026-01-05 11:00:00+00'")" = 1
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2' AND state='queued' AND scheduled_for='2026-01-05 14:00:00+00'")" = 1
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2' AND state IN ('queued','delivered','accepted','running')")" = 1
-owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 13:00:00+00'::timestamptz);"
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2'")" = 2
-# At 14:00 the other schedules also expire and move to their next future
-# occurrence, while A2 still has its active 14:00 command (coalesced).
-owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 14:00:00+00'::timestamptz);"
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2'")" = 2
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A5' AND scheduled_for='2026-01-05 16:00:00+00'")" = 1
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A3' AND scheduled_for='2026-01-06 12:00:00+00'")" = 1
-# Reconnect/executing: while the scheduled 14:00 inventory is running, the
+# Reconnect/executing: while the scheduled inventory is running, the
 # scheduler must not cancel it or materialize another one.
-owner_sql -c "UPDATE mirv_agent.commands SET state='running',version=version+1 WHERE agent_id='$AS_A2' AND scheduled_for='2026-01-05 14:00:00+00'::timestamptz;"
-owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 14:00:00+00'::timestamptz);"
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2'")" = 2
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2' AND state='running' AND scheduled_for='2026-01-05 14:00:00+00'")" = 1
+owner_sql -c "UPDATE mirv_agent.requests SET state='running',version=version+1 WHERE agent_id='$AS_A2' AND scheduled_for='2026-01-05 11:00:00+00'::timestamptz;"
+test "$(owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 14:00:00+00'::timestamptz)")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.requests WHERE agent_id='$AS_A2'")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.requests WHERE agent_id='$AS_A2' AND state='running' AND scheduled_for='2026-01-05 11:00:00+00'")" = 1
 # Reconnect/complete: the agent finishes that inventory. The next tick
 # materializes one following future occurrence (15:00) without a duplicate
 # collection or reviving missed occurrences.
-owner_sql -c "UPDATE mirv_agent.commands SET state='succeeded',version=version+1 WHERE agent_id='$AS_A2' AND scheduled_for='2026-01-05 14:00:00+00'::timestamptz;"
-owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 14:00:00+00'::timestamptz);"
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2' AND scheduled_for='2026-01-05 15:00:00+00'")" = 1
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2' AND scheduled_for < '2026-01-05 11:00:00+00'")" = 0
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2'")" = 3
-owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 14:00:00+00'::timestamptz);"
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2'")" = 3
-# Coalescing never cancels a manual command.
-owner_sql -c "INSERT INTO mirv_agent.commands(org_id,agent_id,kind,reason,payload) VALUES ('$AS_ORG','$AS_A2','inventory','manual','{}'::jsonb);"
-owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 14:00:00+00'::timestamptz);"
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A2' AND reason='manual' AND state='queued'")" = 1
-owner_sql <<'SQL'
-DELETE FROM mirv_agent.command_events WHERE command_id IN (SELECT id FROM mirv_agent.commands WHERE reason='manual' AND agent_id='40000000-0000-4000-8000-000000000003');
-DELETE FROM mirv_agent.commands WHERE reason='manual' AND agent_id='40000000-0000-4000-8000-000000000003';
-SQL
-# Jitter remains deterministic per agent/schedule/candidate and coalesced:
-# an offline schedule with jitter gets one active command, same deliver_after
-# on a repeated materialization, and expiry relative to delivery.
+owner_sql -c "UPDATE mirv_agent.requests SET state='succeeded',version=version+1 WHERE agent_id='$AS_A2' AND scheduled_for='2026-01-05 11:00:00+00'::timestamptz;"
+test "$(owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 14:00:00+00'::timestamptz)")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.requests WHERE agent_id='$AS_A2' AND scheduled_for='2026-01-05 15:00:00+00' AND state='pending'")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.requests WHERE agent_id='$AS_A2' AND scheduled_for='2026-01-05 11:00:00+00' AND state='succeeded'")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.requests WHERE agent_id='$AS_A2' AND scheduled_for < '2026-01-05 11:00:00+00'")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.requests WHERE agent_id='$AS_A2'")" = 2
+test "$(owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 14:00:00+00'::timestamptz)")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.requests WHERE agent_id='$AS_A2'")" = 2
+# Coalescing cancels the older pending scheduled inventory when a newer manual
+# inventory request arrives; the manual request is never canceled by the
+# scheduler and blocks new scheduled materialization until it is terminal.
+manual_a2="$(owner_sql -c "SELECT mirv_agent.new_request('$AS_ORG','$AS_A2','inventory','manual','{}'::jsonb,NULL,NULL,NULL,NULL)")"
+test "$(owner_sql -c "SELECT state FROM mirv_agent.requests WHERE agent_id='$AS_A2' AND reason='schedule' AND scheduled_for='2026-01-05 15:00:00+00'")" = canceled
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.request_events WHERE request_id IN (SELECT id FROM mirv_agent.requests WHERE agent_id='$AS_A2' AND reason='schedule' AND scheduled_for='2026-01-05 15:00:00+00') AND to_state='canceled' AND details->>'reason'='coalesced'")" = 1
+test "$(owner_sql -c "SELECT state FROM mirv_agent.requests WHERE id='$manual_a2' AND reason='manual'")" = pending
+test "$(owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 14:00:00+00'::timestamptz)")" = 0
+test "$(owner_sql -c "SELECT state FROM mirv_agent.requests WHERE id='$manual_a2' AND reason='manual'")" = pending
+# Jitter remains deterministic per agent/schedule/candidate and is folded into
+# scheduled_for: an offline schedule with jitter gets one active request with
+# the same scheduled_for on repeated materialization.
 AS_A7='40000000-0000-4000-8000-000000000009'
 owner_sql <<SQL
 INSERT INTO mirv_agent.agents(id,org_id,hostname,os,arch,agent_version,capabilities,enrolled_at) VALUES
@@ -345,21 +333,19 @@ INSERT INTO mirv_agent.schedules(scope_type,scope_id,org_id,kind,interval_second
  ('agent','$AS_A7','$AS_ORG','interval',3600,'UTC',300,true)
 ON CONFLICT DO NOTHING;
 SQL
-owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 10:00:00+00'::timestamptz);"
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A7'")" = 1
-test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.commands WHERE agent_id='$AS_A7'")" = '2026-01-05 11:00:00+00'
-test "$(owner_sql -c "SELECT (deliver_after >= scheduled_for AND deliver_after <= scheduled_for + interval '5 minutes') FROM mirv_agent.commands WHERE agent_id='$AS_A7'")" = t
-test "$(owner_sql -c "SELECT (deliver_after = scheduled_for + make_interval(secs=>(mirv_agent.schedule_jitter(agent_id,schedule_id,'agent',agent_id,scheduled_for,300))::double precision)) FROM mirv_agent.commands WHERE agent_id='$AS_A7'")" = t
-test "$(owner_sql -c "SELECT (expires_at = deliver_after + interval '2 hours') FROM mirv_agent.commands WHERE agent_id='$AS_A7'")" = t
-jitter_deliver="$(owner_sql -c "SELECT deliver_after FROM mirv_agent.commands WHERE agent_id='$AS_A7'")"
-owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 10:00:00+00'::timestamptz);"
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.commands WHERE agent_id='$AS_A7'")" = 1
+test "$(owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 10:00:00+00'::timestamptz)")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.requests WHERE agent_id='$AS_A7'")" = 1
+test "$(owner_sql -c "SELECT (scheduled_for >= '2026-01-05 11:00:00+00'::timestamptz AND scheduled_for <= '2026-01-05 11:05:00+00'::timestamptz) FROM mirv_agent.requests WHERE agent_id='$AS_A7'")" = t
+test "$(owner_sql -c "SELECT (scheduled_for = '2026-01-05 11:00:00+00'::timestamptz + make_interval(secs=>(mirv_agent.schedule_jitter(agent_id,schedule_id,'agent',agent_id,'2026-01-05 11:00:00+00'::timestamptz,300))::double precision)) FROM mirv_agent.requests WHERE agent_id='$AS_A7'")" = t
+jitter_scheduled="$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.requests WHERE agent_id='$AS_A7'")"
+test "$(owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 10:00:00+00'::timestamptz)")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.requests WHERE agent_id='$AS_A7'")" = 1
 owner_sql <<SQL
-DELETE FROM mirv_agent.command_events WHERE command_id IN (SELECT id FROM mirv_agent.commands WHERE agent_id='$AS_A7');
-DELETE FROM mirv_agent.commands WHERE agent_id='$AS_A7';
+DELETE FROM mirv_agent.request_events WHERE request_id IN (SELECT id FROM mirv_agent.requests WHERE agent_id='$AS_A7');
+DELETE FROM mirv_agent.requests WHERE agent_id='$AS_A7';
 SQL
-owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 10:00:00+00'::timestamptz);"
-test "$(owner_sql -c "SELECT deliver_after FROM mirv_agent.commands WHERE agent_id='$AS_A7'")" = "$jitter_deliver"
+test "$(owner_sql -c "SELECT mirv_agent.scheduler_tick('2026-01-05 10:00:00+00'::timestamptz)")" = 1
+test "$(owner_sql -c "SELECT scheduled_for FROM mirv_agent.requests WHERE agent_id='$AS_A7'")" = "$jitter_scheduled"
 # Time rules use the same DST gap/overlap resolution through scheduler_tick.
 owner_sql <<'SQL'
 BEGIN;
@@ -373,31 +359,31 @@ DO $$
 DECLARE got timestamptz;
 BEGIN
  PERFORM mirv_agent.scheduler_tick('2026-03-07 12:00:00+00'::timestamptz);
- SELECT scheduled_for INTO got FROM mirv_agent.commands
-  WHERE agent_id='50000000-0000-4000-8000-000000000098';
+ SELECT scheduled_for INTO got FROM mirv_agent.requests
+  WHERE agent_id='50000000-0000-4000-8000-000000000098' AND state='pending';
  IF got<>'2026-03-09 06:30:00+00'::timestamptz THEN RAISE EXCEPTION 'time gap got %',got; END IF;
- UPDATE mirv_agent.commands SET state='expired' WHERE agent_id='50000000-0000-4000-8000-000000000098';
+ UPDATE mirv_agent.requests SET state='succeeded' WHERE agent_id='50000000-0000-4000-8000-000000000098';
  UPDATE mirv_agent.schedules SET time_of_day='01:30' WHERE scope_type='agent' AND scope_id='50000000-0000-4000-8000-000000000098';
  PERFORM mirv_agent.scheduler_tick('2026-11-01 00:00:00+00'::timestamptz);
- SELECT scheduled_for INTO got FROM mirv_agent.commands WHERE agent_id='50000000-0000-4000-8000-000000000098' AND state='queued';
+ SELECT scheduled_for INTO got FROM mirv_agent.requests WHERE agent_id='50000000-0000-4000-8000-000000000098' AND state='pending';
  IF got<>'2026-11-01 05:30:00+00'::timestamptz THEN RAISE EXCEPTION 'time overlap first got %',got; END IF;
- UPDATE mirv_agent.commands SET state='expired' WHERE agent_id='50000000-0000-4000-8000-000000000098';
+ UPDATE mirv_agent.requests SET state='succeeded' WHERE agent_id='50000000-0000-4000-8000-000000000098';
  PERFORM mirv_agent.scheduler_tick('2026-11-01 05:30:00+00'::timestamptz);
- SELECT scheduled_for INTO got FROM mirv_agent.commands WHERE agent_id='50000000-0000-4000-8000-000000000098' AND state='queued';
+ SELECT scheduled_for INTO got FROM mirv_agent.requests WHERE agent_id='50000000-0000-4000-8000-000000000098' AND state='pending';
  IF got<>'2026-11-01 06:30:00+00'::timestamptz THEN RAISE EXCEPTION 'time overlap second got %',got; END IF;
- UPDATE mirv_agent.commands SET state='expired' WHERE agent_id='50000000-0000-4000-8000-000000000098';
+ UPDATE mirv_agent.requests SET state='succeeded' WHERE agent_id='50000000-0000-4000-8000-000000000098';
  PERFORM mirv_agent.scheduler_tick('2026-11-01 06:30:00+00'::timestamptz);
- SELECT scheduled_for INTO got FROM mirv_agent.commands WHERE agent_id='50000000-0000-4000-8000-000000000098' AND state='queued';
+ SELECT scheduled_for INTO got FROM mirv_agent.requests WHERE agent_id='50000000-0000-4000-8000-000000000098' AND state='pending';
  IF got<>'2026-11-02 06:30:00+00'::timestamptz THEN RAISE EXCEPTION 'time overlap next got %',got; END IF;
 END $$;
 ROLLBACK;
 SQL
 # Scheduler load regression (TMS #230): a 10k-agent fleet with the default
 # fleet-wide time rule previously exceeded the worker's 10s statement timeout
-# through per-agent queries and rolled back every tick. Two materializing
-# ticks and one expiry/roll-forward tick must finish within 10s with exact
-# counts and no duplicates. The transaction is rolled back to keep the fixture
-# isolated.
+# through per-agent queries and rolled back every tick. Materializing and
+# repeat/roll ticks must finish within 10s with exact counts, deterministic
+# scheduled_for jitter and no backlog. The transaction is rolled back to keep
+# the fixture isolated.
 owner_sql <<'SQL'
 BEGIN;
 SET LOCAL statement_timeout='10s';
@@ -415,10 +401,11 @@ DO $$
 DECLARE active integer; total integer; next_at timestamptz; created integer;
 BEGIN
  SELECT tick_created INTO created FROM scheduler_load_ticks WHERE step='first';
- SELECT count(*),min(scheduled_for) INTO active,next_at FROM mirv_agent.commands c
+ SELECT count(*),min(scheduled_for) INTO active,next_at FROM mirv_agent.requests c
   JOIN mirv_agent.agents a ON a.id=c.agent_id
-  WHERE a.org_id='50000000-0000-4000-8000-000000000099' AND c.state IN ('queued','delivered','accepted','running');
- IF created<10000 OR active<>10000 OR next_at<>'2026-01-06 03:00:00+00'::timestamptz THEN
+  WHERE a.org_id='50000000-0000-4000-8000-000000000099' AND c.state IN ('pending','running');
+ IF created<>10000 OR active<>10000 OR next_at<'2026-01-06 03:00:00+00'::timestamptz
+  OR next_at>'2026-01-06 03:05:00+00'::timestamptz THEN
   RAISE EXCEPTION 'load first tick created=% active=% next=%',created,active,next_at;
  END IF;
 END $$;
@@ -428,34 +415,37 @@ DO $$
 DECLARE total integer; created integer;
 BEGIN
  SELECT tick_created INTO created FROM scheduler_load_ticks WHERE step='repeat';
- SELECT count(*) INTO total FROM mirv_agent.commands c JOIN mirv_agent.agents a ON a.id=c.agent_id
+ SELECT count(*) INTO total FROM mirv_agent.requests c JOIN mirv_agent.agents a ON a.id=c.agent_id
   WHERE a.org_id='50000000-0000-4000-8000-000000000099';
  IF created<>0 OR total<>10000 THEN RAISE EXCEPTION 'load repeat tick created=% total=%',created,total; END IF;
 END $$;
 INSERT INTO scheduler_load_ticks(step,tick_created)
- SELECT 'roll',mirv_agent.scheduler_tick('2026-01-06 06:00:00+00'::timestamptz);
+ SELECT 'roll',mirv_agent.scheduler_tick('2026-01-08 06:00:00+00'::timestamptz);
 DO $$
-DECLARE active integer; total integer; expired integer; next_at timestamptz; created integer;
+DECLARE active integer; pending integer; total integer; next_at timestamptz; created integer;
 BEGIN
  SELECT tick_created INTO created FROM scheduler_load_ticks WHERE step='roll';
- SELECT count(*) FILTER (WHERE c.state='expired'),count(*) FILTER (WHERE c.state IN ('queued','delivered','accepted','running')),
-  min(c.scheduled_for) FILTER (WHERE c.state IN ('queued','delivered','accepted','running'))
-  INTO expired,active,next_at
-  FROM mirv_agent.commands c JOIN mirv_agent.agents a ON a.id=c.agent_id
+ SELECT count(*) FILTER (WHERE c.state='pending'),
+  count(*) FILTER (WHERE c.state IN ('pending','running')),
+  min(c.scheduled_for) FILTER (WHERE c.state IN ('pending','running'))
+  INTO pending,active,next_at
+  FROM mirv_agent.requests c JOIN mirv_agent.agents a ON a.id=c.agent_id
   WHERE a.org_id='50000000-0000-4000-8000-000000000099';
- SELECT count(*) INTO total FROM mirv_agent.commands c JOIN mirv_agent.agents a ON a.id=c.agent_id
+ SELECT count(*) INTO total FROM mirv_agent.requests c JOIN mirv_agent.agents a ON a.id=c.agent_id
   WHERE a.org_id='50000000-0000-4000-8000-000000000099';
- IF created<10000 OR expired<>10000 OR active<>10000 OR total<>20000 OR next_at<>'2026-01-07 03:00:00+00'::timestamptz THEN
-  RAISE EXCEPTION 'load roll tick created=% expired=% active=% total=% next=%',created,expired,active,total,next_at;
+ IF created<>0 OR pending<>10000 OR active<>10000 OR total<>10000
+  OR next_at<'2026-01-06 03:00:00+00'::timestamptz OR next_at>'2026-01-06 03:05:00+00'::timestamptz THEN
+  RAISE EXCEPTION 'load roll tick created=% pending=% active=% total=% next=%',created,pending,active,total,next_at;
  END IF;
 END $$;
 ROLLBACK;
 SQL
 # Scheduler effective-change cleanup regression (TMS #230): under the
-# scheduler lock only queued outdated-rule scheduled inventory is canceled with
-# events; delivered/accepted/running commands stay intact and block new
-# scheduled commands until terminal; manual commands are untouched; mixed
-# schedules with accumulated history on a moderate fleet stay bounded.
+# scheduler lock only pending outdated-rule scheduled inventory is canceled
+# with events; running requests stay intact and block new scheduled requests
+# until terminal; manual pending inventory is untouched and blocks scheduled
+# creation; mixed schedules with accumulated history on a moderate fleet stay
+# bounded.
 owner_sql <<'SQL'
 BEGIN;
 INSERT INTO mirv.organizations(id,name) VALUES
@@ -476,13 +466,13 @@ INSERT INTO mirv_agent.schedules(id,scope_type,scope_id,org_id,kind,interval_sec
  ('50000000-0000-4000-8000-000000000204','agent','50000000-0000-4000-8000-000000000104','50000000-0000-4000-8000-000000000096','interval',3600,NULL,NULL,'UTC',0,true,'2026-01-05 09:00:00+00'),
  ('50000000-0000-4000-8000-000000000205','agent','50000000-0000-4000-8000-000000000105','50000000-0000-4000-8000-000000000096','interval',3600,NULL,NULL,'UTC',0,true,'2026-01-05 09:00:00+00'),
  ('50000000-0000-4000-8000-000000000210','group','50000000-0000-4000-8000-000000000400','50000000-0000-4000-8000-000000000096','interval',3600,NULL,NULL,'UTC',0,true,'2026-01-05 09:00:00+00');
-INSERT INTO mirv_agent.commands(id,org_id,agent_id,kind,reason,payload,schedule_id,scheduled_for,deliver_after,expires_at,state,created_at) VALUES
- ('50000000-0000-4000-8000-000000000301','50000000-0000-4000-8000-000000000096','50000000-0000-4000-8000-000000000101','inventory','schedule','{}'::jsonb,'50000000-0000-4000-8000-000000000201','2026-01-05 10:00:00+00','2026-01-05 10:00:00+00','2026-01-05 12:00:00+00','queued','2026-01-05 09:30:00+00'),
- ('50000000-0000-4000-8000-000000000311','50000000-0000-4000-8000-000000000096','50000000-0000-4000-8000-000000000101','inventory','manual','{}'::jsonb,NULL,'2026-01-05 10:00:00+00','2026-01-05 10:00:00+00','2026-01-05 12:00:00+00','queued','2026-01-05 09:40:00+00'),
- ('50000000-0000-4000-8000-000000000302','50000000-0000-4000-8000-000000000096','50000000-0000-4000-8000-000000000102','inventory','schedule','{}'::jsonb,'50000000-0000-4000-8000-000000000202','2026-01-05 10:00:00+00','2026-01-05 10:00:00+00','2026-01-05 12:00:00+00','queued','2026-01-05 09:30:00+00'),
- ('50000000-0000-4000-8000-000000000303','50000000-0000-4000-8000-000000000096','50000000-0000-4000-8000-000000000103','inventory','schedule','{}'::jsonb,'50000000-0000-4000-8000-000000000203','2026-01-05 10:00:00+00','2026-01-05 10:00:00+00','2026-01-05 12:00:00+00','delivered','2026-01-05 09:30:00+00'),
- ('50000000-0000-4000-8000-000000000304','50000000-0000-4000-8000-000000000096','50000000-0000-4000-8000-000000000104','inventory','schedule','{}'::jsonb,'50000000-0000-4000-8000-000000000204','2026-01-05 10:00:00+00','2026-01-05 10:00:00+00','2026-01-05 12:00:00+00','queued','2026-01-05 09:30:00+00'),
- ('50000000-0000-4000-8000-000000000305','50000000-0000-4000-8000-000000000096','50000000-0000-4000-8000-000000000105','inventory','schedule','{}'::jsonb,'50000000-0000-4000-8000-000000000205','2026-01-05 10:00:00+00','2026-01-05 10:00:00+00','2026-01-05 12:00:00+00','queued','2026-01-05 09:30:00+00');
+INSERT INTO mirv_agent.requests(id,org_id,agent_id,kind,reason,payload,schedule_id,scheduled_for,state,created_at) VALUES
+ ('50000000-0000-4000-8000-000000000301','50000000-0000-4000-8000-000000000096','50000000-0000-4000-8000-000000000101','inventory','schedule','{}'::jsonb,'50000000-0000-4000-8000-000000000201','2026-01-05 10:00:00+00','pending','2026-01-05 09:30:00+00'),
+ ('50000000-0000-4000-8000-000000000311','50000000-0000-4000-8000-000000000096','50000000-0000-4000-8000-000000000101','inventory','manual','{}'::jsonb,NULL,NULL,'pending','2026-01-05 09:40:00+00'),
+ ('50000000-0000-4000-8000-000000000302','50000000-0000-4000-8000-000000000096','50000000-0000-4000-8000-000000000102','inventory','schedule','{}'::jsonb,'50000000-0000-4000-8000-000000000202','2026-01-05 10:00:00+00','pending','2026-01-05 09:30:00+00'),
+ ('50000000-0000-4000-8000-000000000303','50000000-0000-4000-8000-000000000096','50000000-0000-4000-8000-000000000103','inventory','schedule','{}'::jsonb,'50000000-0000-4000-8000-000000000203','2026-01-05 10:00:00+00','running','2026-01-05 09:30:00+00'),
+ ('50000000-0000-4000-8000-000000000304','50000000-0000-4000-8000-000000000096','50000000-0000-4000-8000-000000000104','inventory','schedule','{}'::jsonb,'50000000-0000-4000-8000-000000000204','2026-01-05 10:00:00+00','pending','2026-01-05 09:30:00+00'),
+ ('50000000-0000-4000-8000-000000000305','50000000-0000-4000-8000-000000000096','50000000-0000-4000-8000-000000000105','inventory','schedule','{}'::jsonb,'50000000-0000-4000-8000-000000000205','2026-01-05 10:00:00+00','pending','2026-01-05 09:30:00+00');
 -- Moderate fleet with mixed effective schedules (disabled agent override,
 -- agent time, group interval, org interval) and accumulated terminal history.
 INSERT INTO mirv_agent.agents(id,org_id,hostname,os,arch,agent_version,capabilities,enrolled_at)
@@ -501,29 +491,26 @@ INSERT INTO mirv_agent.schedules(scope_type,scope_id,org_id,kind,interval_second
 SELECT 'agent',('50000000-0000-4000-8000-'||lpad((1000+g)::text,12,'0'))::uuid,
  '50000000-0000-4000-8000-000000000096','time',NULL,'10:45',NULL,'UTC',0,true,'2026-01-05 09:00:00+00'
 FROM generate_series(1,150) g WHERE g%7=0 AND g%3<>0;
-INSERT INTO mirv_agent.commands(org_id,agent_id,kind,reason,payload,schedule_id,scheduled_for,deliver_after,expires_at,state,created_at)
+INSERT INTO mirv_agent.requests(org_id,agent_id,kind,reason,payload,schedule_id,scheduled_for,state,created_at)
 SELECT '50000000-0000-4000-8000-000000000096',
  ('50000000-0000-4000-8000-'||lpad((1000+g)::text,12,'0'))::uuid,
  'inventory','schedule','{}'::jsonb,'50000000-0000-4000-8000-000000000200',
- '2026-01-05 09:30:00+00','2026-01-05 09:30:00+00','2026-01-05 11:30:00+00',
- 'queued','2026-01-05 08:30:00+00'
+ '2026-01-05 09:30:00+00','pending','2026-01-05 08:30:00+00'
 FROM generate_series(1,150) g;
-INSERT INTO mirv_agent.commands(org_id,agent_id,kind,reason,payload,schedule_id,scheduled_for,deliver_after,expires_at,state,created_at)
+INSERT INTO mirv_agent.requests(org_id,agent_id,kind,reason,payload,schedule_id,scheduled_for,state,created_at)
 SELECT '50000000-0000-4000-8000-000000000096',
  ('50000000-0000-4000-8000-'||lpad((1000+g)::text,12,'0'))::uuid,
  'inventory','schedule','{}'::jsonb,'50000000-0000-4000-8000-000000000200',
  '2025-01-01 00:00:00+00'::timestamptz+make_interval(mins=>g*100+h),
- '2025-01-01 00:00:00+00'::timestamptz+make_interval(mins=>g*100+h),
- '2025-01-01 03:00:00+00'::timestamptz+make_interval(mins=>g*100+h),
- CASE h%4 WHEN 0 THEN 'succeeded' WHEN 1 THEN 'failed' WHEN 2 THEN 'canceled' ELSE 'expired' END,
+ CASE h%3 WHEN 0 THEN 'succeeded' WHEN 1 THEN 'failed' ELSE 'canceled' END,
  '2025-01-01 00:00:00+00'::timestamptz+make_interval(mins=>g*100+h)
 FROM generate_series(1,150) g CROSS JOIN generate_series(1,20) h;
 DO $$
 DECLARE
  created integer;
- cmd record;
+ rq record;
  active_fleet integer;
- old_queued integer;
+ old_canceled integer;
  history integer;
  events integer;
  disabled_active integer;
@@ -535,166 +522,250 @@ BEGIN
  DELETE FROM mirv_agent.schedules WHERE id='50000000-0000-4000-8000-000000000204';
 
  created:=mirv_agent.scheduler_tick('2026-01-05 10:20:00+00'::timestamptz);
- IF created<>102 THEN RAISE EXCEPTION 'change tick created %, want 102',created; END IF;
+ IF created<>101 THEN RAISE EXCEPTION 'change tick created %, want 101',created; END IF;
 
- SELECT * INTO cmd FROM mirv_agent.commands WHERE id='50000000-0000-4000-8000-000000000301';
- IF cmd.state<>'canceled' THEN RAISE EXCEPTION 'stale A1 command state %',cmd.state; END IF;
- IF NOT EXISTS(SELECT 1 FROM mirv_agent.command_events e WHERE e.command_id=cmd.id AND e.from_state='queued' AND e.to_state='canceled' AND e.actor_type='system' AND e.details->>'reason'='schedule_changed') THEN
+ -- Stale pending scheduled request is canceled with an event; pending manual
+ -- inventory is untouched and prevents a second inventory request.
+ SELECT * INTO rq FROM mirv_agent.requests WHERE id='50000000-0000-4000-8000-000000000301';
+ IF rq.state<>'canceled' THEN RAISE EXCEPTION 'stale A1 request state %',rq.state; END IF;
+ IF NOT EXISTS(SELECT 1 FROM mirv_agent.request_events e WHERE e.request_id=rq.id AND e.from_state='pending' AND e.to_state='canceled' AND e.actor_type='system' AND e.details->>'reason'='schedule_changed') THEN
   RAISE EXCEPTION 'stale A1 cancellation event missing';
  END IF;
- IF (SELECT count(*) FROM mirv_agent.commands WHERE agent_id='50000000-0000-4000-8000-000000000101' AND reason='schedule' AND state IN ('queued','delivered','accepted','running'))<>1
-  OR NOT EXISTS(SELECT 1 FROM mirv_agent.commands WHERE agent_id='50000000-0000-4000-8000-000000000101' AND reason='schedule' AND state='queued' AND schedule_id='50000000-0000-4000-8000-000000000201' AND scheduled_for='2026-01-05 10:30:00+00'::timestamptz) THEN
-  RAISE EXCEPTION 'A1 new effective-schedule command missing';
+ IF (SELECT count(*) FROM mirv_agent.requests WHERE agent_id='50000000-0000-4000-8000-000000000101' AND reason='schedule' AND state IN ('pending','running'))<>0 THEN
+  RAISE EXCEPTION 'A1 scheduled request created while manual pending';
  END IF;
- IF NOT EXISTS(SELECT 1 FROM mirv_agent.commands WHERE id='50000000-0000-4000-8000-000000000311' AND reason='manual' AND state='queued') THEN
-  RAISE EXCEPTION 'manual command was canceled or delivered';
+ IF NOT EXISTS(SELECT 1 FROM mirv_agent.requests WHERE id='50000000-0000-4000-8000-000000000311' AND reason='manual' AND state='pending') THEN
+  RAISE EXCEPTION 'manual request was canceled or delivered';
  END IF;
-
- SELECT * INTO cmd FROM mirv_agent.commands WHERE id='50000000-0000-4000-8000-000000000302';
- IF cmd.state<>'canceled' OR NOT EXISTS(SELECT 1 FROM mirv_agent.command_events e WHERE e.command_id=cmd.id AND e.from_state='queued' AND e.to_state='canceled' AND e.details->>'reason'='schedule_changed') THEN
-  RAISE EXCEPTION 'disabled schedule stale command not canceled with event';
- END IF;
- IF EXISTS(SELECT 1 FROM mirv_agent.commands WHERE agent_id='50000000-0000-4000-8000-000000000102' AND state IN ('queued','delivered','accepted','running')) THEN
-  RAISE EXCEPTION 'disabled schedule materialized an active command';
- END IF;
-
- SELECT * INTO cmd FROM mirv_agent.commands WHERE id='50000000-0000-4000-8000-000000000304';
- IF cmd.state<>'canceled' OR NOT EXISTS(SELECT 1 FROM mirv_agent.command_events e WHERE e.command_id=cmd.id AND e.from_state='queued' AND e.to_state='canceled' AND e.details->>'reason'='schedule_changed') THEN
-  RAISE EXCEPTION 'switched schedule stale command not canceled with event';
- END IF;
- IF (SELECT count(*) FROM mirv_agent.commands WHERE agent_id='50000000-0000-4000-8000-000000000104' AND reason='schedule' AND state='queued' AND schedule_id='50000000-0000-4000-8000-000000000200' AND scheduled_for='2026-01-05 10:30:00+00'::timestamptz)<>1 THEN
-  RAISE EXCEPTION 'switched schedule fallback command missing';
- END IF;
-
- SELECT * INTO cmd FROM mirv_agent.commands WHERE id='50000000-0000-4000-8000-000000000305';
- IF cmd.state<>'queued' OR (SELECT count(*) FROM mirv_agent.commands WHERE agent_id='50000000-0000-4000-8000-000000000105')<>1 THEN
-  RAISE EXCEPTION 'current active scheduled command was canceled or duplicated';
- END IF;
-
- -- Delivered, accepted and running outdated-rule commands are not safe to
- -- cancel; they block new scheduled inventory until they become terminal.
- SELECT * INTO cmd FROM mirv_agent.commands WHERE id='50000000-0000-4000-8000-000000000303';
- IF cmd.state<>'delivered' OR (SELECT count(*) FROM mirv_agent.commands WHERE agent_id='50000000-0000-4000-8000-000000000103')<>1 THEN
-  RAISE EXCEPTION 'delivered command canceled or bypassed';
- END IF;
- UPDATE mirv_agent.commands SET state='accepted',version=version+1 WHERE id='50000000-0000-4000-8000-000000000303';
+ -- Completing the manual request releases one new effective-schedule request.
+ UPDATE mirv_agent.requests SET state='succeeded',version=version+1 WHERE id='50000000-0000-4000-8000-000000000311';
  created:=mirv_agent.scheduler_tick('2026-01-05 10:20:00+00'::timestamptz);
- IF created<>0 OR (SELECT state FROM mirv_agent.commands WHERE id='50000000-0000-4000-8000-000000000303')<>'accepted' THEN
-  RAISE EXCEPTION 'accepted command blocked incorrectly created=%',created;
+ IF created<>1 THEN RAISE EXCEPTION 'A1 release created %, want 1',created; END IF;
+ IF (SELECT count(*) FROM mirv_agent.requests WHERE agent_id='50000000-0000-4000-8000-000000000101' AND reason='schedule' AND state IN ('pending','running'))<>1
+  OR NOT EXISTS(SELECT 1 FROM mirv_agent.requests WHERE agent_id='50000000-0000-4000-8000-000000000101' AND reason='schedule' AND state='pending' AND schedule_id='50000000-0000-4000-8000-000000000201' AND scheduled_for='2026-01-05 10:30:00+00'::timestamptz) THEN
+  RAISE EXCEPTION 'A1 new effective-schedule request missing';
  END IF;
- UPDATE mirv_agent.commands SET state='running',version=version+1 WHERE id='50000000-0000-4000-8000-000000000303';
+
+ SELECT * INTO rq FROM mirv_agent.requests WHERE id='50000000-0000-4000-8000-000000000302';
+ IF rq.state<>'canceled' OR NOT EXISTS(SELECT 1 FROM mirv_agent.request_events e WHERE e.request_id=rq.id AND e.from_state='pending' AND e.to_state='canceled' AND e.details->>'reason'='schedule_changed') THEN
+  RAISE EXCEPTION 'disabled schedule stale request not canceled with event';
+ END IF;
+ IF EXISTS(SELECT 1 FROM mirv_agent.requests WHERE agent_id='50000000-0000-4000-8000-000000000102' AND state IN ('pending','running')) THEN
+  RAISE EXCEPTION 'disabled schedule materialized an active request';
+ END IF;
+
+ SELECT * INTO rq FROM mirv_agent.requests WHERE id='50000000-0000-4000-8000-000000000304';
+ IF rq.state<>'canceled' OR NOT EXISTS(SELECT 1 FROM mirv_agent.request_events e WHERE e.request_id=rq.id AND e.from_state='pending' AND e.to_state='canceled' AND e.details->>'reason'='schedule_changed') THEN
+  RAISE EXCEPTION 'switched schedule stale request not canceled with event';
+ END IF;
+ IF (SELECT count(*) FROM mirv_agent.requests WHERE agent_id='50000000-0000-4000-8000-000000000104' AND reason='schedule' AND state='pending' AND schedule_id='50000000-0000-4000-8000-000000000200' AND scheduled_for='2026-01-05 10:30:00+00'::timestamptz)<>1 THEN
+  RAISE EXCEPTION 'switched schedule fallback request missing';
+ END IF;
+
+ SELECT * INTO rq FROM mirv_agent.requests WHERE id='50000000-0000-4000-8000-000000000305';
+ IF rq.state<>'pending' OR (SELECT count(*) FROM mirv_agent.requests WHERE agent_id='50000000-0000-4000-8000-000000000105')<>1 THEN
+  RAISE EXCEPTION 'current active scheduled request was canceled or duplicated';
+ END IF;
+
+ -- Running outdated-rule requests are not safe to cancel; they block new
+ -- scheduled inventory until they become terminal.
+ SELECT * INTO rq FROM mirv_agent.requests WHERE id='50000000-0000-4000-8000-000000000303';
+ IF rq.state<>'running' OR (SELECT count(*) FROM mirv_agent.requests WHERE agent_id='50000000-0000-4000-8000-000000000103')<>1 THEN
+  RAISE EXCEPTION 'running request canceled or bypassed';
+ END IF;
  created:=mirv_agent.scheduler_tick('2026-01-05 10:20:00+00'::timestamptz);
- IF created<>0 OR (SELECT state FROM mirv_agent.commands WHERE id='50000000-0000-4000-8000-000000000303')<>'running' THEN
-  RAISE EXCEPTION 'running command canceled or bypassed created=%',created;
+ IF created<>0 OR (SELECT state FROM mirv_agent.requests WHERE id='50000000-0000-4000-8000-000000000303')<>'running' THEN
+  RAISE EXCEPTION 'running request canceled or bypassed created=%',created;
  END IF;
- UPDATE mirv_agent.commands SET state='succeeded',version=version+1 WHERE id='50000000-0000-4000-8000-000000000303';
+ UPDATE mirv_agent.requests SET state='succeeded',version=version+1 WHERE id='50000000-0000-4000-8000-000000000303';
  created:=mirv_agent.scheduler_tick('2026-01-05 10:20:00+00'::timestamptz);
- IF created<>1 OR (SELECT count(*) FROM mirv_agent.commands WHERE agent_id='50000000-0000-4000-8000-000000000103' AND reason='schedule' AND state IN ('queued','delivered','accepted','running'))<>1
-  OR NOT EXISTS(SELECT 1 FROM mirv_agent.commands WHERE agent_id='50000000-0000-4000-8000-000000000103' AND reason='schedule' AND state='queued' AND scheduled_for='2026-01-05 10:30:00+00'::timestamptz) THEN
-  RAISE EXCEPTION 'terminal command did not release scheduled creation created=%',created;
+ IF created<>1 OR (SELECT count(*) FROM mirv_agent.requests WHERE agent_id='50000000-0000-4000-8000-000000000103' AND reason='schedule' AND state IN ('pending','running'))<>1
+  OR NOT EXISTS(SELECT 1 FROM mirv_agent.requests WHERE agent_id='50000000-0000-4000-8000-000000000103' AND reason='schedule' AND state='pending' AND scheduled_for='2026-01-05 10:30:00+00'::timestamptz) THEN
+  RAISE EXCEPTION 'terminal request did not release scheduled creation created=%',created;
  END IF;
- IF (SELECT count(*) FROM mirv_agent.commands WHERE id='50000000-0000-4000-8000-000000000303' AND state='succeeded')<>1 THEN
-  RAISE EXCEPTION 'terminal command history lost';
+ IF (SELECT count(*) FROM mirv_agent.requests WHERE id='50000000-0000-4000-8000-000000000303' AND state='succeeded')<>1 THEN
+  RAISE EXCEPTION 'terminal request history lost';
  END IF;
  created:=mirv_agent.scheduler_tick('2026-01-05 10:20:00+00'::timestamptz);
  IF created<>0 THEN RAISE EXCEPTION 'repeated tick created %',created; END IF;
 
- SELECT count(*) FILTER (WHERE c.state IN ('queued','delivered','accepted','running')),
+ SELECT count(*) FILTER (WHERE c.state IN ('pending','running')),
   count(*) FILTER (WHERE c.state='canceled' AND c.reason='schedule' AND c.scheduled_for='2026-01-05 09:30:00+00'::timestamptz)
-  INTO active_fleet,old_queued
- FROM mirv_agent.commands c JOIN mirv_agent.agents a ON a.id=c.agent_id
+  INTO active_fleet,old_canceled
+ FROM mirv_agent.requests c JOIN mirv_agent.agents a ON a.id=c.agent_id
  WHERE a.org_id='50000000-0000-4000-8000-000000000096' AND a.hostname LIKE 'fleet-%';
- IF active_fleet<>100 OR old_queued<>150 THEN
-  RAISE EXCEPTION 'fleet active=% old_canceled=%',active_fleet,old_queued;
+ IF active_fleet<>100 OR old_canceled<>150 THEN
+  RAISE EXCEPTION 'fleet active=% old_canceled=%',active_fleet,old_canceled;
  END IF;
- SELECT count(*) INTO history FROM mirv_agent.commands c JOIN mirv_agent.agents a ON a.id=c.agent_id
+ SELECT count(*) INTO history FROM mirv_agent.requests c JOIN mirv_agent.agents a ON a.id=c.agent_id
  WHERE a.org_id='50000000-0000-4000-8000-000000000096' AND a.hostname LIKE 'fleet-%'
   AND c.created_at<'2026-01-01 00:00:00+00'::timestamptz;
  IF history<>3000 THEN RAISE EXCEPTION 'fleet history=%',history; END IF;
- SELECT count(*) INTO events FROM mirv_agent.command_events e JOIN mirv_agent.agents a ON a.id=e.agent_id
+ SELECT count(*) INTO events FROM mirv_agent.request_events e JOIN mirv_agent.agents a ON a.id=e.agent_id
  WHERE a.org_id='50000000-0000-4000-8000-000000000096' AND a.hostname LIKE 'fleet-%'
-  AND e.from_state='queued' AND e.to_state='canceled' AND e.actor_type='system' AND e.details->>'reason'='schedule_changed';
+  AND e.from_state='pending' AND e.to_state='canceled' AND e.actor_type='system' AND e.details->>'reason'='schedule_changed';
  IF events<>150 THEN RAISE EXCEPTION 'fleet stale cancel events=%',events; END IF;
- SELECT count(*) INTO disabled_active FROM mirv_agent.commands c JOIN mirv_agent.agents a ON a.id=c.agent_id
+ SELECT count(*) INTO disabled_active FROM mirv_agent.requests c JOIN mirv_agent.agents a ON a.id=c.agent_id
  WHERE a.org_id='50000000-0000-4000-8000-000000000096' AND a.hostname LIKE 'fleet-%'
-  AND (split_part(a.hostname,'-',2))::integer%3=0 AND c.state IN ('queued','delivered','accepted','running');
- SELECT count(*) INTO time_active FROM mirv_agent.commands c JOIN mirv_agent.agents a ON a.id=c.agent_id
+  AND (split_part(a.hostname,'-',2))::integer%3=0 AND c.state IN ('pending','running');
+ SELECT count(*) INTO time_active FROM mirv_agent.requests c JOIN mirv_agent.agents a ON a.id=c.agent_id
  WHERE a.org_id='50000000-0000-4000-8000-000000000096' AND a.hostname LIKE 'fleet-%'
   AND (split_part(a.hostname,'-',2))::integer%3<>0 AND (split_part(a.hostname,'-',2))::integer%7=0
-  AND c.state IN ('queued','delivered','accepted','running') AND c.scheduled_for='2026-01-05 10:45:00+00'::timestamptz;
- SELECT count(*) INTO group_active FROM mirv_agent.commands c JOIN mirv_agent.agents a ON a.id=c.agent_id
+  AND c.state IN ('pending','running') AND c.scheduled_for='2026-01-05 10:45:00+00'::timestamptz;
+ SELECT count(*) INTO group_active FROM mirv_agent.requests c JOIN mirv_agent.agents a ON a.id=c.agent_id
  WHERE a.org_id='50000000-0000-4000-8000-000000000096' AND a.hostname LIKE 'fleet-%'
   AND (split_part(a.hostname,'-',2))::integer%3<>0 AND (split_part(a.hostname,'-',2))::integer%7<>0
   AND (split_part(a.hostname,'-',2))::integer%5=0
-  AND c.state IN ('queued','delivered','accepted','running') AND c.scheduled_for='2026-01-05 11:00:00+00'::timestamptz
+  AND c.state IN ('pending','running') AND c.scheduled_for='2026-01-05 11:00:00+00'::timestamptz
   AND c.schedule_id='50000000-0000-4000-8000-000000000210';
- SELECT count(*) INTO org_active FROM mirv_agent.commands c JOIN mirv_agent.agents a ON a.id=c.agent_id
+ SELECT count(*) INTO org_active FROM mirv_agent.requests c JOIN mirv_agent.agents a ON a.id=c.agent_id
  WHERE a.org_id='50000000-0000-4000-8000-000000000096' AND a.hostname LIKE 'fleet-%'
   AND (split_part(a.hostname,'-',2))::integer%3<>0 AND (split_part(a.hostname,'-',2))::integer%7<>0
   AND (split_part(a.hostname,'-',2))::integer%5<>0
-  AND c.state IN ('queued','delivered','accepted','running') AND c.scheduled_for='2026-01-05 10:30:00+00'::timestamptz
+  AND c.state IN ('pending','running') AND c.scheduled_for='2026-01-05 10:30:00+00'::timestamptz
   AND c.schedule_id='50000000-0000-4000-8000-000000000200';
  IF disabled_active<>0 OR time_active<>14 OR group_active<>17 OR org_active<>69 THEN
   RAISE EXCEPTION 'fleet mixed schedules disabled=% time=% group=% org=%',disabled_active,time_active,group_active,org_active;
  END IF;
- IF NOT EXISTS(SELECT 1 FROM mirv_agent.commands WHERE id='50000000-0000-4000-8000-000000000311' AND reason='manual' AND state='queued') THEN
-  RAISE EXCEPTION 'manual command was touched during later ticks';
- END IF;
 END $$;
 ROLLBACK;
 SQL
-echo 'PASS: effective schedule change cancels only stale queued commands with events, blocks unsafe states, preserves manual and bounds mixed fleet history'
-# server contract no longer advertises queue_bytes
-test "$(owner_sql -c "SELECT pg_get_functiondef('mirv_agent.agent_config(bytea,integer)'::regprocedure) NOT LIKE '%queue_bytes%'")" = t
-echo 'PASS: agent schedule cron/timezone/priority/disabled/scheduler tick without catch-up and coalescing'
-# Command lease renewal through the existing accepted/running status call
-# (migration 041): only the current lease token of an active accepted/running
-# command may renew an elapsed lease, and command_result remains strict until
-# renewal. Delivered commands still cannot renew an elapsed lease.
+echo 'PASS: effective schedule change cancels only stale pending scheduled requests with events, blocks unsafe states, preserves manual and bounds mixed fleet history'
+# Request lifecycle, coalescing, result idempotency, server cancellation,
+# update idempotency after running, and artifact authorization (TMS #230).
 owner_sql <<'SQL'
 BEGIN;
-INSERT INTO mirv.organizations(id,name) VALUES ('50000000-0000-4000-8000-000000000097','Lease Renewal');
+INSERT INTO mirv.users(id,username,display_name) VALUES
+ ('10000000-0000-4000-8000-000000000095','req-user','Req User');
+INSERT INTO mirv_auth.credentials(user_id,password_hash,instance_admin) VALUES
+ ('10000000-0000-4000-8000-000000000095','unused',false);
+INSERT INTO mirv.organizations(id,name) VALUES
+ ('50000000-0000-4000-8000-000000000095','Request Lifecycle');
+INSERT INTO mirv.memberships(org_id,user_id,role) VALUES
+ ('50000000-0000-4000-8000-000000000095','10000000-0000-4000-8000-000000000095','owner');
+INSERT INTO mirv_auth.sessions(token_hash,user_id,expires_at) VALUES
+ (sha256(convert_to('req-token','UTF8')),'10000000-0000-4000-8000-000000000095',now()+interval '1 hour');
 INSERT INTO mirv_agent.agents(id,org_id,hostname,os,arch,agent_version,capabilities,enrolled_at) VALUES
- ('50000000-0000-4000-8000-000000000107','50000000-0000-4000-8000-000000000097','lease-a1','linux','amd64','1.0.0','[]'::jsonb,now());
-INSERT INTO mirv_agent.agent_credentials(id,org_id,agent_id,digest,state) VALUES
- ('50000000-0000-4000-8000-000000000117','50000000-0000-4000-8000-000000000097','50000000-0000-4000-8000-000000000107',sha256(convert_to('lease-credential','UTF8')),'active');
-INSERT INTO mirv_agent.commands(id,org_id,agent_id,kind,reason,payload,state,lease_token_digest,lease_expires_at,expires_at) VALUES
- ('50000000-0000-4000-8000-000000000501','50000000-0000-4000-8000-000000000097','50000000-0000-4000-8000-000000000107','config','manual','{}'::jsonb,'running',sha256(convert_to('lease-active','UTF8')),now()-interval '1 hour',now()+interval '1 day'),
- ('50000000-0000-4000-8000-000000000502','50000000-0000-4000-8000-000000000097','50000000-0000-4000-8000-000000000107','config','manual','{}'::jsonb,'delivered',sha256(convert_to('lease-delivered','UTF8')),now()-interval '1 hour',now()+interval '1 day'),
- ('50000000-0000-4000-8000-000000000503','50000000-0000-4000-8000-000000000097','50000000-0000-4000-8000-000000000107','config','manual','{}'::jsonb,'running',sha256(convert_to('lease-cancel','UTF8')),now()-interval '1 hour',now()+interval '1 day');
-UPDATE mirv_agent.commands SET cancel_requested=true WHERE id='50000000-0000-4000-8000-000000000503';
+ ('50000000-0000-4000-8000-000000000195','50000000-0000-4000-8000-000000000095','req-agent','linux','amd64','1.0.0','["self_update_v1"]'::jsonb,now());
+INSERT INTO mirv_agent.agent_credentials(org_id,agent_id,digest,state) VALUES
+ ('50000000-0000-4000-8000-000000000095','50000000-0000-4000-8000-000000000195',sha256(convert_to('req-cred','UTF8')),'active');
+INSERT INTO mirv_agent.artifact_releases(version,artifact,os,arch,sha256,size_bytes,min_version,key_id,signature,manifest_sha256,published_at) VALUES
+ ('9.9.9','mirv-agent-linux-amd64','linux','amd64',sha256(convert_to('artifact','UTF8')),123,'0.1.0','k1','sig',sha256(convert_to('manifest','UTF8')),'2026-01-01 00:00:00+00');
 DO $$
-DECLARE renewed timestamptz; out jsonb;
+DECLARE
+ tok bytea:=sha256(convert_to('req-token','UTF8'));
+ cred bytea:=sha256(convert_to('req-cred','UTF8'));
+ org uuid:='50000000-0000-4000-8000-000000000095';
+ agent uuid:='50000000-0000-4000-8000-000000000195';
+ rid1 uuid; rid2 uuid; rid3 uuid; cid uuid; upid uuid; sample1 uuid:=gen_random_uuid();
+ out jsonb; cfg jsonb; up_payload jsonb;
 BEGIN
- -- expired running lease cannot post a result before renewal
+ -- Multiple pending inventory requests coalesce to the latest pending one.
+ rid1:=mirv_agent.new_request(org,agent,'inventory','schedule','{}'::jsonb,NULL,NULL,NULL,now()+interval '1 day');
+ rid2:=mirv_agent.new_request(org,agent,'inventory','manual','{}'::jsonb,NULL,NULL,NULL,NULL);
+ IF (SELECT state FROM mirv_agent.requests WHERE id=rid1)<>'canceled'
+  OR NOT EXISTS(SELECT 1 FROM mirv_agent.request_events WHERE request_id=rid1 AND to_state='canceled' AND details->>'reason'='coalesced')
+ THEN RAISE EXCEPTION 'pending request coalescing failed'; END IF;
+ rid3:=mirv_agent.new_request(org,agent,'inventory','manual','{}'::jsonb,NULL,NULL,NULL,NULL);
+ IF (SELECT state FROM mirv_agent.requests WHERE id=rid2)<>'canceled'
+  OR (SELECT state FROM mirv_agent.requests WHERE id=rid3)<>'pending' THEN RAISE EXCEPTION 'latest pending request not kept'; END IF;
  BEGIN
-  PERFORM mirv_agent.command_result(sha256(convert_to('lease-credential','UTF8')),'50000000-0000-4000-8000-000000000501','lease-active','succeeded','{"config_revision":1}'::jsonb,NULL,NULL);
-  RAISE EXCEPTION 'expired result accepted';
- EXCEPTION WHEN SQLSTATE 'M0015' THEN NULL; END;
- -- wrong token, delayed delivered command and cancel-requested command cannot renew
+  PERFORM mirv_agent.request_result(cred,rid3,'succeeded',jsonb_build_object('sample_id',sample1,'snapshot_status','accepted'),NULL,NULL);
+  RAISE EXCEPTION 'pending request accepted result';
+ EXCEPTION WHEN SQLSTATE 'M0014' THEN NULL; END;
+ -- Poll returns authorized config/requests and marks eligible pending running.
+ cfg:=mirv_agent.agent_config(cred,0);
+ IF cfg IS NULL OR (cfg->>'config_revision')::int<>1
+  OR cfg ? 'commands' OR cfg ? 'lease_token' OR cfg ? 'update'
+  OR (cfg->'limits' ? 'queue_bytes') OR NOT (cfg->'limits' ? 'result_bytes')
+  OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(cfg->'requests') r WHERE (r->>'request_id')::uuid=rid3 AND r->>'kind'='inventory')
+ THEN RAISE EXCEPTION 'agent config request contract invalid: %',cfg; END IF;
+ IF (SELECT state FROM mirv_agent.requests WHERE id=rid3)<>'running' THEN RAISE EXCEPTION 'poll did not mark request running'; END IF;
+ -- Running requests are re-returned until result even when since matches.
+ cfg:=mirv_agent.agent_config(cred,1);
+ IF cfg IS NULL OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(cfg->'requests') r WHERE (r->>'request_id')::uuid=rid3)
+ THEN RAISE EXCEPTION 'running request not re-returned'; END IF;
+ -- A request arriving while the previous same-kind request is running must
+ -- not be lost when the previous request reports its result.
+ out:=mirv_agent.request_create(tok,agent,'inventory','manual','{}'::jsonb,'rc-during');
+ cid:=(out->>'request_id')::uuid;
+ IF (SELECT state FROM mirv_agent.requests WHERE id=rid3)<>'running'
+  OR (SELECT state FROM mirv_agent.requests WHERE id=cid)<>'pending'
+ THEN RAISE EXCEPTION 'running request disturbed by new pending request'; END IF;
+ out:=mirv_agent.request_result(cred,rid3,'succeeded',jsonb_build_object('sample_id',sample1,'snapshot_status','accepted'),NULL,NULL);
+ IF out->>'state'<>'succeeded' OR out->>'request_id'<>rid3::text OR (out->>'replayed')::boolean IS DISTINCT FROM false
+ THEN RAISE EXCEPTION 'result response %',out; END IF;
+ out:=mirv_agent.request_result(cred,rid3,'succeeded',jsonb_build_object('sample_id',sample1,'snapshot_status','accepted'),NULL,NULL);
+ IF out->>'state'<>'succeeded' OR (out->>'replayed')::boolean IS DISTINCT FROM true
+ THEN RAISE EXCEPTION 'result replay %',out; END IF;
  BEGIN
-  PERFORM mirv_agent.command_status(sha256(convert_to('lease-credential','UTF8')),'50000000-0000-4000-8000-000000000501','wrong-token','running',NULL);
-  RAISE EXCEPTION 'wrong renewal token accepted';
- EXCEPTION WHEN SQLSTATE 'M0015' THEN NULL; END;
+  PERFORM mirv_agent.request_result(cred,rid3,'succeeded',jsonb_build_object('sample_id',gen_random_uuid(),'snapshot_status','accepted'),NULL,NULL);
+  RAISE EXCEPTION 'conflicting result accepted';
+ EXCEPTION WHEN SQLSTATE 'M0035' THEN NULL; END;
+ IF NOT EXISTS(SELECT 1 FROM mirv_agent.request_events WHERE request_id=rid3 AND from_state IS NULL AND to_state='pending')
+  OR NOT EXISTS(SELECT 1 FROM mirv_agent.request_events WHERE request_id=rid3 AND from_state='pending' AND to_state='running')
+  OR NOT EXISTS(SELECT 1 FROM mirv_agent.request_events WHERE request_id=rid3 AND from_state='running' AND to_state='succeeded')
+ THEN RAISE EXCEPTION 'request lifecycle events missing'; END IF;
+ IF (SELECT state FROM mirv_agent.requests WHERE id=cid)<>'pending'
+ THEN RAISE EXCEPTION 'request arriving during running inventory was lost'; END IF;
+ cfg:=mirv_agent.agent_config(cred,1);
+ IF cfg IS NULL OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(cfg->'requests') r WHERE (r->>'request_id')::uuid=cid AND r->>'kind'='inventory')
+ THEN RAISE EXCEPTION 'request arriving during running inventory not delivered'; END IF;
+ out:=mirv_agent.request_cancel(tok,cid,'cancel-during');
+ IF out->>'state'<>'canceled' THEN RAISE EXCEPTION 'during-request cancel failed'; END IF;
+ IF mirv_agent.agent_config(cred,1) IS NOT NULL THEN RAISE EXCEPTION 'empty unchanged config was not 304'; END IF;
+ -- Server-canceled running request ignores late agent result as replay.
+ out:=mirv_agent.request_create(tok,agent,'config','manual','{}'::jsonb,'rc-config');
+ cid:=(out->>'request_id')::uuid;
  BEGIN
-  PERFORM mirv_agent.command_status(sha256(convert_to('lease-credential','UTF8')),'50000000-0000-4000-8000-000000000502','lease-delivered','running',NULL);
-  RAISE EXCEPTION 'delivered expired lease renewed';
- EXCEPTION WHEN SQLSTATE 'M0015' THEN NULL; END;
+  PERFORM mirv_agent.request_result(cred,cid,'succeeded','{"config_revision":1}'::jsonb,NULL,NULL);
+  RAISE EXCEPTION 'pending config result accepted';
+ EXCEPTION WHEN SQLSTATE 'M0014' THEN NULL; END;
+ cfg:=mirv_agent.agent_config(cred,1);
+ IF cfg IS NULL OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(cfg->'requests') r WHERE (r->>'request_id')::uuid=cid)
+ THEN RAISE EXCEPTION 'config request not delivered'; END IF;
+ out:=mirv_agent.request_cancel(tok,cid,'cancel-config');
+ IF out->>'state'<>'canceled' THEN RAISE EXCEPTION 'cancel response %',out; END IF;
+ out:=mirv_agent.request_result(cred,cid,'succeeded','{"config_revision":1}'::jsonb,NULL,NULL);
+ IF out->>'state'<>'canceled' OR (out->>'replayed')::boolean IS DISTINCT FROM true
+  OR EXISTS(SELECT 1 FROM mirv_agent.requests WHERE id=cid AND (state<>'canceled' OR result IS NOT NULL))
+ THEN RAISE EXCEPTION 'server canceled request did not ignore late result: %',out; END IF;
+ IF mirv_agent.agent_config(cred,1) IS NOT NULL THEN RAISE EXCEPTION 'canceled request was returned by poll'; END IF;
+ -- Update request idempotency retry must replay after the update became running.
+ up_payload:=jsonb_build_object('version','9.9.9','artifact','mirv-agent-linux-amd64','os','linux','arch','amd64',
+  'sha256',encode(sha256(convert_to('artifact','UTF8')),'hex'),'size',123,'min_version','0.1.0','key_id','k1','signature','sig');
+ out:=mirv_agent.request_create(tok,agent,'update','manual',up_payload,'upd-create');
+ upid:=(out->>'request_id')::uuid;
+ cfg:=mirv_agent.agent_config(cred,1);
+ IF cfg IS NULL OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(cfg->'requests') r WHERE (r->>'request_id')::uuid=upid AND r->>'kind'='update')
+ THEN RAISE EXCEPTION 'update request not delivered'; END IF;
+ out:=mirv_agent.request_create(tok,agent,'update','manual',up_payload,'upd-create');
+ IF out->>'request_id'<>upid::text OR out->>'state'<>'pending'
+ THEN RAISE EXCEPTION 'update idempotent retry did not replay: %',out; END IF;
  BEGIN
-  PERFORM mirv_agent.command_status(sha256(convert_to('lease-credential','UTF8')),'50000000-0000-4000-8000-000000000503','lease-cancel','running',NULL);
-  RAISE EXCEPTION 'cancel-requested lease renewed';
+  PERFORM mirv_agent.request_create(tok,agent,'update','manual',up_payload,'upd-second');
+  RAISE EXCEPTION 'second running update accepted';
+ EXCEPTION WHEN SQLSTATE 'M0014' THEN NULL; END;
+ out:=mirv_agent.artifact_for_update(cred,upid,'mirv-agent-linux-amd64');
+ IF out->>'version'<>'9.9.9' THEN RAISE EXCEPTION 'update artifact response %',out; END IF;
+ BEGIN
+  PERFORM mirv_agent.artifact_for_update(cred,upid,'wrong-artifact');
+  RAISE EXCEPTION 'wrong update artifact accepted';
+ EXCEPTION WHEN SQLSTATE 'M0010' THEN NULL; END;
+ out:=mirv_agent.request_cancel(tok,upid,'cancel-upd');
+ IF out->>'state'<>'canceled' THEN RAISE EXCEPTION 'update cancel response %',out; END IF;
+ BEGIN
+  PERFORM mirv_agent.artifact_for_update(cred,upid,'mirv-agent-linux-amd64');
+  RAISE EXCEPTION 'canceled update artifact accepted';
  EXCEPTION WHEN SQLSTATE 'M0015' THEN NULL; END;
- -- existing running status call renews an accepted/running lease
- out:=mirv_agent.command_status(sha256(convert_to('lease-credential','UTF8')),'50000000-0000-4000-8000-000000000501','lease-active','running',NULL);
- IF out->>'state'<>'running' OR out->>'replayed'<>'false' THEN RAISE EXCEPTION 'renewal response %',out; END IF;
- SELECT lease_expires_at INTO renewed FROM mirv_agent.commands WHERE id='50000000-0000-4000-8000-000000000501';
- IF renewed IS NULL OR renewed<=now()+interval '4 minutes' THEN RAISE EXCEPTION 'lease not renewed: %',renewed; END IF;
- -- terminal result is accepted once and then replayed with the same payload
- out:=mirv_agent.command_result(sha256(convert_to('lease-credential','UTF8')),'50000000-0000-4000-8000-000000000501','lease-active','succeeded','{"config_revision":1}'::jsonb,NULL,NULL);
- IF out->>'replayed'<>'false' THEN RAISE EXCEPTION 'result response %',out; END IF;
- out:=mirv_agent.command_result(sha256(convert_to('lease-credential','UTF8')),'50000000-0000-4000-8000-000000000501','lease-active','succeeded','{"config_revision":1}'::jsonb,NULL,NULL);
- IF out->>'replayed'<>'true' THEN RAISE EXCEPTION 'result replay response %',out; END IF;
+ IF mirv_agent.agent_config(cred,1) IS NOT NULL THEN RAISE EXCEPTION 'poll returned no requests after cancellation'; END IF;
 END $$;
 ROLLBACK;
 SQL
-echo 'PASS: command lease renewal via existing status supports expired active leases only and preserves strict results'
+echo 'PASS: request coalescing, poll/result idempotency, server cancellation, update replay and artifact authorization'
+# Final schema has no command/lease/journal leftovers and keeps result_bytes.
+test "$(owner_sql -c "SELECT (to_regclass('mirv_agent.commands') IS NULL AND to_regclass('mirv_agent.command_events') IS NULL)")" = t
+test "$(owner_sql -c "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='mirv_agent' AND p.proname LIKE 'command%'")" = 0
+test "$(owner_sql -c "SELECT (pg_get_functiondef('mirv_agent.agent_config(bytea,integer)'::regprocedure) NOT LIKE '%queue_bytes%' AND pg_get_functiondef('mirv_agent.agent_config(bytea,integer)'::regprocedure) NOT LIKE '%lease%' AND pg_get_functiondef('mirv_agent.agent_config(bytea,integer)'::regprocedure) NOT LIKE '%mirv_agent.commands%')")" = t
+test "$(owner_sql -c "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname IN ('mirv','mirv_auth','mirv_kb','mirv_dir','mirv_vault','mirv_inv','mirv_agent') AND p.prosecdef AND (p.prosrc ~ '\\mmirv_agent\\.commands\\M' OR p.prosrc ~ '\\mcommand_events\\M' OR p.prosrc ~ '\\mcommand_json\\M')")" = 0
+echo 'PASS: command queue and lease contracts removed from final schema'

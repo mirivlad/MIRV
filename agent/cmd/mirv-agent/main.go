@@ -200,7 +200,7 @@ func executeConfigured(arguments []string, stderr io.Writer) int {
 		Arch:             runtime.GOARCH,
 	}
 	// Confirm or diagnose persisted awaiting_restart state against the actual
-	// running version/artifact before serving commands.
+	// running version/artifact before serving requests.
 	if err := manager.Reconcile(time.Now()); err != nil {
 		fmt.Fprintln(stderr, "update state reconciliation failed")
 		return exitRuntime

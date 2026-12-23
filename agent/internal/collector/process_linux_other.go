@@ -28,7 +28,3 @@ var unixLifecycleHooks = unixLifecycleHooksType{
 		return false, nil
 	},
 }
-
-func openProcessIdentity(int) (int, error) { return -1, nil }
-
-func closeProcessIdentity(int) error { return nil }

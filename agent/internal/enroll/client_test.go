@@ -40,7 +40,7 @@ func validEnrollmentResponse() map[string]any {
 		"server_time":     "2026-12-20T00:00:00Z",
 		"schedule":        nil,
 		"limits": map[string]any{
-			"poll_seconds": 60, "snapshot_bytes": 4194304, "command_result_bytes": 65536,
+			"poll_seconds": 60, "snapshot_bytes": 4194304, "result_bytes": 65536,
 		},
 		"capabilities": []string{protocol.SnapshotV1},
 	}
@@ -161,9 +161,9 @@ func TestActivateRejectsInvalidResponsesWithoutWritingConfig(t *testing.T) {
 		body   string
 	}{
 		"unauthorized":       {http.StatusUnauthorized, `{"error":"invalid_registration_key"}`},
-		"unknown field":      {http.StatusCreated, `{"agent_id":"` + testAgentID + `","org_id":"` + testOrgID + `","credential":"` + testCredential + `","credential_id":"` + testCredID + `","config_revision":1,"server_time":"2026-12-20T00:00:00Z","schedule":null,"limits":{"poll_seconds":60,"snapshot_bytes":4194304,"command_result_bytes":65536},"capabilities":[],"extra":1}`},
+		"unknown field":      {http.StatusCreated, `{"agent_id":"` + testAgentID + `","org_id":"` + testOrgID + `","credential":"` + testCredential + `","credential_id":"` + testCredID + `","config_revision":1,"server_time":"2026-12-20T00:00:00Z","schedule":null,"limits":{"poll_seconds":60,"snapshot_bytes":4194304,"result_bytes":65536},"capabilities":[],"extra":1}`},
 		"trailing data":      {http.StatusCreated, `{"agent_id":"` + testAgentID + `"} {}`},
-		"invalid credential": {http.StatusCreated, `{"agent_id":"` + testAgentID + `","org_id":"` + testOrgID + `","credential":"bad","credential_id":"` + testCredID + `","config_revision":1,"server_time":"2026-12-20T00:00:00Z","schedule":null,"limits":{"poll_seconds":60,"snapshot_bytes":4194304,"command_result_bytes":65536},"capabilities":[]}`},
+		"invalid credential": {http.StatusCreated, `{"agent_id":"` + testAgentID + `","org_id":"` + testOrgID + `","credential":"bad","credential_id":"` + testCredID + `","config_revision":1,"server_time":"2026-12-20T00:00:00Z","schedule":null,"limits":{"poll_seconds":60,"snapshot_bytes":4194304,"result_bytes":65536},"capabilities":[]}`},
 	}
 	for name, test := range cases {
 		t.Run(name, func(t *testing.T) {

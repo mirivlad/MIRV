@@ -28,9 +28,8 @@ const (
 	agentSnapshotMaxBytes      = 4 << 20
 	agentSnapshotMaxGzip       = 8 << 20
 	agentSnapshotMaxDepth      = 64
-	agentCommandResultMaxBytes = 65536
+	agentRequestResultMaxBytes = 65536
 	agentDiagnosticsMaxBytes   = 16384
-	agentCommandStatusMaxBytes = 8192
 	agentEnrollMaxBytes        = 16384
 )
 

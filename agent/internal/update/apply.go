@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -23,10 +22,10 @@ var (
 	// Test hooks for privileged platform operations.
 	applyPlatformHook       = platformApply
 	runCandidateVersionHook = func(path string) ([]byte, error) {
-		return exec.Command(path, "version").Output()
+		return runBoundedCommand(versionCommandTimeout, maxVersionOutputBytes, path, "version")
 	}
 	runInstalledVersionHook = func(path string) ([]byte, error) {
-		return exec.Command(path, "version").Output()
+		return runBoundedCommand(versionCommandTimeout, maxVersionOutputBytes, path, "version")
 	}
 )
 
@@ -60,6 +59,11 @@ func ApplyHandoff(requestPath, installedPath string, parentPID int, verifier Ver
 	if manifest.OS != runtime.GOOS || manifest.Arch != runtime.GOARCH {
 		return fail("platform_mismatch", ErrIdentityMismatch)
 	}
+	// A previous helper may have been interrupted after moving the installed
+	// binary. Restore the backup before probing the old version.
+	if err := RecoverInstalledBinary(installedPath); err != nil {
+		return fail("installed_binary_unavailable", err)
+	}
 	if verifier == nil {
 		return fail("signature_verification_unavailable", ErrVerificationUnavailable)
 	}
@@ -80,7 +84,25 @@ func ApplyHandoff(requestPath, installedPath string, parentPID int, verifier Ver
 	if err != nil {
 		return fail("installed_identity_invalid", err)
 	}
-	if !IsUpgrade(installedVersion, manifest.Version) {
+	if installedVersion == manifest.Version {
+		// The helper may have been interrupted after installing the candidate
+		// but before restarting and confirming it. Recover the previous
+		// executable and re-apply through the normal verified path so the
+		// interrupted operation is completed or rolled back consistently.
+		backupPath := installedPath + ".previous"
+		backupOutput, err := runInstalledVersionHook(backupPath)
+		if err != nil {
+			return fail("installed_backup_unavailable", err)
+		}
+		backupVersion, err := parseInstalledIdentity(backupOutput, manifest.Artifact, manifest.OS, manifest.Arch)
+		if err != nil || !IsUpgrade(backupVersion, manifest.Version) || !SatisfiesMinimum(backupVersion, manifest.MinVersion) {
+			return fail("installed_backup_invalid", ErrIdentityMismatch)
+		}
+		if err := copyFileAtomic(backupPath, installedPath, 0755); err != nil {
+			return fail("installed_backup_recovery_failed", err)
+		}
+		installedVersion = backupVersion
+	} else if !IsUpgrade(installedVersion, manifest.Version) {
 		return fail("downgrade_refused", ErrIdentityMismatch)
 	}
 	if !SatisfiesMinimum(installedVersion, manifest.MinVersion) {
@@ -110,12 +132,15 @@ func ApplyHandoff(requestPath, installedPath string, parentPID int, verifier Ver
 	beforeRestart := func() error {
 		return markHelperAwaitingRestart(store, queuePath, handoff.RequestID)
 	}
-	if err := applyPlatformHook(candidatePath, installedPath, parentPID, manifest.Version, healthPath, beforeRestart); err != nil {
+	if err := applyPlatformHook(candidatePath, installedPath, parentPID, installedVersion, manifest.Version, healthPath, beforeRestart); err != nil {
 		if errors.Is(err, ErrRolledBack) {
 			if stateErr := markHelperTerminal(store, queuePath, handoff.RequestID, StateRolledBack, "rollback_completed"); stateErr != nil {
 				err = errors.Join(err, stateErr)
 			}
 			return handoff, err
+		}
+		if errors.Is(err, ErrRollbackFailed) {
+			return fail("rollback_failed", err)
 		}
 		return fail("apply_failed", err)
 	}
@@ -258,39 +283,53 @@ func parseInstalledIdentity(output []byte, artifact, osName, archName string) (s
 	return fields[0], nil
 }
 
-func waitForTargetHealth(path, targetVersion string, timeout time.Duration) error {
+func waitForTargetHealth(path, targetVersion string, since time.Time, timeout time.Duration) error {
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		status, err := (health.StoreForPath(path)).Read()
-		if err == nil && status.AgentVersion == targetVersion && status.State != "collection_error" && status.State != "authentication_error" {
+		if err == nil && status.AgentVersion == targetVersion && status.UpdatedAt.After(since) &&
+			status.State != "collection_error" && status.State != "authentication_error" {
 			return nil
 		}
 		select {
 		case <-deadline.C:
-			return errors.New("target agent health timeout")
+			return fmt.Errorf("agent health timeout for version %s", targetVersion)
 		case <-ticker.C:
 		}
 	}
 }
 
-func replaceExecutable(staged, installed string, beforeReplace, beforeRestart, restart, confirm, beforeRestore func() error) error {
-	backup := installed + ".previous"
-	if err := os.Remove(backup); err != nil && !os.IsNotExist(err) {
+func replaceExecutable(staged, installed string, beforeReplace, beforeRestart, restart, confirm, beforeRestore, confirmRestore func() error) error {
+	if err := RecoverInstalledBinary(installed); err != nil {
 		return err
+	}
+	stagedInfo, err := os.Lstat(staged)
+	if err != nil || !stagedInfo.Mode().IsRegular() {
+		return errors.New("staged candidate is not a regular file")
+	}
+	if err := os.Chmod(staged, 0755); err != nil {
+		return fmt.Errorf("set candidate mode: %w", err)
+	}
+	backup := installed + ".previous"
+	if err := copyFileAtomic(installed, backup, 0755); err != nil {
+		return fmt.Errorf("create previous backup: %w", err)
 	}
 	if beforeReplace != nil {
 		if err := beforeReplace(); err != nil {
 			return fmt.Errorf("stop installed agent: %w", err)
 		}
 	}
-	if err := os.Rename(installed, backup); err != nil {
-		if restartErr := restart(); restartErr != nil {
-			return errors.Join(err, fmt.Errorf("restart installed agent: %w", restartErr))
+	// Install by replacing the installed path atomically. The backup was
+	// created by copy, so there is no window where installed is absent.
+	if err := os.Rename(staged, installed); err != nil {
+		restartErr := restart()
+		if restartErr != nil {
+			restartErr = fmt.Errorf("restart installed agent: %w", restartErr)
 		}
-		return err
+		return errors.Join(fmt.Errorf("install candidate: %w", err), restartErr)
 	}
 	restore := func(cause error) error {
 		restoreErr := error(nil)
@@ -299,22 +338,24 @@ func replaceExecutable(staged, installed string, beforeReplace, beforeRestart, r
 				restoreErr = errors.Join(restoreErr, fmt.Errorf("stop target agent: %w", err))
 			}
 		}
-		_ = os.Remove(installed)
-		if err := os.Rename(backup, installed); err != nil {
-			return errors.Join(cause, restoreErr, fmt.Errorf("restore previous agent: %w", err))
+		if err := copyFileAtomic(backup, installed, 0755); err != nil {
+			return errors.Join(fmt.Errorf("%w: %v", ErrRollbackFailed, cause), restoreErr,
+				fmt.Errorf("restore previous agent: %w", err))
 		}
-		// The previous executable is restored; any failure here is still a
-		// completed rollback of the installed files.
 		if err := restart(); err != nil {
-			restoreErr = errors.Join(restoreErr, fmt.Errorf("restart previous agent: %w", err))
+			return errors.Join(fmt.Errorf("%w: %v", ErrRollbackFailed, cause), restoreErr,
+				fmt.Errorf("restart previous agent: %w", err))
 		}
-		return errors.Join(fmt.Errorf("%w: %v", ErrRolledBack, cause), restoreErr)
-	}
-	if err := os.Rename(staged, installed); err != nil {
-		return restore(err)
-	}
-	if err := os.Chmod(installed, 0755); err != nil {
-		return restore(err)
+		if confirmRestore != nil {
+			if err := confirmRestore(); err != nil {
+				return errors.Join(fmt.Errorf("%w: %v", ErrRollbackFailed, cause), restoreErr,
+					fmt.Errorf("confirm previous agent: %w", err))
+			}
+		}
+		if restoreErr != nil {
+			return errors.Join(fmt.Errorf("%w: %v", ErrRollbackFailed, cause), restoreErr)
+		}
+		return fmt.Errorf("%w: %v", ErrRolledBack, cause)
 	}
 	if beforeRestart != nil {
 		if err := beforeRestart(); err != nil {

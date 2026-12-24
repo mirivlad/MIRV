@@ -213,7 +213,7 @@ func TestApplyUpdateArgumentsAndInvalidHandoff(t *testing.T) {
 	originalRecover := recoverUpdateHandoff
 	defer func() { recoverUpdateHandoff = originalRecover }()
 	recovered := false
-	recoverUpdateHandoff = func(int) error { recovered = true; return nil }
+	recoverUpdateHandoff = func(string, int) error { recovered = true; return nil }
 	if err := os.WriteFile(requestPath, []byte(`{"unknown":true}`), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +250,7 @@ func TestApplyUpdateInvokesHelperAndPropagatesFailures(t *testing.T) {
 		gotRequest, gotInstalled, gotParent, gotVerifier = request, installed, parent, verifier
 		return update.Handoff{RequestID: testRequestID, Manifest: manifest}, nil
 	}
-	recoverUpdateHandoff = func(int) error { recoverCalls++; return nil }
+	recoverUpdateHandoff = func(string, int) error { recoverCalls++; return nil }
 	if err := update.WriteHandoff(requestPath, update.Handoff{RequestID: testRequestID, Manifest: manifest}); err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +289,7 @@ func TestApplyUpdateInvokesHelperAndPropagatesFailures(t *testing.T) {
 	if err := update.WriteHandoff(requestPath, update.Handoff{RequestID: testRequestID, Manifest: manifest}); err != nil {
 		t.Fatal(err)
 	}
-	recoverUpdateHandoff = func(int) error { recoverCalls++; return errors.New("service restart failed") }
+	recoverUpdateHandoff = func(string, int) error { recoverCalls++; return errors.New("service restart failed") }
 	code, _, stderr = runCLI("apply-update", "--config", configPath, "--request", requestPath, "--installed", installedPath)
 	if code != exitRuntime || !strings.Contains(stderr, "recovery failed") || strings.Contains(stderr, "mirva_") {
 		t.Fatalf("recovery failure code=%d stderr=%q", code, stderr)

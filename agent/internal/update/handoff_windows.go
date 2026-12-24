@@ -3,6 +3,7 @@
 package update
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -42,13 +43,18 @@ func copyExecutable(source, destination string) error {
 		return err
 	}
 	defer input.Close()
+	info, err := input.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > maxExecutableBytes {
+		return errors.New("source executable is invalid")
+	}
 	output, err := os.OpenFile(destination, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0700)
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(output, input); err != nil {
+	written, err := io.Copy(output, io.LimitReader(input, maxExecutableBytes+1))
+	if err != nil || written != info.Size() {
 		_ = output.Close()
-		return err
+		return errors.New("copy helper executable failed")
 	}
 	if err := output.Sync(); err != nil {
 		_ = output.Close()

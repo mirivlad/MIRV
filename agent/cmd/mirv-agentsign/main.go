@@ -219,7 +219,10 @@ func runSign(arguments []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "manifest output failed")
 		return 1
 	}
-	_, _ = stdout.Write(append(raw, '\n'))
+	if _, err := stdout.Write(append(raw, '\n')); err != nil {
+		fmt.Fprintln(stderr, "manifest output failed")
+		return 1
+	}
 	return 0
 }
 

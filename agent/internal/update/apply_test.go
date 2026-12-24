@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mirivlad/MIRV/agent/internal/health"
 	"github.com/mirivlad/MIRV/agent/internal/protocol"
 )
 
@@ -197,12 +198,12 @@ func TestApplyHandoffInstallsCandidateAndKeepsPreviousBackup(t *testing.T) {
 	fixture.installHooks()
 	fixture.writeHandoff(fixture.manifest)
 	var beforeRestartState Record
-	applyPlatformHook = func(staged, installed string, _ int, _ string, _ string, beforeRestart func() error) error {
+	applyPlatformHook = func(staged, installed string, _ int, _ string, _ string, _ string, beforeRestart func() error) error {
 		if err := beforeRestart(); err != nil {
 			return err
 		}
 		beforeRestartState = fixture.state()
-		return replaceExecutable(staged, installed, nil, nil, func() error { return nil }, func() error { return nil }, nil)
+		return replaceExecutable(staged, installed, nil, nil, func() error { return nil }, func() error { return nil }, nil, nil)
 	}
 	if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0, fixture.verifier); err != nil {
 		t.Fatal(err)
@@ -228,7 +229,7 @@ func TestApplyHandoffRejectsBadSignatureWithoutTouchingInstall(t *testing.T) {
 	bad := fixture.manifest
 	bad.Signature = strings.Repeat("A", 88)
 	fixture.writeHandoff(bad)
-	applyPlatformHook = func(string, string, int, string, string, func() error) error {
+	applyPlatformHook = func(string, string, int, string, string, string, func() error) error {
 		t.Fatal("platform apply called for bad signature")
 		return nil
 	}
@@ -249,7 +250,7 @@ func TestApplyHandoffRejectsChecksumSizeAndStagedFileFailuresWithoutTouchingInst
 		if err := os.WriteFile(fixture.staged, []byte("tampered-candidate"), 0700); err != nil {
 			t.Fatal(err)
 		}
-		applyPlatformHook = func(string, string, int, string, string, func() error) error {
+		applyPlatformHook = func(string, string, int, string, string, string, func() error) error {
 			t.Fatal("platform apply called for checksum mismatch")
 			return nil
 		}
@@ -414,13 +415,13 @@ func TestApplyHandoffRejectsInvalidStateAndVerifier(t *testing.T) {
 func TestApplyHandoffRollsBackOnRestartOrConfirmationFailure(t *testing.T) {
 	cases := []struct {
 		name   string
-		hook   func(fixture *applyFixture) func(string, string, int, string, string, func() error) error
+		hook   func(fixture *applyFixture) func(string, string, int, string, string, string, func() error) error
 		detail string
 	}{
 		{
 			name: "restart failure",
-			hook: func(fixture *applyFixture) func(string, string, int, string, string, func() error) error {
-				return func(staged, installed string, _ int, _ string, _ string, beforeRestart func() error) error {
+			hook: func(fixture *applyFixture) func(string, string, int, string, string, string, func() error) error {
+				return func(staged, installed string, _ int, _ string, _ string, _ string, beforeRestart func() error) error {
 					restartAttempts := 0
 					return replaceExecutable(staged, installed, nil, beforeRestart, func() error {
 						restartAttempts++
@@ -428,27 +429,27 @@ func TestApplyHandoffRollsBackOnRestartOrConfirmationFailure(t *testing.T) {
 							return errors.New("new version failed to start")
 						}
 						return nil
-					}, func() error { return nil }, nil)
+					}, func() error { return nil }, nil, nil)
 				}
 			},
 		},
 		{
 			name: "health/version confirmation failure",
-			hook: func(fixture *applyFixture) func(string, string, int, string, string, func() error) error {
-				return func(staged, installed string, _ int, _ string, _ string, beforeRestart func() error) error {
+			hook: func(fixture *applyFixture) func(string, string, int, string, string, string, func() error) error {
+				return func(staged, installed string, _ int, _ string, _ string, _ string, beforeRestart func() error) error {
 					return replaceExecutable(staged, installed, nil, beforeRestart, func() error { return nil }, func() error {
 						return errors.New("target health timeout")
-					}, nil)
+					}, nil, nil)
 				}
 			},
 		},
 		{
 			name: "install failure after replacement",
-			hook: func(fixture *applyFixture) func(string, string, int, string, string, func() error) error {
-				return func(staged, installed string, _ int, _ string, _ string, beforeRestart func() error) error {
+			hook: func(fixture *applyFixture) func(string, string, int, string, string, string, func() error) error {
+				return func(staged, installed string, _ int, _ string, _ string, _ string, beforeRestart func() error) error {
 					return replaceExecutable(staged, installed, nil, beforeRestart, func() error { return nil }, func() error {
 						return errors.New("chmod failed")
-					}, nil)
+					}, nil, nil)
 				}
 			},
 		},
@@ -478,7 +479,7 @@ func TestApplyHandoffMarksGenericApplyFailureAsFailed(t *testing.T) {
 	fixture := newApplyFixture(t)
 	fixture.installHooks()
 	fixture.writeHandoff(fixture.manifest)
-	applyPlatformHook = func(string, string, int, string, string, func() error) error {
+	applyPlatformHook = func(string, string, int, string, string, string, func() error) error {
 		return errors.New("service stop failed")
 	}
 	if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0, fixture.verifier); err == nil || errors.Is(err, ErrRolledBack) {
@@ -501,7 +502,7 @@ func TestReplaceExecutableKeepsBackupAndRestoresOnFailure(t *testing.T) {
 	if err := replaceExecutable(staged, installed, func() error {
 		stopped = true
 		return nil
-	}, func() error { return nil }, func() error { return nil }, func() error { return nil }, nil); err != nil {
+	}, func() error { return nil }, func() error { return nil }, func() error { return nil }, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !stopped || fixtureFile(t, installed) != "new" || fixtureFile(t, installed+".previous") != "old" {
@@ -517,7 +518,7 @@ func TestReplaceExecutableKeepsBackupAndRestoresOnFailure(t *testing.T) {
 	if err := os.WriteFile(staged2, []byte("new"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := replaceExecutable(staged2, installed2, func() error { return errors.New("stop failed") }, nil, func() error { return nil }, nil, nil); err == nil {
+	if err := replaceExecutable(staged2, installed2, func() error { return errors.New("stop failed") }, nil, func() error { return nil }, nil, nil, nil); err == nil {
 		t.Fatal("stop failure ignored")
 	}
 	if fixtureFile(t, installed2) != "old" {
@@ -540,7 +541,7 @@ func TestReplaceExecutableKeepsBackupAndRestoresOnFailure(t *testing.T) {
 			return errors.New("new start failed")
 		}
 		return nil
-	}, nil, nil)
+	}, nil, nil, nil)
 	if !errors.Is(err, ErrRolledBack) {
 		t.Fatalf("restart failure error = %v", err)
 	}
@@ -556,4 +557,281 @@ func fixtureFile(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(contents)
+}
+
+func TestApplyHandoffDoesNotReportRollbackCompletedWhenPreviousServiceFails(t *testing.T) {
+	t.Run("previous restart fails", func(t *testing.T) {
+		fixture := newApplyFixture(t)
+		fixture.installHooks()
+		fixture.writeHandoff(fixture.manifest)
+		applyPlatformHook = func(staged, installed string, _ int, previousVersion, targetVersion, healthPath string, beforeRestart func() error) error {
+			restartAttempts := 0
+			return replaceExecutable(staged, installed, nil, beforeRestart, func() error {
+				restartAttempts++
+				if restartAttempts == 1 {
+					return errors.New("new version failed to start")
+				}
+				return errors.New("previous version failed to start")
+			}, func() error { return nil }, nil, nil)
+		}
+		_, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0, fixture.verifier)
+		if !errors.Is(err, ErrRollbackFailed) || errors.Is(err, ErrRolledBack) {
+			t.Fatalf("rollback failure error = %v, want ErrRollbackFailed only", err)
+		}
+		fixture.expectFailureState(StateFailed, "rollback_failed", true)
+	})
+	t.Run("previous stop fails", func(t *testing.T) {
+		fixture := newApplyFixture(t)
+		fixture.installHooks()
+		fixture.writeHandoff(fixture.manifest)
+		applyPlatformHook = func(staged, installed string, _ int, previousVersion, targetVersion, healthPath string, beforeRestart func() error) error {
+			restartAttempts := 0
+			return replaceExecutable(staged, installed, nil, beforeRestart, func() error {
+				restartAttempts++
+				if restartAttempts == 1 {
+					return errors.New("new version failed to start")
+				}
+				return nil
+			}, func() error { return nil }, func() error {
+				return errors.New("stop target failed")
+			}, func() error { return nil })
+		}
+		_, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0, fixture.verifier)
+		if !errors.Is(err, ErrRollbackFailed) || errors.Is(err, ErrRolledBack) {
+			t.Fatalf("rollback failure error = %v, want ErrRollbackFailed only", err)
+		}
+		fixture.expectFailureState(StateFailed, "rollback_failed", true)
+	})
+	t.Run("previous confirmation fails", func(t *testing.T) {
+		fixture := newApplyFixture(t)
+		fixture.installHooks()
+		fixture.writeHandoff(fixture.manifest)
+		applyPlatformHook = func(staged, installed string, _ int, previousVersion, targetVersion, healthPath string, beforeRestart func() error) error {
+			return replaceExecutable(staged, installed, nil, beforeRestart,
+				func() error { return nil },
+				func() error { return errors.New("target health timeout") },
+				nil,
+				func() error { return errors.New("previous version health timeout") })
+		}
+		_, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0, fixture.verifier)
+		if !errors.Is(err, ErrRollbackFailed) || errors.Is(err, ErrRolledBack) {
+			t.Fatalf("rollback failure error = %v, want ErrRollbackFailed only", err)
+		}
+		fixture.expectFailureState(StateFailed, "rollback_failed", true)
+	})
+}
+
+func TestReplaceExecutableRejectsRenameFailureWithoutRemovingInstalled(t *testing.T) {
+	directory := t.TempDir()
+	installed := filepath.Join(directory, "agent")
+	if err := os.WriteFile(installed, []byte("old"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	staged := filepath.Join(directory, "missing-staged")
+	restarted := false
+	err := replaceExecutable(staged, installed, func() error { return nil }, nil, func() error {
+		restarted = true
+		return nil
+	}, nil, nil, nil)
+	if err == nil {
+		t.Fatal("missing staged candidate accepted")
+	}
+	if restarted {
+		t.Fatal("service restarted for rejected staged candidate")
+	}
+	if fixtureFile(t, installed) != "old" {
+		t.Fatal("installed binary changed after rejected candidate")
+	}
+	if _, err := os.Stat(installed + ".previous"); !os.IsNotExist(err) {
+		t.Fatal("backup created for rejected candidate")
+	}
+}
+
+func TestRecoverInstalledBinaryRestoresPreviousAfterInterruptedRename(t *testing.T) {
+	directory := t.TempDir()
+	installed := filepath.Join(directory, "agent")
+	backup := installed + ".previous"
+	if err := os.WriteFile(backup, []byte("previous-binary"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecoverInstalledBinary(installed); err != nil {
+		t.Fatalf("recover missing installed binary: %v", err)
+	}
+	if fixtureFile(t, installed) != "previous-binary" {
+		t.Fatal("installed binary was not restored from .previous")
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Lstat(installed)
+		if err != nil || info.Mode().Perm() != 0755 {
+			t.Fatalf("restored binary mode = %v, error=%v", info.Mode().Perm(), err)
+		}
+	}
+	// A healthy installed binary must not be overwritten by recovery.
+	if err := os.WriteFile(installed, []byte("current-binary"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecoverInstalledBinary(installed); err != nil {
+		t.Fatal(err)
+	}
+	if fixtureFile(t, installed) != "current-binary" {
+		t.Fatal("recovery overwrote existing installed binary")
+	}
+	// Missing both installed and backup fails closed.
+	if err := os.Remove(installed); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(backup); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecoverInstalledBinary(installed); err == nil {
+		t.Fatal("recovery succeeded without installed binary or backup")
+	}
+}
+
+func TestReplaceExecutableKeepsInstalledPresentDuringBackupAndReplacement(t *testing.T) {
+	directory := t.TempDir()
+	installed := filepath.Join(directory, "agent")
+	staged := filepath.Join(directory, "staged")
+	if err := os.WriteFile(installed, []byte("old"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staged, []byte("new"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceExecutable(staged, installed, nil, func() error {
+		if _, err := os.Stat(installed); err != nil {
+			t.Fatalf("installed binary missing before restart: %v", err)
+		}
+		if fixtureFile(t, installed) != "new" || fixtureFile(t, installed+".previous") != "old" {
+			t.Fatal("atomic replacement left unexpected installed/backup content")
+		}
+		return nil
+	}, func() error { return nil }, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestApplyHandoffRecoversMissingInstalledBinaryBeforeVersionProbe(t *testing.T) {
+	t.Run("restore from previous", func(t *testing.T) {
+		fixture := newApplyFixture(t)
+		fixture.installHooks()
+		fixture.writeHandoff(fixture.manifest)
+		if err := os.WriteFile(fixture.installed+".previous", fixture.oldBinary, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(fixture.installed); err != nil {
+			t.Fatal(err)
+		}
+		applyPlatformHook = func(staged, installed string, _ int, _ string, _ string, _ string, beforeRestart func() error) error {
+			if fixture.file(installed) != string(fixture.oldBinary) {
+				t.Fatal("previous executable was not restored before apply")
+			}
+			if err := beforeRestart(); err != nil {
+				return err
+			}
+			return replaceExecutable(staged, installed, nil, nil, func() error { return nil }, func() error { return nil }, nil, nil)
+		}
+		if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0, fixture.verifier); err != nil {
+			t.Fatalf("apply after missing installed recovery: %v", err)
+		}
+		if fixture.state().State != StateAwaitingRestart {
+			t.Fatalf("state = %+v, want awaiting_restart", fixture.state())
+		}
+		if fixture.file(fixture.installed) != string(fixture.newBinary) ||
+			fixture.file(fixture.installed+".previous") != string(fixture.oldBinary) {
+			t.Fatal("recovered update did not leave new installed binary and previous backup")
+		}
+	})
+	t.Run("missing installed and backup fails closed", func(t *testing.T) {
+		fixture := newApplyFixture(t)
+		fixture.installHooks()
+		fixture.writeHandoff(fixture.manifest)
+		if err := os.Remove(fixture.installed); err != nil {
+			t.Fatal(err)
+		}
+		applyPlatformHook = func(string, string, int, string, string, string, func() error) error {
+			t.Fatal("platform apply called without installed or backup binary")
+			return nil
+		}
+		if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0, fixture.verifier); err == nil {
+			t.Fatal("missing installed binary accepted")
+		}
+		record := fixture.state()
+		if record.State != StateFailed || record.DetailCode != "installed_binary_unavailable" {
+			t.Fatalf("state = %+v, want failed/installed_binary_unavailable", record)
+		}
+	})
+}
+
+func TestApplyHandoffRecoversInterruptedReplacementAlreadyAtTarget(t *testing.T) {
+	fixture := newApplyFixture(t)
+	if err := os.WriteFile(fixture.installed, fixture.newBinary, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fixture.installed+".previous", fixture.oldBinary, 0755); err != nil {
+		t.Fatal(err)
+	}
+	originalInstalled, originalCandidate, originalPlatform := runInstalledVersionHook, runCandidateVersionHook, applyPlatformHook
+	defer func() {
+		runInstalledVersionHook, runCandidateVersionHook, applyPlatformHook = originalInstalled, originalCandidate, originalPlatform
+	}()
+	runInstalledVersionHook = func(path string) ([]byte, error) {
+		switch path {
+		case fixture.installed:
+			return []byte(versionLine("0.6.0", fixture.manifest.Artifact)), nil
+		case fixture.installed + ".previous":
+			return []byte(versionLine("0.5.0", fixture.manifest.Artifact)), nil
+		default:
+			return nil, fmt.Errorf("unexpected installed probe path %s", path)
+		}
+	}
+	runCandidateVersionHook = func(string) ([]byte, error) {
+		return []byte(versionLine("0.6.0", fixture.manifest.Artifact)), nil
+	}
+	fixture.writeHandoff(fixture.manifest)
+	applyPlatformHook = func(staged, installed string, _ int, _ string, _ string, _ string, beforeRestart func() error) error {
+		if fixture.file(installed) != string(fixture.oldBinary) {
+			t.Fatal("interrupted candidate was not replaced with previous binary before retry")
+		}
+		if err := beforeRestart(); err != nil {
+			return err
+		}
+		return replaceExecutable(staged, installed, nil, nil, func() error { return nil }, func() error { return nil }, nil, nil)
+	}
+	if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0, fixture.verifier); err != nil {
+		t.Fatalf("recovery apply failed: %v", err)
+	}
+	if fixture.state().State != StateAwaitingRestart {
+		t.Fatalf("state = %+v, want awaiting_restart", fixture.state())
+	}
+	if fixture.file(fixture.installed) != string(fixture.newBinary) ||
+		fixture.file(fixture.installed+".previous") != string(fixture.oldBinary) {
+		t.Fatal("recovery apply left unexpected binaries")
+	}
+}
+
+func TestWaitForTargetHealthRequiresFreshStatusAfterRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "health.json")
+	store := health.StoreForPath(path)
+	since := time.Now().UTC()
+	stale := health.Status{
+		AgentVersion: "0.5.0", State: "idle", UpdatedAt: since.Add(-time.Second),
+	}
+	if err := store.Write(stale); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitForTargetHealth(path, "0.5.0", since, 120*time.Millisecond); err == nil {
+		t.Fatal("stale pre-restart health status confirmed previous version start")
+	}
+	fresh := stale
+	fresh.UpdatedAt = time.Now().UTC()
+	if err := store.Write(fresh); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitForTargetHealth(path, "0.5.0", since, time.Second); err != nil {
+		t.Fatalf("fresh previous version health rejected: %v", err)
+	}
+	if err := waitForTargetHealth(path, "0.6.0", since, time.Second); err == nil {
+		t.Fatal("wrong version health accepted")
+	}
 }

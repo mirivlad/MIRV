@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -504,5 +505,34 @@ func TestUpdateManagerDoesNotHideStateCommitWarnings(t *testing.T) {
 	result, err = failManager.Process(context.Background(), request)
 	if err == nil || !atomicfile.Committed(err) {
 		t.Fatalf("failure-path Process result=%+v err=%v, want committed warning", result, err)
+	}
+}
+
+func TestReadHandoffRejectsNonRegularEmptyAndSymlinkPaths(t *testing.T) {
+	directory := t.TempDir()
+	manifest := testManifest([]byte("binary"))
+	validPath := filepath.Join(directory, "request.json")
+	raw := mustJSON(t, Handoff{RequestID: testRequestID, Manifest: manifest})
+	if err := os.WriteFile(validPath, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	emptyPath := filepath.Join(directory, "empty.json")
+	if err := os.WriteFile(emptyPath, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadHandoff(emptyPath); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("empty handoff error = %v", err)
+	}
+	if _, err := ReadHandoff(directory); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("directory handoff error = %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		linkPath := filepath.Join(directory, "request-link.json")
+		if err := os.Symlink(validPath, linkPath); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ReadHandoff(linkPath); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("symlink handoff error = %v", err)
+		}
 	}
 }

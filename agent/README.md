@@ -102,11 +102,20 @@ Implemented:
   supports `not_before`/`not_after` overlap rotation and revocation. A
   privileged `apply-update` helper revalidates the protected handoff request,
   staged file ownership/mode, signature, version and candidate identity,
-  atomically replaces the installed binary keeping `.previous`, stops and
-  restarts the Linux systemd/SysV or Windows service, confirms the target
-  health/version, and restores `.previous` on start/install/confirmation
-  failure (`rolled_back`/`failed`). Linux watchers are the
-  `mirv-agent-update.path`/`.service` units or the SysV
+  copies the installed binary to `.previous` and atomically replaces the
+  installed path (never leaving it absent between renames; the Linux
+  systemd/SysV watcher and helper/CLI recovery restore `.previous` on Linux
+  and Windows if an interrupted legacy state left it missing), stops and
+  restarts the Linux systemd/SysV or Windows service, confirms fresh
+  target-version health written after restart, and restores `.previous` on
+  start/install/confirmation failure. `rolled_back`/`rollback_completed` is
+  reported only after the previous binary is restored, restarted and
+  confirmed with fresh health after that restart; otherwise rollback is
+  recorded as `failed`/`rollback_failed`. External version probes and Linux
+  service/watcher commands are bounded by timeouts and output limits.
+  Interrupted installation after replacement is recovered by restoring
+  `.previous` and re-applying through the verified path. Linux watchers are
+  the `mirv-agent-update.path`/`.service` units or the SysV
   `mirv-agent-updater`; updates fail closed when no watcher is available.
   Applying an update persists `awaiting_restart` and reports pending; startup
   reconciliation verifies the actually running version/artifact/binary

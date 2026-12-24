@@ -625,13 +625,24 @@ added explicitly before implementation and tested for existing tokens.
   `mirv-agent-updater` watcher, and by a protected helper copy on Windows)
   re-reads the request, re-verifies signature, floor, installed/candidate
   identity, upgrade/min-version, private staged file ownership/permissions,
-  size and SHA-256, stops the service, moves the installed binary to
-  `.previous`, installs the candidate atomically, requests `awaiting_restart`,
-  restarts the service and confirms target health/version. Any failure before
-  or after restart restores `.previous`, restarts the old service and records
-  `failed` or `rolled_back`; recovery restarts the unchanged service if a
-  helper fails while the service is stopped. Linux service starts fail closed
-  if no update watcher is active. The helper preserves the state file owner.
+  size and SHA-256. It copies the installed binary to `.previous` and
+  atomically replaces the installed path with the candidate, so the installed
+  binary is never absent between renames; if an interrupted legacy operation
+  left it missing, the Linux systemd/SysV watcher restores it from
+  `.previous` before invoking the helper, and the helper/recovery path also
+  restores `.previous` on Linux and Windows before probing the installed
+  version.
+  It requests `awaiting_restart`, restarts the service and confirms a fresh
+  target-version health status written after restart. Any failure before or
+  after restart restores `.previous`, restarts the old service, confirms a
+  fresh old-version health status after that restart and only then records
+  `rolled_back`/`rollback_completed`; failure to restore or confirm the
+  previous service records `failed`/`rollback_failed`. Recovery also restarts
+  the unchanged service if a helper fails while the service is stopped. All
+  external version probes and Linux service/watcher commands have hard timeout
+  and output bounds aligned with the update service timeout. Linux service
+  starts fail closed if no update watcher is active. The helper preserves the
+  state file owner.
   Wrong signature/hash, wrong key, oversize/short download, old/incompatible
   version, unsafe staged file, key rotation/revocation, security floor,
   replaced/corrupted install, service restart/health failure and `.previous`

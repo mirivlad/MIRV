@@ -151,14 +151,14 @@ func executeApplyUpdate(arguments []string, stderr io.Writer) int {
 	}
 	if _, err := update.ReadHandoff(*requestPath); err != nil {
 		update.RemoveHandoff(*requestPath)
-		_ = recoverUpdateHandoff(*parentPID)
+		_ = recoverUpdateHandoff(*installedPath, *parentPID)
 		fmt.Fprintln(stderr, "invalid update request")
 		return exitInvalid
 	}
 	_, applyErr := applyUpdateHandoff(*requestPath, *installedPath, *parentPID, defaultUpdateVerifier())
 	update.RemoveHandoff(*requestPath)
 	if applyErr != nil {
-		if recoverErr := recoverUpdateHandoff(*parentPID); recoverErr != nil {
+		if recoverErr := recoverUpdateHandoff(*installedPath, *parentPID); recoverErr != nil {
 			fmt.Fprintln(stderr, "agent update recovery failed")
 			return exitRuntime
 		}

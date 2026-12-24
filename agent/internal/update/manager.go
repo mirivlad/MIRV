@@ -21,6 +21,7 @@ import (
 var (
 	ErrApplyUnavailable = errors.New("update apply unavailable")
 	ErrRolledBack       = errors.New("update rolled back")
+	ErrRollbackFailed   = errors.New("update rollback failed")
 	ErrRestartRequired  = errors.New("agent restart required")
 )
 
@@ -249,6 +250,12 @@ func (manager Manager) Process(ctx context.Context, request protocol.Request) (R
 				}
 				return Result{Version: manager.actualVersion(manifest.Version), Outcome: "rolled_back", DetailCode: "rollback_completed"}, nil
 			}
+			if errors.Is(err, ErrRollbackFailed) {
+				if advanceErr := manager.Store.Advance(request.RequestID, StateFailed, "rollback_failed", now().UTC()); advanceErr != nil {
+					return Result{}, fmt.Errorf("update state: %w", advanceErr)
+				}
+				return fail("rollback_failed")
+			}
 			if advanceErr := manager.Store.Advance(request.RequestID, StateFailed, "apply_failed", now().UTC()); advanceErr != nil {
 				return Result{}, fmt.Errorf("update state: %w", advanceErr)
 			}
@@ -361,12 +368,21 @@ func resultForRecord(record Record, actualVersion string) Result {
 
 // ReadHandoff strictly reads a fixed apply-update request file.
 func ReadHandoff(path string) (Handoff, error) {
-	info, err := os.Stat(path)
-	if err != nil || info.IsDir() || info.Size() > 16*1024 {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > 16*1024 {
 		return Handoff{}, ErrInvalidRequest
 	}
-	contents, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if err != nil {
+		return Handoff{}, ErrInvalidRequest
+	}
+	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) || opened.Size() > 16*1024 {
+		return Handoff{}, ErrInvalidRequest
+	}
+	contents, err := io.ReadAll(io.LimitReader(file, 16*1024+1))
+	if err != nil || len(contents) > 16*1024 {
 		return Handoff{}, ErrInvalidRequest
 	}
 	var handoff Handoff

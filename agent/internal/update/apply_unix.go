@@ -12,19 +12,23 @@ import (
 	"github.com/mirivlad/MIRV/agent/internal/paths"
 )
 
-func platformApply(staged, installed string, _ int, targetVersion, healthPath string, beforeRestart func() error) error {
+func platformApply(staged, installed string, _ int, previousVersion, targetVersion, healthPath string, beforeRestart func() error) error {
+	var restartStarted time.Time
 	stop := func() error {
 		return runLinuxAgentService("stop")
 	}
 	restart := func() error {
+		restartStarted = time.Now()
 		if err := runLinuxAgentService("restart"); err != nil {
 			return err
 		}
 		return runLinuxAgentService("status")
 	}
 	return replaceExecutable(staged, installed, stop, beforeRestart, restart, func() error {
-		return waitForTargetHealth(healthPath, targetVersion, 30*time.Second)
-	}, stop)
+		return waitForTargetHealth(healthPath, targetVersion, restartStarted, 30*time.Second)
+	}, stop, func() error {
+		return waitForTargetHealth(healthPath, previousVersion, restartStarted, 30*time.Second)
+	})
 }
 
 func runLinuxAgentService(action string) error {
@@ -32,16 +36,16 @@ func runLinuxAgentService(action string) error {
 	initScript := paths.LinuxInitScript
 	if linuxUsesSystemd() {
 		if action == "status" {
-			return exec.Command("systemctl", "is-active", "--quiet", serviceName).Run()
+			return runServiceCommand("systemctl", "is-active", "--quiet", serviceName)
 		}
-		return exec.Command("systemctl", action, serviceName).Run()
+		return runServiceCommand("systemctl", action, serviceName)
 	}
 	if info, err := os.Stat(initScript); err == nil && !info.IsDir() {
-		return exec.Command(initScript, action).Run()
+		return runServiceCommand(initScript, action)
 	}
 	plainName := strings.TrimSuffix(serviceName, ".service")
 	if _, err := exec.LookPath("service"); err == nil {
-		return exec.Command("service", plainName, action).Run()
+		return runServiceCommand("service", plainName, action)
 	}
 	return errors.New("no supported Linux service manager found")
 }
@@ -55,10 +59,16 @@ func linuxUsesSystemd() bool {
 	return err == nil
 }
 
-// PlatformRecoverHandoff ensures the unchanged agent service is running if
+// PlatformRecoverHandoff restores a missing installed executable from its
+// `.previous` backup, then ensures the unchanged agent service is running if
 // the privileged helper failed before or while restarting it. If the service
 // is still active the running old process is left untouched.
-func PlatformRecoverHandoff(int) error {
+func PlatformRecoverHandoff(installedPath string, _ int) error {
+	if installedPath != "" {
+		if err := RecoverInstalledBinary(installedPath); err != nil {
+			return err
+		}
+	}
 	if runLinuxAgentService("status") == nil {
 		return nil
 	}

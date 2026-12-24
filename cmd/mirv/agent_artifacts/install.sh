@@ -263,7 +263,7 @@ Type=oneshot
 User=root
 Group=root
 WorkingDirectory=/var/lib/mirv-agent
-ExecStart=/opt/mirv-agent/mirv-agent apply-update --config /etc/mirv-agent/config.json --request /var/lib/mirv-agent/update-request.json --installed /opt/mirv-agent/mirv-agent
+ExecStart=/bin/sh -c 'if [ ! -x /opt/mirv-agent/mirv-agent ] && [ -x /opt/mirv-agent/mirv-agent.previous ]; then cp /opt/mirv-agent/mirv-agent.previous /opt/mirv-agent/mirv-agent.recover && chmod 0755 /opt/mirv-agent/mirv-agent.recover && mv -f /opt/mirv-agent/mirv-agent.recover /opt/mirv-agent/mirv-agent; fi; exec /opt/mirv-agent/mirv-agent apply-update --config /etc/mirv-agent/config.json --request /var/lib/mirv-agent/update-request.json --installed /opt/mirv-agent/mirv-agent'
 UMask=0077
 NoNewPrivileges=true
 PrivateDevices=true
@@ -277,7 +277,7 @@ ProtectControlGroups=true
 RestrictAddressFamilies=AF_UNIX
 LockPersonality=true
 MemoryDenyWriteExecute=true
-TimeoutStartSec=120
+TimeoutStartSec=420
 UNIT
 
 cat > /etc/init.d/mirv-agent <<'INIT'
@@ -358,13 +358,14 @@ cat > /etc/init.d/mirv-agent-updater <<'INIT'
 
 PATH=/sbin:/usr/sbin:/bin:/usr/bin
 NAME=mirv-agent-updater
+SELF=/etc/init.d/mirv-agent-updater
 DAEMON=/opt/mirv-agent/mirv-agent
 CONFIG=/etc/mirv-agent/config.json
 REQUEST=/var/lib/mirv-agent/update-request.json
 MARKER=/var/lib/mirv-agent/update-handoff
 PIDFILE=/run/mirv-agent-updater.pid
 
-[ -x "$DAEMON" ] || exit 0
+[ -x "$DAEMON" ] || [ -x "$DAEMON.previous" ] || exit 0
 
 is_running() {
   [ -f "$PIDFILE" ] || return 1
@@ -372,13 +373,31 @@ is_running() {
   [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
 }
 
+recover_daemon() {
+  if [ ! -x "$DAEMON" ] && [ -x "$DAEMON.previous" ]; then
+    cp "$DAEMON.previous" "$DAEMON.recover" && chmod 0755 "$DAEMON.recover" && mv -f "$DAEMON.recover" "$DAEMON"
+  fi
+}
+
+watch() {
+  while :; do
+    if [ -f "$MARKER" ]; then
+      recover_daemon
+      if [ -x "$DAEMON" ]; then
+        "$DAEMON" apply-update --config "$CONFIG" --request "$REQUEST" --installed "$DAEMON" || true
+      fi
+    fi
+    sleep 2
+  done
+}
+
 start() {
   is_running && return 0
   if command -v start-stop-daemon >/dev/null 2>&1; then
     start-stop-daemon --start --background --make-pidfile --pidfile "$PIDFILE" \
-      --startas /bin/sh -- -c "while :; do if [ -f '$MARKER' ]; then '$DAEMON' apply-update --config '$CONFIG' --request '$REQUEST' --installed '$DAEMON' || true; fi; sleep 2; done"
+      --startas "$SELF" -- watch
   else
-    (while :; do if [ -f "$MARKER" ]; then "$DAEMON" apply-update --config "$CONFIG" --request "$REQUEST" --installed "$DAEMON" || true; fi; sleep 2; done) >/dev/null 2>&1 &
+    "$SELF" watch >/dev/null 2>&1 &
     echo $! > "$PIDFILE"
   fi
   sleep 1
@@ -411,6 +430,7 @@ case "$1" in
   stop) stop ;;
   restart|force-reload) stop; start ;;
   status) status ;;
+  watch) watch ;;
   *) echo "Usage: $0 {start|stop|restart|force-reload|status}" >&2; exit 2 ;;
 esac
 INIT

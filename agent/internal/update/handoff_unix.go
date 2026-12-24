@@ -5,7 +5,6 @@ package update
 import (
 	"errors"
 	"os"
-	"os/exec"
 
 	"github.com/mirivlad/MIRV/agent/internal/paths"
 )
@@ -31,11 +30,13 @@ func PlatformHandoff(requestPath, configPath string) error {
 
 func linuxUpdateWatcherReady() bool {
 	if linuxUsesSystemd() {
-		return exec.Command("systemctl", "is-active", "--quiet", "mirv-agent-update.path").Run() == nil
+		_, err := runBoundedCommand(watcherCommandTimeout, 0, "systemctl", "is-active", "--quiet", "mirv-agent-update.path")
+		return err == nil
 	}
 	info, err := os.Stat(paths.LinuxUpdaterInitScript)
 	if err != nil || info.IsDir() {
 		return false
 	}
-	return exec.Command(paths.LinuxUpdaterInitScript, "status").Run() == nil
+	_, err = runBoundedCommand(watcherCommandTimeout, 0, paths.LinuxUpdaterInitScript, "status")
+	return err == nil
 }

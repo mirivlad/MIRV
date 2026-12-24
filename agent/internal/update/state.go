@@ -1,7 +1,6 @@
-// Package update provides the bounded local state machine and staging
-// scaffold for signed agent self-updates. Cryptographic trust and privileged
-// replacement/rollback belong to the later update stage; this scaffold never
-// installs an unverified artifact.
+// Package update provides signed agent self-update verification, bounded
+// staging, the durable local state machine and privileged replacement with
+// rollback. No unverified artifact is ever installed.
 package update
 
 import (

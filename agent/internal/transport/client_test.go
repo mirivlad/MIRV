@@ -447,3 +447,34 @@ func itoa(value int) string {
 	}
 	return string(digits[index:])
 }
+
+func TestDownloadUpdateRejectsTruncatedShortAndOversizedBodies(t *testing.T) {
+	payload := []byte("artifact-bytes")
+	mode := "truncated"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch mode {
+		case "truncated":
+			w.Header().Set("Content-Length", itoa(len(payload)))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(payload[:3])
+		case "short":
+			w.WriteHeader(http.StatusOK)
+			w.(http.Flusher).Flush()
+			_, _ = w.Write(payload[:3])
+		case "oversized":
+			w.WriteHeader(http.StatusOK)
+			w.(http.Flusher).Flush()
+			_, _ = w.Write(payload)
+			_, _ = w.Write([]byte("extra"))
+		}
+	}))
+	defer server.Close()
+	client := New(testConfig(server.URL), "0.5.0")
+	for _, testMode := range []string{"truncated", "short", "oversized"} {
+		mode = testMode
+		var buffer bytes.Buffer
+		if err := client.DownloadUpdate(context.Background(), testRequestID, "linux-amd64", int64(len(payload)), &buffer); err == nil {
+			t.Fatalf("%s body accepted", testMode)
+		}
+	}
+}

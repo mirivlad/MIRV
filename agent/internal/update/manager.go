@@ -19,20 +19,19 @@ import (
 )
 
 var (
-	ErrVerificationUnavailable = errors.New("update signature verification unavailable")
-	ErrSignatureInvalid        = errors.New("update signature invalid")
-	ErrApplyUnavailable        = errors.New("update apply unavailable")
-	ErrRolledBack              = errors.New("update rolled back")
+	ErrApplyUnavailable = errors.New("update apply unavailable")
+	ErrRolledBack       = errors.New("update rolled back")
+	ErrRestartRequired  = errors.New("agent restart required")
 )
 
 // Verifier authenticates the signed update manifest before download. The
-// later signed-update stage supplies embedded Ed25519 public keys; the stage-3
-// scaffold deliberately fails closed when no verifier is configured.
+// production default uses embedded Ed25519 public keys; an absent verifier
+// fails closed.
 type Verifier interface {
 	Verify(protocol.UpdateManifest) error
 }
 
-// VerifierFunc adapts a function for tests and later stages.
+// VerifierFunc adapts a function for tests and custom verifiers.
 type VerifierFunc func(protocol.UpdateManifest) error
 
 // Verify implements Verifier.
@@ -74,7 +73,7 @@ func (handoff Handoff) Validate() error {
 
 // Manager coordinates manifest validation, verification, bounded staging and
 // the persisted update state machine. Privileged replacement/rollback is
-// injected by the later update stage through Apply.
+// injected through Apply.
 type Manager struct {
 	Store            Store
 	Downloader       Downloader
@@ -141,6 +140,9 @@ func (manager Manager) Process(ctx context.Context, request protocol.Request) (R
 	if err := manager.Verifier.Verify(manifest); err != nil {
 		if errors.Is(err, ErrVerificationUnavailable) {
 			return fail("signature_verification_unavailable")
+		}
+		if errors.Is(err, ErrVersionBelowFloor) {
+			return fail("version_below_floor")
 		}
 		return fail("signature_invalid")
 	}
@@ -223,6 +225,24 @@ func (manager Manager) Process(ctx context.Context, request protocol.Request) (R
 		}
 		stagedPath := filepath.Join(filepath.Dir(manager.Store.Path()), "update-staged"+suffix)
 		if err := manager.Apply(ctx, request.RequestID, manifest, stagedPath); err != nil {
+			if errors.Is(err, ErrRestartRequired) {
+				// The platform helper was started and the service must exit so
+				// the locked executable can be replaced. Persist awaiting_restart
+				// before exiting; startup reconciliation confirms the result.
+				if setErr := manager.Store.SetAwaitingRestart(request.RequestID, now().UTC()); setErr != nil {
+					if !errors.Is(setErr, ErrInvalidTransition) && !atomicfile.Committed(setErr) {
+						return Result{}, setErr
+					}
+					record, readErr := manager.Store.Read()
+					if readErr != nil || record.RequestID != request.RequestID {
+						return Result{}, setErr
+					}
+					if atomicfile.Committed(setErr) && !isTerminal(record.State) {
+						return pendingResult(manifest.Version), errors.Join(ErrRestartRequired, setErr)
+					}
+				}
+				return pendingResult(manifest.Version), ErrRestartRequired
+			}
 			if errors.Is(err, ErrRolledBack) {
 				if advanceErr := manager.Store.Advance(request.RequestID, StateRolledBack, "rollback_completed", now().UTC()); advanceErr != nil {
 					return Result{}, fmt.Errorf("update state: %w", advanceErr)
@@ -235,6 +255,18 @@ func (manager Manager) Process(ctx context.Context, request protocol.Request) (R
 			return fail("apply_failed")
 		}
 		if err := manager.Store.SetAwaitingRestart(request.RequestID, now().UTC()); err != nil {
+			if errors.Is(err, ErrInvalidTransition) {
+				// An asynchronous privileged helper may already have advanced
+				// the same request to awaiting_restart or a terminal state.
+				if record, readErr := manager.Store.Read(); readErr == nil && record.RequestID == request.RequestID {
+					switch record.State {
+					case StateAwaitingRestart, StateInstalling:
+						return pendingResult(manifest.Version), nil
+					case StateSucceeded, StateFailed, StateRolledBack:
+						return resultForRecord(record, manager.actualVersion(record.Version)), nil
+					}
+				}
+			}
 			if atomicfile.Committed(err) {
 				return pendingResult(manifest.Version), err
 			}

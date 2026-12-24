@@ -11,8 +11,9 @@ The authoritative protocol, API, schema, ACL, update and verification contract
 is [`docs/agent.md`](../docs/agent.md) with [ADR 0021](../docs/adr/0021-mirv-agent.md).
 The module implements the stage-3 scaffold, the stage-4 full host
 inventory collectors and snapshot v1 format, and the simplified request
-control plane (revised TMS #230); later stages own signed updates and
-installers.
+control plane (revised TMS #230), and signed updater/rollback implementation
+(stage 6); packaging/build pipelines and host acceptance checks remain
+separate gates.
 
 ## Stage 3 and 4 scope
 
@@ -92,27 +93,45 @@ Implemented:
   DOM/DOW OR and `0/7` Sunday union, ten-year rare-date search (including
   2096-2104), DST gap skips and overlap enumeration, and deterministic MD5
   jitter identical to the server SQL implementation.
-- Self-update scaffold: state machine, bounded authenticated download with
-  size and SHA-256 verification, semantic version checks and fail-closed
-  signature boundary. Applying an update persists `awaiting_restart` and
-  reports pending; startup reconciliation verifies the actually running
-  version/artifact/binary SHA-256 before reporting success or diagnosing
-  mismatch, and the reconciled result is reported on the next regular API
-  cycle when the update request is polled again; repeated requests report
-  the reconciled state without re-applying. Update results report the actual
-  running version: an agent already at the target version does not reinstall
-  and reports `already_installed`, and the server accepts success only when
-  the actual version matches the target (mismatch or non-succeeded outcomes
-  become terminal failure without an automatic retry loop). Success depends
-  on the actual running identity, never on a lease or expiry. Signed Ed25519
-  trust,
-  privileged replacement and rollback belong to stage #221;
-  `apply-update` fails closed in this stage.
+- Signed self-update and rollback: state machine (`pending -> accepted ->
+  downloading -> installing -> awaiting_restart -> succeeded|failed|
+  rolled_back`), bounded authenticated same-origin download with size/time
+  and SHA-256 verification, semantic version/min-version and security-floor
+  checks, and Ed25519 manifest verification before download. The manifest
+  canonical format is versioned and unambiguous; the embedded public keyring
+  supports `not_before`/`not_after` overlap rotation and revocation. A
+  privileged `apply-update` helper revalidates the protected handoff request,
+  staged file ownership/mode, signature, version and candidate identity,
+  atomically replaces the installed binary keeping `.previous`, stops and
+  restarts the Linux systemd/SysV or Windows service, confirms the target
+  health/version, and restores `.previous` on start/install/confirmation
+  failure (`rolled_back`/`failed`). Linux watchers are the
+  `mirv-agent-update.path`/`.service` units or the SysV
+  `mirv-agent-updater`; updates fail closed when no watcher is available.
+  Applying an update persists `awaiting_restart` and reports pending; startup
+  reconciliation verifies the actually running version/artifact/binary
+  SHA-256 before reporting success or diagnosing mismatch, and the reconciled
+  result is reported on the next regular API cycle when the update request is
+  polled again; repeated requests report the reconciled state without
+  re-applying. Update results report the actual running version: an agent
+  already at the target version does not reinstall and reports
+  `already_installed`, and the server accepts success only when the actual
+  version matches the target (mismatch or non-succeeded outcomes become
+  terminal failure without an automatic retry loop). Success depends on the
+  actual running identity, never on a lease or expiry. No private signing key
+  is embedded in the agent; `agent/cmd/mirv-agentsign` supports offline/CI
+  key generation and manifest signing, and release builds can inject the
+  production public keyring and floor with `-X` overrides.
 - Secret-safe health state and diagnostics redaction.
-- CLI: `run`, `check`, `once`, `enroll`, `collect`, `apply-update`, `version`.
-- Linux service templates: `packaging/linux/mirv-agent.service` (systemd) and
-  `packaging/linux/mirv-agent.init` (SysV `/etc/init.d/mirv-agent`). Windows
-  service hosting uses SCM service name `MirvAgent`.
+- CLI: `run`, `check`, `once`, `enroll`, `collect`, `apply-update`, `version`;
+  offline signing tool `mirv-agentsign` (`keygen`, `public-key`, `sign`).
+- Linux service/updater templates: `packaging/linux/mirv-agent.service`
+  (systemd), `mirv-agent-update.path`/`mirv-agent-update.service` (root
+  oneshot watcher on the atomic `update-handoff` marker), and SysV
+  `mirv-agent.init`/`mirv-agent-updater.init`. Windows service hosting uses
+  SCM service name `MirvAgent`. The remote bootstrap installer installs the
+  product dirs/user, systemd or SysV units, enrollment config and starts the
+  service/watcher.
 
 Explicitly absent: monitoring, metrics, website probes, service/process
 management, arbitrary shell execution, inbound listeners/ports, and MirvMon

@@ -91,7 +91,9 @@ else
 fi
 
 tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/mirv-agent-bootstrap.XXXXXX")
+config_file=""
 cleanup() {
+  [ -z "$config_file" ] || rm -f "$config_file" 2>/dev/null || true
   rm -f "$tmp_dir/enrollment.json" 2>/dev/null || true
   rm -rf "$tmp_dir"
 }
@@ -167,6 +169,253 @@ if [ "$actual_sha" != "$selected_sha" ]; then
   exit 1
 fi
 
+if [ "$(id -u)" -ne 0 ]; then
+  echo "This installer must run as root" >&2
+  exit 2
+fi
+
+install_dir=/opt/mirv-agent
+agent_config_dir=/etc/mirv-agent
+state_dir=/var/lib/mirv-agent
+agent_user=mirv-agent
+
+if ! getent group "$agent_user" >/dev/null 2>&1; then
+  groupadd --system "$agent_user"
+fi
+if ! id -u "$agent_user" >/dev/null 2>&1; then
+  useradd --system --gid "$agent_user" --home-dir "$state_dir" --shell /usr/sbin/nologin "$agent_user"
+fi
+install -d -m 0755 -o root -g root "$install_dir"
+install -d -m 0700 -o "$agent_user" -g "$agent_user" "$agent_config_dir" "$state_dir"
+
+case "$format" in
+  binary)
+    install -m 0755 -o root -g root "$artifact_file" "$install_dir/mirv-agent"
+    agent_bin="$install_dir/mirv-agent"
+    ;;
+  deb)
+    dpkg -i "$artifact_file"
+    agent_bin="$install_dir/mirv-agent"
+    [ -x "$agent_bin" ] || agent_bin=$(command -v mirv-agent)
+    ;;
+  rpm)
+    rpm -Uvh "$artifact_file"
+    agent_bin="$install_dir/mirv-agent"
+    [ -x "$agent_bin" ] || agent_bin=$(command -v mirv-agent)
+    ;;
+esac
+
+# Install the product service and the fixed root privileged update watcher.
+# The path/service pair watches the atomic handoff marker rather than the
+# request file, so an incomplete handoff can never be observed.
+install -d -m 0755 /etc/systemd/system
+cat > /etc/systemd/system/mirv-agent.service <<'UNIT'
+[Unit]
+Description=MIRV Agent
+Documentation=https://github.com/mirivlad/MIRV
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/mirv-agent/config.json
+
+[Service]
+Type=simple
+User=mirv-agent
+Group=mirv-agent
+ExecStart=/opt/mirv-agent/mirv-agent run --config /etc/mirv-agent/config.json
+Restart=on-failure
+RestartSec=10s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/mirv-agent /etc/mirv-agent
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
+MemoryDenyWriteExecute=true
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+cat > /etc/systemd/system/mirv-agent-update.path <<'UNIT'
+[Unit]
+Description=Watch for a MIRV Agent update handoff
+
+[Path]
+PathExists=/var/lib/mirv-agent/update-handoff
+Unit=mirv-agent-update.service
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+cat > /etc/systemd/system/mirv-agent-update.service <<'UNIT'
+[Unit]
+Description=Apply a verified MIRV Agent update
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/var/lib/mirv-agent/update-handoff
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/var/lib/mirv-agent
+ExecStart=/opt/mirv-agent/mirv-agent apply-update --config /etc/mirv-agent/config.json --request /var/lib/mirv-agent/update-request.json --installed /opt/mirv-agent/mirv-agent
+UMask=0077
+NoNewPrivileges=true
+PrivateDevices=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/mirv-agent /var/lib/mirv-agent
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=true
+MemoryDenyWriteExecute=true
+TimeoutStartSec=120
+UNIT
+
+cat > /etc/init.d/mirv-agent <<'INIT'
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          mirv-agent
+# Required-Start:    $network $local_fs
+# Required-Stop:     $network $local_fs
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: MIRV Agent
+# Description:       Outbound HTTPS inventory agent for MIRV.
+### END INIT INFO
+
+NAME=mirv-agent
+DAEMON=/opt/mirv-agent/mirv-agent
+CONFIG=/etc/mirv-agent/config.json
+PIDFILE=/run/mirv-agent.pid
+USER=mirv-agent
+
+[ -x "$DAEMON" ] || exit 0
+
+start() {
+  if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+    return 0
+  fi
+  if command -v start-stop-daemon >/dev/null 2>&1; then
+    start-stop-daemon --start --background --make-pidfile --pidfile "$PIDFILE" \
+      --chuid "$USER" --exec "$DAEMON" -- run --config "$CONFIG"
+  else
+    su -s /bin/sh "$USER" -c "'$DAEMON' run --config '$CONFIG' >/dev/null 2>&1 &"
+    echo $! > "$PIDFILE"
+  fi
+}
+
+stop() {
+  if [ -f "$PIDFILE" ]; then
+    pid=$(cat "$PIDFILE")
+    kill "$pid" 2>/dev/null || true
+    attempts=0
+    while kill -0 "$pid" 2>/dev/null && [ "$attempts" -lt 30 ]; do
+      sleep 1
+      attempts=$((attempts + 1))
+    done
+    rm -f "$PIDFILE"
+  fi
+}
+
+status() {
+  if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+    echo "$NAME is running"
+    return 0
+  fi
+  echo "$NAME is not running"
+  return 3
+}
+
+case "$1" in
+  start) start ;;
+  stop) stop ;;
+  restart) stop; start ;;
+  status) status ;;
+  *) echo "Usage: $0 {start|stop|restart|status}" >&2; exit 2 ;;
+esac
+INIT
+cat > /etc/init.d/mirv-agent-updater <<'INIT'
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          mirv-agent-updater
+# Required-Start:    $network $local_fs mirv-agent
+# Required-Stop:     $network $local_fs
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: MIRV Agent privileged update watcher
+# Description:       Watches the fixed local update handoff and runs the
+#                    privileged verifier/replacement helper as root.
+### END INIT INFO
+
+PATH=/sbin:/usr/sbin:/bin:/usr/bin
+NAME=mirv-agent-updater
+DAEMON=/opt/mirv-agent/mirv-agent
+CONFIG=/etc/mirv-agent/config.json
+REQUEST=/var/lib/mirv-agent/update-request.json
+MARKER=/var/lib/mirv-agent/update-handoff
+PIDFILE=/run/mirv-agent-updater.pid
+
+[ -x "$DAEMON" ] || exit 0
+
+is_running() {
+  [ -f "$PIDFILE" ] || return 1
+  pid=$(cat "$PIDFILE" 2>/dev/null || true)
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+start() {
+  is_running && return 0
+  if command -v start-stop-daemon >/dev/null 2>&1; then
+    start-stop-daemon --start --background --make-pidfile --pidfile "$PIDFILE" \
+      --startas /bin/sh -- -c "while :; do if [ -f '$MARKER' ]; then '$DAEMON' apply-update --config '$CONFIG' --request '$REQUEST' --installed '$DAEMON' || true; fi; sleep 2; done"
+  else
+    (while :; do if [ -f "$MARKER" ]; then "$DAEMON" apply-update --config "$CONFIG" --request "$REQUEST" --installed "$DAEMON" || true; fi; sleep 2; done) >/dev/null 2>&1 &
+    echo $! > "$PIDFILE"
+  fi
+  sleep 1
+  is_running
+}
+
+stop() {
+  if is_running; then
+    pid=$(cat "$PIDFILE")
+    if command -v start-stop-daemon >/dev/null 2>&1; then
+      start-stop-daemon --stop --quiet --retry=TERM/10/KILL/5 --pidfile "$PIDFILE" || true
+    else
+      kill "$pid" 2>/dev/null || true
+    fi
+  fi
+  rm -f "$PIDFILE"
+}
+
+status() {
+  if is_running; then
+    echo "$NAME is running"
+    return 0
+  fi
+  echo "$NAME is not running"
+  return 3
+}
+
+case "$1" in
+  start) start ;;
+  stop) stop ;;
+  restart|force-reload) stop; start ;;
+  status) status ;;
+  *) echo "Usage: $0 {start|stop|restart|force-reload|status}" >&2; exit 2 ;;
+esac
+INIT
+chmod 0755 /etc/init.d/mirv-agent /etc/init.d/mirv-agent-updater
+
 # Build a mode-0600 enrollment file without passing the key on the agent's
 # command line or logging it. The agent verifies the Ed25519 signature and
 # removes the enrollment file after successful enrollment.
@@ -176,30 +425,37 @@ enrollment="$tmp_dir/enrollment.json"
   [ -z "$org_id" ] || printf ',"org_id":"%s"' "$org_id"
   [ -z "$department_id" ] || printf ',"department_id":"%s"' "$department_id"
   [ -z "$location_id" ] || printf ',"location_id":"%s"' "$location_id"
-  printf ',"version":"%s","min_version":"%s","key_id":"%s","signature":"%s","sha256":"%s","size":%s}\n' \
-    "$selected_version" "$selected_min" "$selected_key" "$selected_sig" "$selected_sha" "$actual_size"
+  printf ',"artifact":"%s","version":"%s","min_version":"%s","key_id":"%s","signature":"%s","sha256":"%s","size":%s}\n' \
+    "$selected_artifact" "$selected_version" "$selected_min" "$selected_key" "$selected_sig" "$selected_sha" "$actual_size"
 } > "$enrollment"
 chmod 600 "$enrollment"
 
-agent_config_dir=${MIRV_AGENT_CONFIG_DIR:-/etc/mirv-agent}
-install -d -m 0700 "$agent_config_dir"
 config_file="$agent_config_dir/enroll.json"
-install -m 0600 "$enrollment" "$config_file"
+install -m 0600 -o "$agent_user" -g "$agent_user" "$enrollment" "$config_file"
 rm -f "$enrollment"
-
-case "$format" in
-  binary)
-    install -m 0755 "$artifact_file" /usr/local/bin/mirv-agent
-    /usr/local/bin/mirv-agent enroll --config "$config_file"
-    ;;
-  deb)
-    dpkg -i "$artifact_file"
-    mirv-agent enroll --config "$config_file"
-    ;;
-  rpm)
-    rpm -Uvh "$artifact_file"
-    mirv-agent enroll --config "$config_file"
-    ;;
-esac
+if command -v runuser >/dev/null 2>&1; then
+  runuser -u "$agent_user" -- "$agent_bin" enroll --config "$config_file"
+else
+  su -s /bin/sh "$agent_user" -c "'$agent_bin' enroll --config '$config_file'"
+fi
 rm -f "$config_file"
+config_file=""
+
+uses_systemd=0
+if [ "$(cat /proc/1/comm 2>/dev/null || true)" = "systemd" ] && command -v systemctl >/dev/null 2>&1; then
+  uses_systemd=1
+fi
+if [ "$uses_systemd" -eq 1 ]; then
+  systemctl daemon-reload
+  systemctl enable mirv-agent.service mirv-agent-update.path >/dev/null 2>&1 || true
+  systemctl start mirv-agent.service
+  systemctl restart mirv-agent-update.path
+else
+  if command -v update-rc.d >/dev/null 2>&1; then
+    update-rc.d mirv-agent defaults >/dev/null 2>&1 || true
+    update-rc.d mirv-agent-updater defaults >/dev/null 2>&1 || true
+  fi
+  /etc/init.d/mirv-agent start
+  /etc/init.d/mirv-agent-updater start
+fi
 echo "MIRV Agent installed and enrolled"

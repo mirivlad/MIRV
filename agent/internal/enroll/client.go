@@ -25,6 +25,7 @@ import (
 	"github.com/mirivlad/MIRV/agent/internal/paths"
 	"github.com/mirivlad/MIRV/agent/internal/protocol"
 	"github.com/mirivlad/MIRV/agent/internal/tlsroots"
+	"github.com/mirivlad/MIRV/agent/internal/update"
 )
 
 const (
@@ -36,6 +37,7 @@ const (
 var (
 	sha256Pattern     = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	versionPattern    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	artifactPattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$`)
 	archPattern       = regexp.MustCompile(`^[a-z0-9_.-]{1,64}$`)
 	activateWriteFile = config.WriteAtomic
 	atomicWriteFile   = atomicfile.Write
@@ -50,11 +52,12 @@ type Request struct {
 	Version       string
 	HTTPClient    *http.Client
 	Now           func() time.Time
+	Verifier      update.Verifier
 }
 
-// Bootstrap is the strict installer enrollment file. Signature/version fields
-// are carried for stage-5 signed update verification and are validated for
-// shape here; no signature key is trusted or installed by this scaffold.
+// Bootstrap is the strict installer enrollment file. When signed release
+// fields are present, the Ed25519 manifest signature is verified against the
+// embedded public keys before enrollment proceeds.
 type Bootstrap struct {
 	ServerURL    string  `json:"server_url"`
 	Key          string  `json:"key"`
@@ -64,6 +67,7 @@ type Bootstrap struct {
 	DepartmentID *string `json:"department_id,omitempty"`
 	LocationID   *string `json:"location_id,omitempty"`
 	Version      string  `json:"version,omitempty"`
+	Artifact     string  `json:"artifact,omitempty"`
 	MinVersion   string  `json:"min_version,omitempty"`
 	KeyID        string  `json:"key_id,omitempty"`
 	Signature    string  `json:"signature,omitempty"`
@@ -95,7 +99,8 @@ func Activate(ctx context.Context, request Request) error {
 	}
 	baseURL, err := config.NormalizeServerURL(bootstrap.ServerURL)
 	if err != nil || !protocol.ValidRegistrationKey(bootstrap.Key) ||
-		!bootstrapPlatformValid(bootstrap) || !bootstrapArtifactFieldsValid(bootstrap) {
+		!bootstrapPlatformValid(bootstrap) || !bootstrapArtifactFieldsValid(bootstrap) ||
+		verifyBootstrapRelease(bootstrap, request.Verifier) != nil {
 		return errors.New("invalid enrollment bootstrap")
 	}
 	hostname, err := os.Hostname()
@@ -201,10 +206,28 @@ func ParseBootstrap(contents []byte) (Bootstrap, error) {
 	}
 	if _, err := config.NormalizeServerURL(bootstrap.ServerURL); err != nil ||
 		!protocol.ValidRegistrationKey(bootstrap.Key) || !bootstrapPlatformValid(bootstrap) ||
-		!bootstrapArtifactFieldsValid(bootstrap) {
+		!bootstrapArtifactFieldsValid(bootstrap) || verifyBootstrapRelease(bootstrap, nil) != nil {
 		return Bootstrap{}, errors.New("invalid enrollment bootstrap")
 	}
 	return bootstrap, nil
+}
+
+func verifyBootstrapRelease(bootstrap Bootstrap, verifier update.Verifier) error {
+	if bootstrap.Version == "" && bootstrap.Artifact == "" && bootstrap.MinVersion == "" &&
+		bootstrap.KeyID == "" && bootstrap.Signature == "" && bootstrap.SHA256 == "" && bootstrap.Size == 0 {
+		return nil
+	}
+	if verifier == nil {
+		verifier = update.DefaultVerifier()
+	}
+	manifest := protocol.UpdateManifest{
+		Version: bootstrap.Version, Artifact: bootstrap.Artifact,
+		OS: bootstrap.OS, Arch: bootstrap.Arch,
+		SHA256: bootstrap.SHA256, Size: bootstrap.Size,
+		MinVersion: bootstrap.MinVersion, KeyID: bootstrap.KeyID,
+		Signature: bootstrap.Signature,
+	}
+	return verifier.Verify(manifest)
 }
 
 func bootstrapPlatformValid(bootstrap Bootstrap) bool {
@@ -218,12 +241,13 @@ func bootstrapPlatformValid(bootstrap Bootstrap) bool {
 }
 
 func bootstrapArtifactFieldsValid(bootstrap Bootstrap) bool {
-	anyArtifact := bootstrap.Version != "" || bootstrap.MinVersion != "" || bootstrap.KeyID != "" ||
-		bootstrap.Signature != "" || bootstrap.SHA256 != "" || bootstrap.Size != 0
+	anyArtifact := bootstrap.Version != "" || bootstrap.Artifact != "" || bootstrap.MinVersion != "" ||
+		bootstrap.KeyID != "" || bootstrap.Signature != "" || bootstrap.SHA256 != "" || bootstrap.Size != 0
 	if !anyArtifact {
 		return true
 	}
-	if !versionPattern.MatchString(bootstrap.Version) || !versionPattern.MatchString(bootstrap.MinVersion) ||
+	if !versionPattern.MatchString(bootstrap.Version) || !artifactPattern.MatchString(bootstrap.Artifact) ||
+		!versionPattern.MatchString(bootstrap.MinVersion) ||
 		bootstrap.KeyID == "" || len(bootstrap.KeyID) > 128 || bootstrap.Signature == "" || len(bootstrap.Signature) > 1024 ||
 		!sha256Pattern.MatchString(bootstrap.SHA256) || bootstrap.Size < 1 || bootstrap.Size > 128*1024*1024 {
 		return false

@@ -136,6 +136,56 @@ func TestDownloaderVerifiesDigestAndCleansUp(t *testing.T) {
 	}
 }
 
+type partialArtifactClient struct {
+	payload []byte
+	err     error
+}
+
+func (client partialArtifactClient) DownloadUpdate(_ context.Context, _ string, _ string, size int64, destination io.Writer) error {
+	if _, writeErr := destination.Write(client.payload); writeErr != nil {
+		return writeErr
+	}
+	if client.err != nil {
+		return client.err
+	}
+	return nil
+}
+
+func TestDownloaderRejectsInterruptedOversizedAndShortDownloadsWithoutTouchingExistingStagedFile(t *testing.T) {
+	payload := []byte("new-artifact")
+	manifest := testManifest(payload)
+	directory := t.TempDir()
+	destination := filepath.Join(directory, "update-staged")
+	if err := os.WriteFile(destination, []byte("previous-staged"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name   string
+		client partialArtifactClient
+	}{
+		{"interrupted", partialArtifactClient{payload: payload[:4], err: errors.New("connection reset")}},
+		{"oversized", partialArtifactClient{payload: append(append([]byte{}, payload...), 'x')}},
+		{"short without error", partialArtifactClient{payload: payload[:4]}},
+		{"empty without error", partialArtifactClient{payload: nil}},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			downloader := Downloader{Client: test.client}
+			if err := downloader.Stage(context.Background(), testRequestID, manifest, destination); err == nil {
+				t.Fatal("invalid download accepted")
+			}
+			contents, err := os.ReadFile(destination)
+			if err != nil || string(contents) != "previous-staged" {
+				t.Fatalf("existing staged artifact damaged: %q, %v", contents, err)
+			}
+			matches, _ := filepath.Glob(filepath.Join(directory, ".mirv-agent-update-*"))
+			if len(matches) != 0 {
+				t.Fatalf("temporary staged files remain: %v", matches)
+			}
+		})
+	}
+}
+
 func TestManagerFailsClosedWithoutVerifierAndRunsWithInjectedVerifier(t *testing.T) {
 	payload := []byte("binary")
 	manifest := testManifest(payload)

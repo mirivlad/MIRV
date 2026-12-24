@@ -1,11 +1,12 @@
 # MIRV Agent — stage 1 design contract (protocol v1)
 
-Status: stage 1 design approved in TMS #216; server foundation and simplified
-request control plane implemented through migration 042 (revised TMS #230).
-Agent binaries, installers, signed update pipeline, host system tests and
-release remain future work; no release is published by this stage. The
-decision record is [ADR 0021](adr/0021-mirv-agent.md); TMS #213 is the parent
-task and #215 is the technical project.
+Status: stage 1 design approved in TMS #216; server foundation, simplified
+request control plane through migration 042 (revised TMS #230), agent
+collectors/control plane and signed self-update/rollback implementation are
+present in the working branch. Installer packaging, host/VM system tests,
+owner acceptance and release remain future gates; no release is published by
+this stage. The decision record is [ADR 0021](adr/0021-mirv-agent.md); TMS
+#213 is the parent task and #215 is the technical project.
 
 This document is the single implementation contract for namespace, HTTP API,
 database schema, keys/credentials/ACL, schedules, requests, snapshots,
@@ -522,7 +523,8 @@ Artifacts group (section 6):
   key_id, signature, published_at).
 - `GET /api/v1/mirv-agent/artifacts/install.sh` and `/install.ps1` — generic
   bootstrap scripts that accept `--url/--key/--org/--department/--location`
-  (or PowerShell parameters) and verify the artifact checksum/signature;
+  (or PowerShell parameters), verify the artifact checksum/size and pass the
+  signed release fields into enrollment verification by the installed agent;
   they contain no embedded registration secret.
 - `GET /api/v1/mirv-agent/artifacts/{version}/{artifact}` — allowlisted
   immutable installers/packages (DEB/RPM/MSI/EXE/binary) with `sha256`/size
@@ -582,9 +584,19 @@ added explicitly before implementation and tested for existing tokens.
   reproducibility). No private signing key is in the image, database or
   server.
 - The manifest is signed with Ed25519 in CI/offline custody. Signature
-  format and canonicalization are versioned and tested; public keys are
-  embedded by key_id and can be rotated with overlap. The same manifest
-  validates installer packages and agent updates.
+  format and canonicalization are versioned and tested (`mirv-agent-update-
+  manifest-v1`, length-prefixed fields including `key_id`; signature and
+  server-only `published_at` are excluded); public keys are embedded by
+  `key_id` with optional `not_before`/`not_after` validity windows and
+  revocation, and can be rotated with overlap. A compiled-in minimum version
+  floor rejects signed but vulnerable old releases. The same manifest
+  validates installer packages, enrollment bootstrap fields and agent
+  updates. `agent/cmd/mirv-agentsign` generates offline/CI Ed25519 keys
+  (private key written only to a `0600` file), derives public keyring JSON
+  and signs artifact manifest entries; release builds can inject the
+  production public keyring and floor with `-X` overrides on
+  `agent/internal/update` without storing private keys in the repository.
+  No private signing key is built into the agent or server.
 - Update request payload contains only signed manifest fields. The agent
   downloads from the same origin over HTTPS with size/time limits, verifies
   manifest signature, artifact SHA-256 and size, checks semantic version and
@@ -603,14 +615,36 @@ added explicitly before implementation and tested for existing tokens.
   request target. A mismatched or non-succeeded result is terminal `failed`
   (`version_mismatch` or the reported detail code) and requires a new request,
   so no automatic retry loop can occur.
-  The privileged update helper (Linux systemd path/service, Windows service)
-  revalidates the signed manifest before applying. Wrong signature, bad hash,
-  oversize, old version and rollback failure are mandatory tests.
-  Stage boundary: signed Ed25519 trust and the privileged replacement/rollback
-  helper belong to stage #221; in this stage `apply-update` fails closed and
-  no production wiring can reach `awaiting_restart`. The
-  `awaiting_restart` persistence and startup reconciliation are covered by
-  injected-apply tests.
+  The unprivileged agent verifies the signed manifest against embedded public
+  keys before any artifact download, stages the artifact in the state
+  directory with bounded size/time and SHA-256 verification, persists local
+  progress, and writes the fixed protected handoff request plus an atomic
+  `update-handoff` marker. A narrow root/system privileged helper
+  (`mirv-agent apply-update --config ... --request ... --installed ...`,
+  invoked by the Linux `mirv-agent-update.path`/`.service` units or the SysV
+  `mirv-agent-updater` watcher, and by a protected helper copy on Windows)
+  re-reads the request, re-verifies signature, floor, installed/candidate
+  identity, upgrade/min-version, private staged file ownership/permissions,
+  size and SHA-256, stops the service, moves the installed binary to
+  `.previous`, installs the candidate atomically, requests `awaiting_restart`,
+  restarts the service and confirms target health/version. Any failure before
+  or after restart restores `.previous`, restarts the old service and records
+  `failed` or `rolled_back`; recovery restarts the unchanged service if a
+  helper fails while the service is stopped. Linux service starts fail closed
+  if no update watcher is active. The helper preserves the state file owner.
+  Wrong signature/hash, wrong key, oversize/short download, old/incompatible
+  version, unsafe staged file, key rotation/revocation, security floor,
+  replaced/corrupted install, service restart/health failure and `.previous`
+  rollback are covered by mandatory tests for Linux amd64/arm64 and Windows
+  modern/legacy builds. A real Windows 7/10/11 runtime apply/rollback check
+  remains a release gate.
+- The embedded artifact catalog is fail-closed: the repository ships an empty
+  manifest and no private keys, so no update can succeed until a signed
+  release is built and its verified immutable artifacts are embedded. The
+  committed default public key is a placeholder with no private key; before
+  publishing an agent release the owner/CI must provision the Ed25519 key
+  pair in secret custody, embed the matching public keyring and security
+  floor, and keep private keys out of images, repository, database and logs.
 
 ## 7. Snapshot JSON Schema v1
 

@@ -101,6 +101,7 @@ type Runner struct {
 	deliveryPending    bool
 	lastErrors         []protocol.DiagnosticError
 	authPaused         bool
+	restartRequired    bool
 	// Per-cycle bookkeeping prevents a single scheduled request from
 	// triggering a second collection or upload in the same cycle, and lets
 	// mandatory Once report success only after a confirmed acceptance.
@@ -204,6 +205,7 @@ func (runner *Runner) cycle(ctx context.Context, forceCollection bool) error {
 	runner.collectedThisCycle = false
 	runner.deliveryAttemptedThisCycle = false
 	runner.acceptedThisCycle = false
+	runner.restartRequired = false
 	var configErr error
 	if runner.configDue() {
 		runner.lastConfigPull = runner.now().UTC()
@@ -253,6 +255,9 @@ func (runner *Runner) Run(ctx context.Context) error {
 		err := runner.cycle(ctx, false)
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if errors.Is(err, update.ErrRestartRequired) {
+			return err
 		}
 		delay := runner.pollDelay()
 		if err != nil && !errors.Is(err, ErrDisabled) {
@@ -337,6 +342,9 @@ func (runner *Runner) processRequest(ctx context.Context, request protocol.Reque
 		return transport.ErrAuthentication
 	}
 	if pending {
+		if runner.restartRequired {
+			return update.ErrRestartRequired
+		}
 		return nil
 	}
 	return runner.finishRequest(ctx, request.RequestID, state, result, errorCode, errorMessage)
@@ -434,6 +442,10 @@ func (runner *Runner) executeRequest(ctx context.Context, request protocol.Reque
 		updateResult, err := runner.updater.Process(ctx, request)
 		if updateResult.IsPending() {
 			if err != nil {
+				if errors.Is(err, update.ErrRestartRequired) {
+					runner.restartRequired = true
+					return "", nil, "", "", true
+				}
 				if atomicfile.Committed(err) {
 					runner.rememberError("update_state_committed_warning")
 				} else {

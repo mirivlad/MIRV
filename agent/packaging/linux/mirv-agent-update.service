@@ -1,0 +1,26 @@
+[Unit]
+Description=Apply a verified MIRV Agent update
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/var/lib/mirv-agent/update-handoff
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/var/lib/mirv-agent
+ExecStart=/opt/mirv-agent/mirv-agent apply-update --config /etc/mirv-agent/config.json --request /var/lib/mirv-agent/update-request.json --installed /opt/mirv-agent/mirv-agent
+UMask=0077
+NoNewPrivileges=true
+PrivateDevices=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/mirv-agent /var/lib/mirv-agent
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=true
+MemoryDenyWriteExecute=true
+TimeoutStartSec=120

@@ -38,7 +38,7 @@ var (
 var (
 	uuidPattern       = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 	capabilityPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
-	artifactPattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+	artifactPattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$`)
 	checksumPattern   = regexp.MustCompile(`^[a-f0-9]{64}$`)
 	timeOfDayPattern  = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]$`)
 	noncePattern      = regexp.MustCompile(`^[A-Za-z0-9_-]{16,256}$`)

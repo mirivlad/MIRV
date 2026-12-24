@@ -22,6 +22,7 @@ import (
 	"github.com/mirivlad/MIRV/agent/internal/config"
 	"github.com/mirivlad/MIRV/agent/internal/diagnostic"
 	"github.com/mirivlad/MIRV/agent/internal/enroll"
+	"github.com/mirivlad/MIRV/agent/internal/protocol"
 	"github.com/mirivlad/MIRV/agent/internal/runner"
 	"github.com/mirivlad/MIRV/agent/internal/snapshot"
 	"github.com/mirivlad/MIRV/agent/internal/transport"
@@ -40,9 +41,12 @@ func main() {
 }
 
 var (
-	activateEnrollment            = enroll.Activate
-	writeSnapshotOutput           = atomicfile.Write
-	workerInput         io.Reader = os.Stdin
+	activateEnrollment              = enroll.Activate
+	writeSnapshotOutput             = atomicfile.Write
+	applyUpdateHandoff              = update.ApplyHandoff
+	recoverUpdateHandoff            = update.PlatformRecoverHandoff
+	defaultUpdateVerifier           = update.DefaultVerifier
+	workerInput           io.Reader = os.Stdin
 )
 
 func execute(arguments []string, stdout, stderr io.Writer) int {
@@ -136,26 +140,36 @@ func executeApplyUpdate(arguments []string, stderr io.Writer) int {
 	requestPath := flags.String("request", "", "fixed update request")
 	installedPath := flags.String("installed", "", "installed executable")
 	parentPID := flags.Int("parent", 0, "service process to wait for")
-	if err := flags.Parse(arguments); err != nil || *configPath == "" || *requestPath == "" || *parentPID < 0 || flags.NArg() != 0 {
+	if err := flags.Parse(arguments); err != nil || *configPath == "" || *requestPath == "" ||
+		*installedPath == "" || *parentPID < 0 || flags.NArg() != 0 {
 		fmt.Fprintln(stderr, "invalid update arguments")
 		return exitInvalid
 	}
-	configuration, err := config.Load(*configPath)
-	if err != nil {
+	if _, err := config.Load(*configPath); err != nil {
 		fmt.Fprintln(stderr, "invalid configuration")
 		return exitInvalid
 	}
 	if _, err := update.ReadHandoff(*requestPath); err != nil {
+		update.RemoveHandoff(*requestPath)
+		_ = recoverUpdateHandoff(*parentPID)
 		fmt.Fprintln(stderr, "invalid update request")
 		return exitInvalid
 	}
-	_ = configuration
-	_ = installedPath
-	// Stage 3 provides the bounded request/state/download scaffold. Trusted
-	// Ed25519 keys and privileged replacement/rollback are implemented in the
-	// signed-update stage; this command therefore fails closed.
-	fmt.Fprintln(stderr, "signed update apply is not enabled in this stage")
-	return exitPending
+	_, applyErr := applyUpdateHandoff(*requestPath, *installedPath, *parentPID, defaultUpdateVerifier())
+	update.RemoveHandoff(*requestPath)
+	if applyErr != nil {
+		if recoverErr := recoverUpdateHandoff(*parentPID); recoverErr != nil {
+			fmt.Fprintln(stderr, "agent update recovery failed")
+			return exitRuntime
+		}
+		if errors.Is(applyErr, update.ErrRolledBack) {
+			fmt.Fprintln(stderr, "agent update rolled back")
+			return exitRuntime
+		}
+		fmt.Fprintln(stderr, "agent update failed")
+		return exitRuntime
+	}
+	return exitSuccess
 }
 
 func executeConfigured(arguments []string, stderr io.Writer) int {
@@ -191,13 +205,30 @@ func executeConfigured(arguments []string, stderr io.Writer) int {
 		return exitRuntime
 	}
 	api := transport.New(configuration, buildinfo.Version)
+	stateDirectory := filepath.Dir(configuration.QueuePath)
+	updateRequestPath := filepath.Join(stateDirectory, "update-request.json")
 	manager := update.Manager{
 		Store:            update.NewStore(configuration.QueuePath),
 		Downloader:       update.Downloader{Client: api},
+		Verifier:         defaultUpdateVerifier(),
 		InstalledVersion: buildinfo.Version,
 		Artifact:         buildinfo.Artifact,
 		OS:               runtime.GOOS,
 		Arch:             runtime.GOARCH,
+		ExecutableSHA256: update.ExecutableSHA256,
+		Apply: func(_ context.Context, requestID string, manifest protocol.UpdateManifest, _ string) error {
+			if err := update.WriteHandoff(updateRequestPath, update.Handoff{RequestID: requestID, Manifest: manifest}); err != nil {
+				return err
+			}
+			if err := update.PlatformHandoff(updateRequestPath, *configPath); err != nil {
+				if errors.Is(err, update.ErrRestartRequired) {
+					return err
+				}
+				update.RemoveHandoff(updateRequestPath)
+				return err
+			}
+			return nil
+		},
 	}
 	// Confirm or diagnose persisted awaiting_restart state against the actual
 	// running version/artifact before serving requests.
@@ -227,7 +258,7 @@ func executeConfigured(arguments []string, stderr io.Writer) int {
 		defer stop()
 		err = runner.RunService(ctx, agentRunner)
 	}
-	if err == nil || errors.Is(err, context.Canceled) {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, update.ErrRestartRequired) {
 		return exitSuccess
 	}
 	if errors.Is(err, runner.ErrDisabled) {

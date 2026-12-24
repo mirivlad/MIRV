@@ -48,6 +48,7 @@ try {
   $enrollmentPath = Join-Path $configDir "enroll.json"
   $enrollment = [ordered]@{
     server_url = $ServerUrl; key = $Key; os = "windows"; arch = $arch
+    artifact = $release.artifact
     version = $release.version; min_version = $release.min_version
     key_id = $release.key_id; signature = $release.signature
     sha256 = $release.sha256; size = [int64]$release.size

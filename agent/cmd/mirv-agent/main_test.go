@@ -190,32 +190,109 @@ func TestCheckServerReportsAuthenticationAsPending(t *testing.T) {
 	}
 }
 
-func TestApplyUpdateFailsClosedForValidHandoff(t *testing.T) {
+func TestApplyUpdateArgumentsAndInvalidHandoff(t *testing.T) {
 	configPath := validTestConfig(t, "https://mirv.example.test")
 	manifest := protocol.UpdateManifest{
-		Version: "0.6.0", Artifact: "linux-amd64", OS: "linux", Arch: "amd64",
+		Version: "0.6.0", Artifact: "linux-amd64", OS: runtime.GOOS, Arch: runtime.GOARCH,
 		SHA256: strings.Repeat("a", 64), Size: 10, MinVersion: "0.5.0", KeyID: "k1", Signature: "sig",
 	}
-	requestPath := filepath.Join(t.TempDir(), "update.json")
-	raw, err := json.Marshal(update.Handoff{RequestID: testRequestID, Manifest: manifest})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(requestPath, raw, 0600); err != nil {
-		t.Fatal(err)
-	}
-	code, _, stderr := runCLI("apply-update", "--config", configPath, "--request", requestPath)
-	if code != exitPending || !strings.Contains(stderr, "not enabled") {
-		t.Fatalf("apply-update code=%d stderr=%q", code, stderr)
-	}
-	if err := os.WriteFile(requestPath, []byte(`{"unknown":true}`), 0600); err != nil {
+	directory := t.TempDir()
+	requestPath := filepath.Join(directory, "update-request.json")
+	if err := update.WriteHandoff(requestPath, update.Handoff{RequestID: testRequestID, Manifest: manifest}); err != nil {
 		t.Fatal(err)
 	}
 	if code, _, _ := runCLI("apply-update", "--config", configPath, "--request", requestPath); code != exitInvalid {
-		t.Fatalf("invalid handoff code = %d", code)
+		t.Fatalf("missing installed code = %d, want invalid", code)
 	}
-	if code, _, _ := runCLI("apply-update", "--config", configPath, "--request", requestPath, "--parent", "-1"); code != exitInvalid {
+	if code, _, _ := runCLI("apply-update", "--config", configPath, "--request", requestPath, "--installed", "/opt/mirv-agent/mirv-agent", "--parent", "-1"); code != exitInvalid {
 		t.Fatalf("negative parent code = %d", code)
+	}
+	if code, _, _ := runCLI("apply-update", "--config", filepath.Join(directory, "missing.json"), "--request", requestPath, "--installed", "/opt/mirv-agent/mirv-agent"); code != exitInvalid {
+		t.Fatalf("invalid config code = %d", code)
+	}
+	originalRecover := recoverUpdateHandoff
+	defer func() { recoverUpdateHandoff = originalRecover }()
+	recovered := false
+	recoverUpdateHandoff = func(int) error { recovered = true; return nil }
+	if err := os.WriteFile(requestPath, []byte(`{"unknown":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr := runCLI("apply-update", "--config", configPath, "--request", requestPath, "--installed", "/opt/mirv-agent/mirv-agent")
+	if code != exitInvalid || !strings.Contains(stderr, "invalid update request") {
+		t.Fatalf("invalid handoff code=%d stderr=%q", code, stderr)
+	}
+	if !recovered {
+		t.Fatal("invalid handoff did not attempt service recovery")
+	}
+	if _, err := os.Stat(requestPath); !os.IsNotExist(err) {
+		t.Fatalf("invalid handoff was not removed: %v", err)
+	}
+}
+
+func TestApplyUpdateInvokesHelperAndPropagatesFailures(t *testing.T) {
+	configPath := validTestConfig(t, "https://mirv.example.test")
+	manifest := protocol.UpdateManifest{
+		Version: "0.6.0", Artifact: "linux-amd64", OS: runtime.GOOS, Arch: runtime.GOARCH,
+		SHA256: strings.Repeat("a", 64), Size: 10, MinVersion: "0.5.0", KeyID: "k1", Signature: "sig",
+	}
+	directory := t.TempDir()
+	requestPath := filepath.Join(directory, "update-request.json")
+	installedPath := "/opt/mirv-agent/mirv-agent"
+	originalApply, originalRecover := applyUpdateHandoff, recoverUpdateHandoff
+	defer func() { applyUpdateHandoff = originalApply; recoverUpdateHandoff = originalRecover }()
+
+	var applyCalls, recoverCalls int
+	var gotRequest, gotInstalled string
+	var gotParent int
+	var gotVerifier update.Verifier
+	applyUpdateHandoff = func(request, installed string, parent int, verifier update.Verifier) (update.Handoff, error) {
+		applyCalls++
+		gotRequest, gotInstalled, gotParent, gotVerifier = request, installed, parent, verifier
+		return update.Handoff{RequestID: testRequestID, Manifest: manifest}, nil
+	}
+	recoverUpdateHandoff = func(int) error { recoverCalls++; return nil }
+	if err := update.WriteHandoff(requestPath, update.Handoff{RequestID: testRequestID, Manifest: manifest}); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr := runCLI("apply-update", "--config", configPath, "--request", requestPath, "--installed", installedPath, "--parent", "42")
+	if code != exitSuccess {
+		t.Fatalf("apply success code=%d stderr=%q", code, stderr)
+	}
+	if applyCalls != 1 || recoverCalls != 0 || gotRequest != requestPath || gotInstalled != installedPath || gotParent != 42 || gotVerifier == nil {
+		t.Fatalf("helper call apply=%d recover=%d request=%q installed=%q parent=%d verifier=%v", applyCalls, recoverCalls, gotRequest, gotInstalled, gotParent, gotVerifier)
+	}
+	if _, err := os.Stat(requestPath); !os.IsNotExist(err) {
+		t.Fatalf("handoff request was not removed: %v", err)
+	}
+	if _, err := os.Stat(update.HandoffPath(requestPath)); !os.IsNotExist(err) {
+		t.Fatalf("handoff marker was not removed: %v", err)
+	}
+
+	applyUpdateHandoff = func(string, string, int, update.Verifier) (update.Handoff, error) {
+		return update.Handoff{}, update.ErrRolledBack
+	}
+	if err := update.WriteHandoff(requestPath, update.Handoff{RequestID: testRequestID, Manifest: manifest}); err != nil {
+		t.Fatal(err)
+	}
+	recoverCalls = 0
+	code, _, stderr = runCLI("apply-update", "--config", configPath, "--request", requestPath, "--installed", installedPath)
+	if code != exitRuntime || !strings.Contains(stderr, "rolled back") || recoverCalls != 1 {
+		t.Fatalf("rollback code=%d recover=%d stderr=%q", code, recoverCalls, stderr)
+	}
+	if strings.Contains(stderr, strings.TrimPrefix(testCredential, "mirva_")) {
+		t.Fatal("apply-update stderr leaked credential")
+	}
+
+	applyUpdateHandoff = func(string, string, int, update.Verifier) (update.Handoff, error) {
+		return update.Handoff{}, errors.New("apply failed " + strings.TrimPrefix(testCredential, "mirva_"))
+	}
+	if err := update.WriteHandoff(requestPath, update.Handoff{RequestID: testRequestID, Manifest: manifest}); err != nil {
+		t.Fatal(err)
+	}
+	recoverUpdateHandoff = func(int) error { recoverCalls++; return errors.New("service restart failed") }
+	code, _, stderr = runCLI("apply-update", "--config", configPath, "--request", requestPath, "--installed", installedPath)
+	if code != exitRuntime || !strings.Contains(stderr, "recovery failed") || strings.Contains(stderr, "mirva_") {
+		t.Fatalf("recovery failure code=%d stderr=%q", code, stderr)
 	}
 }
 

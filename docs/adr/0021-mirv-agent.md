@@ -176,10 +176,14 @@ The complete endpoint, payload and error contract is in
 Only signed updates are accepted. CI/offline custody signs a manifest with
 Ed25519; the agent embeds only public keys, verifies the manifest signature,
 artifact SHA-256 and size (<= 128 MiB), checks version/min-version and
-reports through the update request result. Installation is atomic, keeps `.previous`,
-restarts via the service manager, confirms the running version and rolls
-back automatically on failure. A separate privileged helper revalidates the
-manifest before applying it. Signing private keys never enter the
+reports through the update request result with the actual running version. If
+the actual version is already the target, the agent does not reinstall;
+otherwise installation is atomic, keeps `.previous`, restarts via the service
+manager, confirms the running version and rolls back automatically on failure.
+The server recognizes update success only when the reported actual version
+matches the request target; a mismatch is terminal failure requiring a fresh
+request, never an infinite automatic retry loop. A separate privileged helper
+revalidates the manifest before applying it. Signing private keys never enter the
 image, database, logs or agent. Key rotation is supported. MirvMon is not an
 update source.
 

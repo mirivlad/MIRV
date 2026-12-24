@@ -382,6 +382,13 @@ func TestSelfUpdateRestartPendingLostResponseIntegration(t *testing.T) {
 	if applied != 1 {
 		t.Fatalf("apply count = %d after duplicate result, want 1", applied)
 	}
+	var reported struct {
+		Version string `json:"version"`
+		Outcome string `json:"outcome"`
+	}
+	if err := json.Unmarshal(fixture.server.result, &reported); err != nil || reported.Version != "0.6.0" || reported.Outcome != "succeeded" {
+		t.Fatalf("reported update result = %+v, %v", reported, err)
+	}
 	record, err = store.Read()
 	if err != nil || record.State != update.StateSucceeded || record.RequestID != testRequestID {
 		t.Fatalf("final update state = %+v, %v", record, err)

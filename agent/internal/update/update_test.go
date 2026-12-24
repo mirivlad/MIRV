@@ -192,7 +192,7 @@ func TestManagerFailsClosedWithoutVerifierAndRunsWithInjectedVerifier(t *testing
 		t.Fatalf("reconciled state = %+v, err = %v", confirmed, err)
 	}
 	replayed, err = manager.Process(context.Background(), request)
-	if err != nil || replayed.Outcome != "succeeded" {
+	if err != nil || replayed.Outcome != "succeeded" || replayed.Version != "0.6.0" {
 		t.Fatalf("confirmed update result = %+v, err = %v", replayed, err)
 	}
 }
@@ -226,7 +226,7 @@ func TestManagerRestartMismatchIsDiagnosedAndRetryable(t *testing.T) {
 		t.Fatalf("mismatch state = %+v, err = %v", state, err)
 	}
 	replayed, err := manager.Process(context.Background(), request)
-	if err != nil || replayed.Outcome != "failed" || replayed.DetailCode != "restart_mismatch" {
+	if err != nil || replayed.Outcome != "failed" || replayed.DetailCode != "restart_mismatch" || replayed.Version != "0.5.0" {
 		t.Fatalf("replayed mismatch result = %+v, err = %v", replayed, err)
 	}
 	// A fresh authorized request can retry after the diagnosed failure.
@@ -285,20 +285,53 @@ func TestManagerRejectsPlatformArtifactVersionAndSignatureFailures(t *testing.T)
 			if err != nil || result.Outcome != "failed" || result.DetailCode != test.detail {
 				t.Fatalf("result = %+v, err = %v, want detail %q", result, err, test.detail)
 			}
+			if result.Version != manager.InstalledVersion {
+				t.Fatalf("failure version = %q, want actual installed %q", result.Version, manager.InstalledVersion)
+			}
 		})
 	}
 	already := base
 	already.InstalledVersion = "0.6.0"
 	already.RunningSHA256 = manifest.SHA256
 	result, err := already.Process(context.Background(), request)
-	if err != nil || result.Outcome != "succeeded" || result.DetailCode != "already_installed" {
+	if err != nil || result.Outcome != "succeeded" || result.DetailCode != "already_installed" || result.Version != "0.6.0" {
 		t.Fatalf("already installed result = %+v, err = %v", result, err)
+	}
+	if _, err := already.Store.Read(); !os.IsNotExist(err) {
+		t.Fatalf("already installed update created local state: %v", err)
 	}
 	wrongBinary := already
 	wrongBinary.RunningSHA256 = strings.Repeat("b", 64)
 	result, err = wrongBinary.Process(context.Background(), request)
 	if err != nil || result.Outcome != "failed" || result.DetailCode != "binary_mismatch" {
 		t.Fatalf("already installed binary mismatch = %+v, err = %v", result, err)
+	}
+}
+
+func TestManagerRollbackReportsActualVersion(t *testing.T) {
+	payload := []byte("binary")
+	manifest := testManifest(payload)
+	request := protocol.Request{
+		RequestID: testRequestID, Kind: "update", Reason: "manual",
+		Payload: mustJSON(t, manifest),
+	}
+	manager := Manager{
+		Store:      NewStore(filepath.Join(t.TempDir(), "queue.json")),
+		Downloader: Downloader{Client: fakeArtifactClient{payload: payload}},
+		Verifier:   VerifierFunc(func(protocol.UpdateManifest) error { return nil }),
+		Apply: func(context.Context, string, protocol.UpdateManifest, string) error {
+			return ErrRolledBack
+		},
+		InstalledVersion: "0.5.0", Artifact: "linux-amd64", OS: "linux", Arch: "amd64",
+		Now: func() time.Time { return time.Unix(0, 0).UTC() },
+	}
+	result, err := manager.Process(context.Background(), request)
+	if err != nil || result.Outcome != "rolled_back" || result.DetailCode != "rollback_completed" || result.Version != "0.5.0" {
+		t.Fatalf("rollback result = %+v, err = %v", result, err)
+	}
+	replayed, err := manager.Process(context.Background(), request)
+	if err != nil || replayed != result {
+		t.Fatalf("replayed rollback result = %+v, err = %v", replayed, err)
 	}
 }
 

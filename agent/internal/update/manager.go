@@ -99,7 +99,7 @@ func (manager Manager) Process(ctx context.Context, request protocol.Request) (R
 		return Result{}, protocol.ErrInvalidRequest
 	}
 	fail := func(detail string) (Result, error) {
-		return Result{Version: manifest.Version, Outcome: "failed", DetailCode: detail}, nil
+		return Result{Version: manager.actualVersion(manifest.Version), Outcome: "failed", DetailCode: detail}, nil
 	}
 	now := time.Now
 	if manager.Now != nil {
@@ -116,7 +116,7 @@ func (manager Manager) Process(ctx context.Context, request protocol.Request) (R
 		case StateAwaitingRestart:
 			return pendingResult(record.Version), nil
 		case StateSucceeded, StateFailed, StateRolledBack:
-			return resultForRecord(record), nil
+			return resultForRecord(record, manager.actualVersion(record.Version)), nil
 		}
 	} else if readErr != nil && !os.IsNotExist(readErr) {
 		return Result{}, readErr
@@ -150,7 +150,7 @@ func (manager Manager) Process(ctx context.Context, request protocol.Request) (R
 			if err != nil || digest != manifest.SHA256 {
 				return fail("binary_mismatch")
 			}
-			return Result{Version: manifest.Version, Outcome: "succeeded", DetailCode: "already_installed"}, nil
+			return Result{Version: manager.InstalledVersion, Outcome: "succeeded", DetailCode: "already_installed"}, nil
 		}
 		if !IsUpgrade(manager.InstalledVersion, manifest.Version) {
 			return fail("downgrade_refused")
@@ -167,7 +167,7 @@ func (manager Manager) Process(ctx context.Context, request protocol.Request) (R
 		return Result{}, err
 	}
 	if !accepted && isTerminal(record.State) {
-		return resultForRecord(record), nil
+		return resultForRecord(record, manager.actualVersion(record.Version)), nil
 	}
 	if record.State == StateAccepted {
 		if err := manager.Store.Advance(request.RequestID, StateDownloading, "", now().UTC()); err != nil {
@@ -227,7 +227,7 @@ func (manager Manager) Process(ctx context.Context, request protocol.Request) (R
 				if advanceErr := manager.Store.Advance(request.RequestID, StateRolledBack, "rollback_completed", now().UTC()); advanceErr != nil {
 					return Result{}, fmt.Errorf("update state: %w", advanceErr)
 				}
-				return Result{Version: manifest.Version, Outcome: "rolled_back", DetailCode: "rollback_completed"}, nil
+				return Result{Version: manager.actualVersion(manifest.Version), Outcome: "rolled_back", DetailCode: "rollback_completed"}, nil
 			}
 			if advanceErr := manager.Store.Advance(request.RequestID, StateFailed, "apply_failed", now().UTC()); advanceErr != nil {
 				return Result{}, fmt.Errorf("update state: %w", advanceErr)
@@ -303,12 +303,19 @@ func ExecutableSHA256() (string, error) {
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-func resultForRecord(record Record) Result {
+func (manager Manager) actualVersion(fallback string) string {
+	if manager.InstalledVersion != "" {
+		return manager.InstalledVersion
+	}
+	return fallback
+}
+
+func resultForRecord(record Record, actualVersion string) Result {
 	switch record.State {
 	case StateRolledBack:
-		return Result{Version: record.Version, Outcome: "rolled_back", DetailCode: record.DetailCode}
+		return Result{Version: actualVersion, Outcome: "rolled_back", DetailCode: record.DetailCode}
 	case StateSucceeded:
-		return Result{Version: record.Version, Outcome: "succeeded", DetailCode: record.DetailCode}
+		return Result{Version: actualVersion, Outcome: "succeeded", DetailCode: record.DetailCode}
 	case StateAwaitingRestart:
 		return pendingResult(record.Version)
 	default:
@@ -316,7 +323,7 @@ func resultForRecord(record Record) Result {
 		if detail == "" {
 			detail = "update_failed"
 		}
-		return Result{Version: record.Version, Outcome: "failed", DetailCode: detail}
+		return Result{Version: actualVersion, Outcome: "failed", DetailCode: detail}
 	}
 }
 

@@ -229,20 +229,35 @@ result per request through:
   `200 {request_id, state, replayed: true}`; a different result returns 409.
   A server-canceled request remains `canceled` and ignores a late agent result
   as an idempotent replay. Successful result payloads per kind:
-  - `inventory`: `{sample_id, snapshot_status: accepted|duplicate}` (the
-    snapshot itself is uploaded separately);
+  - `inventory`: `{sample_id, snapshot_status: accepted|duplicate}`, where
+    `sample_id` is the fresh collection's identifier. Repeating an inventory
+    request, even with the same request UUID, always collects current state
+    again and uploads a new snapshot with a new `sample_id`; execution results
+    are never cached. The server evaluates each uploaded snapshot. Delivery
+    idempotency by `sample_id` remains only for retries of the same actual
+    snapshot delivery.
   - `config`: `{config_revision}`;
   - `diagnostics`: only the fixed safe fields of section 4.6;
-  - `update`: `{version, outcome: succeeded|rolled_back|failed, detail_code?}`.
-    A successful apply persists `awaiting_restart` and sends no terminal
-    result while the request remains active for a later poll; no success is
-    reported from the local state file alone or from command/lease expiry.
-    Startup reconciliation verifies the actually running version, artifact
-    and binary SHA-256, confirming `succeeded` only on a match and recording
-    `failed/restart_mismatch`, `failed/artifact_mismatch` or
-    `failed/binary_mismatch` otherwise. The reconciled result is reported on
-    the next regular API cycle; repeating the update request reports the
-    reconciled state without re-applying.
+  - `update`: `{version, outcome: succeeded|rolled_back|failed, detail_code?}`,
+    where `version` is the actually running agent version, not merely the
+    requested target. If the actual version is already the target version,
+    the agent does not reinstall and reports `succeeded/already_installed`
+    with the actual version. Otherwise a successful apply persists
+    `awaiting_restart` and sends no terminal result while the request remains
+    active for a later poll; no success is reported from the local state file
+    alone or from command/lease expiry. Startup reconciliation verifies the
+    actually running version, artifact and binary SHA-256, confirming
+    `succeeded` only on a match and recording `failed/restart_mismatch`,
+    `failed/artifact_mismatch` or `failed/binary_mismatch` otherwise, and
+    reports the actual version. The reconciled result is reported on the next
+    regular API cycle; repeating the update request reports the reconciled
+    state without re-applying. The server compares the reported actual version
+    with the request's target version and accepts success only when the
+    outcome is `succeeded` and the versions match; a mismatch or non-succeeded
+    outcome is stored as terminal `failed` (`version_mismatch`, or the
+    reported detail code) regardless of a formal `succeeded` state. A retry
+    requires a fresh request; the server never schedules an infinite automatic
+    retry loop.
 
 Request payloads are fixed and validated: `inventory` reason
 `enroll|schedule|manual|bulk`; `config` empty; `diagnostics` fixed checks
@@ -581,7 +596,13 @@ added explicitly before implementation and tested for existing tokens.
   (`running` on the server) while the agent reports nothing until startup
   reconciliation against the actually running version/artifact/SHA-256
   finishes; the next regular API cycle then reports the reconciled result.
-  Repeated requests report the reconciled state without re-applying.
+  Repeated requests report the reconciled state without re-applying. Results
+  always carry the actual running version; an agent already at the target
+  version skips reinstall and reports `succeeded/already_installed`, and the
+  server accepts update success only when that actual version equals the
+  request target. A mismatched or non-succeeded result is terminal `failed`
+  (`version_mismatch` or the reported detail code) and requires a new request,
+  so no automatic retry loop can occur.
   The privileged update helper (Linux systemd path/service, Windows service)
   revalidates the signed manifest before applying. Wrong signature, bad hash,
   oversize, old version and rollback failure are mandatory tests.
@@ -722,7 +743,9 @@ details may refine column names without changing contracts):
   drops old command tables/functions. Adds `request_json`,
   `request_payload_valid`, `request_result_valid`, `requests_list`,
   `request_detail`, `request_create`, `request_cancel`, `requests_bulk`,
-  `requests_cancel_bulk`, `request_result`, `new_request`, and replaces
+  `requests_cancel_bulk`, `request_result` (which also verifies the reported
+  update version against the target before accepting success), `new_request`,
+  and replaces
   `enroll`, `agent_config`, `scheduler_tick`, `agent_list_json`,
   `agent_detail`, `agent_history`, `artifact_for_update`,
   `purge_organization`, `integration_call` and `agent_set_archived`.

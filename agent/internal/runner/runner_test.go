@@ -355,6 +355,79 @@ func TestRequestProcessingSequentialResults(t *testing.T) {
 	}
 }
 
+func TestRepeatedInventoryRequestWithSameUUIDCollectsFreshState(t *testing.T) {
+	environment := newEnvironment(t, nil, nil, nil)
+	secondSampleID := "77777777-7777-4777-8777-777777777777"
+	snapshots := [][]byte{
+		snapshotRawForTest(t, testSampleID),
+		snapshotRawForTest(t, secondSampleID),
+	}
+	collector := &sliceCollector{raws: snapshots}
+	environment.runner.collector = collector
+	inventory := protocol.Request{RequestID: testRequestID, Kind: "inventory", Reason: "manual", Payload: json.RawMessage(`{}`)}
+	environment.api.pullFn = func(context.Context, int) (protocol.RemoteConfig, bool, error) {
+		return remoteConfig(2, inventory), true, nil
+	}
+	environment.api.uploadFn = func(_ context.Context, raw []byte) (transport.SnapshotReceipt, transport.Outcome, error) {
+		metadata, err := protocol.ParseSnapshotMetadata(raw)
+		if err != nil {
+			return transport.SnapshotReceipt{}, transport.Permanent, err
+		}
+		return transport.SnapshotReceipt{SampleID: metadata.SampleID, Status: "accepted"}, transport.Accepted, nil
+	}
+	resultAttempts := 0
+	environment.api.resultFn = func(context.Context, string, string, json.RawMessage, string, string) error {
+		resultAttempts++
+		if resultAttempts == 1 {
+			return errors.New("temporary result delivery failure")
+		}
+		return nil
+	}
+	if err := environment.runner.Cycle(context.Background()); err == nil {
+		t.Fatal("first cycle succeeded despite result delivery failure")
+	}
+	if collector.calls != 1 || len(environment.api.uploads) != 1 {
+		t.Fatalf("first delivery calls=%d uploads=%d", collector.calls, len(environment.api.uploads))
+	}
+	// The server redelivers the still-running inventory request with the same
+	// UUID. It means a new collection of current state, not a cached result.
+	environment.now = environment.now.Add(61 * time.Second)
+	if err := environment.runner.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if collector.calls != 2 || len(environment.api.uploads) != 2 {
+		t.Fatalf("repeated same-UUID request calls=%d uploads=%d, want fresh collection", collector.calls, len(environment.api.uploads))
+	}
+	first, err := protocol.ParseSnapshotMetadata(environment.api.uploads[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := protocol.ParseSnapshotMetadata(environment.api.uploads[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.SampleID != testSampleID || second.SampleID != secondSampleID || first.SampleID == second.SampleID {
+		t.Fatalf("sample ids = %q, %q; want fresh collection with new id", first.SampleID, second.SampleID)
+	}
+	if len(environment.api.resultIDs) != 2 || environment.api.resultIDs[1] != testRequestID ||
+		environment.api.resultStates[1] != "succeeded" {
+		t.Fatalf("repeated request results ids=%+v states=%+v", environment.api.resultIDs, environment.api.resultStates)
+	}
+	var result map[string]string
+	if err := json.Unmarshal(environment.api.resultBodies[1], &result); err != nil {
+		t.Fatal(err)
+	}
+	if result["sample_id"] != secondSampleID || result["snapshot_status"] != "accepted" {
+		t.Fatalf("repeated request result = %+v, want latest sample", result)
+	}
+	if string(environment.store.Current()) != string(snapshots[1]) {
+		t.Fatal("store current is not the fresh snapshot")
+	}
+	if environment.runner.hasPendingDelivery() {
+		t.Fatal("fresh snapshot still pending after acceptance")
+	}
+}
+
 func TestRequestResultUnavailableAndConflictAreIgnored(t *testing.T) {
 	for _, resultErr := range []error{transport.ErrRequestUnavailable, transport.ErrRequestConflict} {
 		t.Run(resultErr.Error(), func(t *testing.T) {

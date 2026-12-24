@@ -657,7 +657,7 @@ DECLARE
  cred bytea:=sha256(convert_to('req-cred','UTF8'));
  org uuid:='50000000-0000-4000-8000-000000000095';
  agent uuid:='50000000-0000-4000-8000-000000000195';
- rid1 uuid; rid2 uuid; rid3 uuid; cid uuid; upid uuid; sample1 uuid:=gen_random_uuid();
+ rid1 uuid; rid2 uuid; rid3 uuid; cid uuid; upid uuid; upid2 uuid; upid3 uuid; upid4 uuid; sample1 uuid:=gen_random_uuid();
  out jsonb; cfg jsonb; up_payload jsonb;
 BEGIN
  -- Multiple pending inventory requests coalesce to the latest pending one.
@@ -759,10 +759,45 @@ BEGIN
   RAISE EXCEPTION 'canceled update artifact accepted';
  EXCEPTION WHEN SQLSTATE 'M0015' THEN NULL; END;
  IF mirv_agent.agent_config(cred,1) IS NOT NULL THEN RAISE EXCEPTION 'poll returned no requests after cancellation'; END IF;
+ -- Server verifies the actual reported version against the update target
+ -- before recognizing success, regardless of a formal succeeded result.
+ out:=mirv_agent.request_create(tok,agent,'update','manual',up_payload,'upd-mismatch');
+ upid2:=(out->>'request_id')::uuid;
+ cfg:=mirv_agent.agent_config(cred,1);
+ IF cfg IS NULL OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(cfg->'requests') r WHERE (r->>'request_id')::uuid=upid2 AND r->>'kind'='update')
+ THEN RAISE EXCEPTION 'mismatched update request not delivered'; END IF;
+ out:=mirv_agent.request_result(cred,upid2,'succeeded',jsonb_build_object('version','9.9.8','outcome','succeeded'),NULL,NULL);
+ IF out->>'state'<>'failed' OR (out->>'replayed')::boolean IS DISTINCT FROM false
+  OR NOT EXISTS(SELECT 1 FROM mirv_agent.requests WHERE id=upid2 AND state='failed' AND error_code='version_mismatch' AND result->>'version'='9.9.8')
+ THEN RAISE EXCEPTION 'version mismatch recognized as success: %',out; END IF;
+ out:=mirv_agent.request_result(cred,upid2,'succeeded',jsonb_build_object('version','9.9.8','outcome','succeeded'),NULL,NULL);
+ IF out->>'state'<>'failed' OR (out->>'replayed')::boolean IS DISTINCT FROM true
+ THEN RAISE EXCEPTION 'version mismatch replay failed: %',out; END IF;
+ -- Mismatch is terminal failed (no automatic loop), so a fresh request can retry.
+ out:=mirv_agent.request_create(tok,agent,'update','manual',up_payload,'upd-after-mismatch');
+ upid3:=(out->>'request_id')::uuid;
+ IF out->>'state'<>'pending' OR upid3=upid2 THEN RAISE EXCEPTION 'retry after mismatch rejected: %',out; END IF;
+ cfg:=mirv_agent.agent_config(cred,1);
+ IF cfg IS NULL OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(cfg->'requests') r WHERE (r->>'request_id')::uuid=upid3 AND r->>'kind'='update')
+ THEN RAISE EXCEPTION 'retry update request not delivered'; END IF;
+ out:=mirv_agent.request_result(cred,upid3,'succeeded',jsonb_build_object('version','9.9.9','outcome','succeeded'),NULL,NULL);
+ IF out->>'state'<>'succeeded' OR NOT EXISTS(SELECT 1 FROM mirv_agent.requests WHERE id=upid3 AND state='succeeded' AND result->>'version'='9.9.9')
+ THEN RAISE EXCEPTION 'matching update success rejected: %',out; END IF;
+ -- A formal succeeded result with outcome failed is not request success.
+ out:=mirv_agent.request_create(tok,agent,'update','manual',up_payload,'upd-outcome-failed');
+ upid4:=(out->>'request_id')::uuid;
+ cfg:=mirv_agent.agent_config(cred,1);
+ IF cfg IS NULL OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(cfg->'requests') r WHERE (r->>'request_id')::uuid=upid4 AND r->>'kind'='update')
+ THEN RAISE EXCEPTION 'failed-outcome update request not delivered'; END IF;
+ out:=mirv_agent.request_result(cred,upid4,'succeeded',jsonb_build_object('version','9.9.9','outcome','failed','detail_code','signature_invalid'),NULL,NULL);
+ IF out->>'state'<>'failed'
+  OR NOT EXISTS(SELECT 1 FROM mirv_agent.requests WHERE id=upid4 AND state='failed' AND error_code='signature_invalid')
+ THEN RAISE EXCEPTION 'failed update outcome recognized as success: %',out; END IF;
+ IF mirv_agent.agent_config(cred,1) IS NOT NULL THEN RAISE EXCEPTION 'terminal update returned by poll'; END IF;
 END $$;
 ROLLBACK;
 SQL
-echo 'PASS: request coalescing, poll/result idempotency, server cancellation, update replay and artifact authorization'
+echo 'PASS: request coalescing, poll/result idempotency, server cancellation, update replay, target version verification and artifact authorization'
 # Final schema has no command/lease/journal leftovers and keeps result_bytes.
 test "$(owner_sql -c "SELECT (to_regclass('mirv_agent.commands') IS NULL AND to_regclass('mirv_agent.command_events') IS NULL)")" = t
 test "$(owner_sql -c "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='mirv_agent' AND p.proname LIKE 'command%'")" = 0

@@ -83,8 +83,11 @@ Implemented:
 - Configuration/request polling, fixed server-addressed request handling
   (`inventory`, `config`, `diagnostics`, `update` scaffold), one terminal
   result per request with UUID idempotency and authentication pause on
-  401/403. There is no lease, renewal, expiry or universal local command
-  journal.
+  401/403. Repeated inventory requests, even with the same request UUID,
+  always collect fresh current state and upload a new `sample_id`; no
+  execution result is cached, while server-side delivery idempotency by
+  `sample_id` remains for retries of the same snapshot. There is no lease,
+  renewal, expiry or universal local command journal.
 - Cached schedule evaluation shared with PostgreSQL semantics: classic cron
   DOM/DOW OR and `0/7` Sunday union, ten-year rare-date search (including
   2096-2104), DST gap skips and overlap enumeration, and deterministic MD5
@@ -96,8 +99,13 @@ Implemented:
   version/artifact/binary SHA-256 before reporting success or diagnosing
   mismatch, and the reconciled result is reported on the next regular API
   cycle when the update request is polled again; repeated requests report
-  the reconciled state without re-applying. Success depends on the actual
-  running identity, never on a lease or expiry. Signed Ed25519 trust,
+  the reconciled state without re-applying. Update results report the actual
+  running version: an agent already at the target version does not reinstall
+  and reports `already_installed`, and the server accepts success only when
+  the actual version matches the target (mismatch or non-succeeded outcomes
+  become terminal failure without an automatic retry loop). Success depends
+  on the actual running identity, never on a lease or expiry. Signed Ed25519
+  trust,
   privileged replacement and rollback belong to stage #221;
   `apply-update` fails closed in this stage.
 - Secret-safe health state and diagnostics redaction.
@@ -181,8 +189,9 @@ snapshots, upload receipt sample_id mismatch/foreign UUID handling, mandatory
 `Once` rejecting permanent/local limit/inventory failures, redelivery/duplicate
 receipts without duplicate sample_id or duplicate collection for one scheduled
 request, negotiated snapshot/result limits, persisted last collection with
-failure consistency including committed warnings, request coalescing/cancel/
-result replay,
+failure consistency including committed warnings, repeated same-UUID
+inventory requests collecting fresh state with new sample_id, request
+coalescing/cancel/result replay,
 schedule DOM/DOW OR, rare dates 2096-2104, DST gap/overlap and shared jitter
 vectors, health/diagnostic redaction, transport TLS enforcement, same-origin
 redirect limits, timeout, backoff, response limits, 401/403 negative paths,
@@ -192,7 +201,8 @@ output-bound cleanup, repeated-cancellation leak checks, degraded-state
 blocking and recovery, bounded own-PGID `/proc` classification plus
 directory/registry partial-EOF checks,
 update state/download/version/awaiting-restart crash-restart reconciliation
-and mismatch diagnosis, fail-closed manager behavior, runner
+and mismatch diagnosis, actual-version reporting including already-installed
+and restart-mismatch results, fail-closed manager behavior, runner
 request/delivery/auth flows, and CLI exit codes. The Windows ACL test
 (`internal/config/config_windows_test.go`) is build-tagged `windows` and
 compiled for the Windows targets in CI; runtime execution requires a real

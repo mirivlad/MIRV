@@ -213,6 +213,7 @@ $$;
 CREATE FUNCTION mirv_agent.request_result(p_digest bytea,p_id uuid,p_state text,p_result jsonb,p_error_code text,p_error_message text)
  RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
  DECLARE ar record; r mirv_agent.requests%ROWTYPE; now_ts timestamptz:=clock_timestamp();
+  v_state text; v_error_code text; v_error_message text;
  BEGIN
  SELECT * INTO ar FROM mirv_agent.agent_auth(p_digest);
  IF NOT FOUND THEN RAISE EXCEPTION 'invalid credential' USING ERRCODE='M0031'; END IF;
@@ -227,9 +228,27 @@ CREATE FUNCTION mirv_agent.request_result(p_digest bytea,p_id uuid,p_state text,
  IF NOT FOUND THEN RAISE EXCEPTION 'not found' USING ERRCODE='M0010'; END IF;
  IF p_state='succeeded' AND NOT mirv_agent.request_result_valid(r.kind,p_result)
  THEN RAISE EXCEPTION 'invalid request result' USING ERRCODE='22023'; END IF;
+ v_state:=p_state;
+ v_error_code:=nullif(p_error_code,'');
+ v_error_message:=nullif(p_error_message,'');
+ -- An update request is successful only when the agent reports a succeeded
+ -- outcome for the addressed target version. The actual version is compared
+ -- server-side; a mismatched or failed outcome becomes terminal failed so a
+ -- fresh request may retry it without automatic retry loops.
+ IF p_state='succeeded' AND r.kind='update' THEN
+  IF p_result->>'outcome'<>'succeeded' THEN
+   v_state:='failed';
+   v_error_code:=coalesce(nullif(p_result->>'detail_code',''),'update_failed');
+   v_error_message:=NULL;
+  ELSIF p_result->>'version' IS DISTINCT FROM r.payload->>'version' THEN
+   v_state:='failed';
+   v_error_code:='version_mismatch';
+   v_error_message:=NULL;
+  END IF;
+ END IF;
  IF r.state IN ('succeeded','failed','canceled') THEN
-  IF r.state=p_state AND r.result IS NOT DISTINCT FROM p_result
-   AND r.error_code IS NOT DISTINCT FROM nullif(p_error_code,'') AND r.error_message IS NOT DISTINCT FROM nullif(p_error_message,'')
+  IF r.state=v_state AND r.result IS NOT DISTINCT FROM p_result
+   AND r.error_code IS NOT DISTINCT FROM v_error_code AND r.error_message IS NOT DISTINCT FROM v_error_message
   THEN RETURN jsonb_build_object('request_id',r.id,'state',r.state,'replayed',true);
   END IF;
   -- A server-canceled request ignores late agent results; the cancellation
@@ -238,13 +257,13 @@ CREATE FUNCTION mirv_agent.request_result(p_digest bytea,p_id uuid,p_state text,
   RAISE EXCEPTION 'result conflict' USING ERRCODE='M0035';
  END IF;
  IF r.state<>'running' THEN RAISE EXCEPTION 'request not active' USING ERRCODE='M0014'; END IF;
- UPDATE mirv_agent.requests SET state=p_state,result=p_result,error_code=nullif(p_error_code,''),error_message=nullif(p_error_message,''),
+ UPDATE mirv_agent.requests SET state=v_state,result=p_result,error_code=v_error_code,error_message=v_error_message,
   version=version+1,updated_at=now_ts WHERE id=r.id;
  INSERT INTO mirv_agent.request_events(org_id,agent_id,request_id,from_state,to_state,actor_type,actor_id,details)
- VALUES(ar.org_id,ar.agent_id,r.id,r.state,p_state,'agent',ar.agent_id,jsonb_build_object('error_code',nullif(p_error_code,'')));
- PERFORM mirv_agent.record_event(ar.org_id,ar.agent_id,'agent',ar.agent_id,'request.result.'||p_state,'agent_request',r.id,jsonb_build_object('kind',r.kind,'error_code',nullif(p_error_code,'')));
- PERFORM mirv_agent.record_audit(ar.org_id,'agent',ar.agent_id,'request.result.'||p_state,'agent_request',r.id,jsonb_build_object('kind',r.kind,'error_code',nullif(p_error_code,'')));
- RETURN jsonb_build_object('request_id',r.id,'state',p_state,'replayed',false);
+ VALUES(ar.org_id,ar.agent_id,r.id,r.state,v_state,'agent',ar.agent_id,jsonb_build_object('error_code',v_error_code));
+ PERFORM mirv_agent.record_event(ar.org_id,ar.agent_id,'agent',ar.agent_id,'request.result.'||v_state,'agent_request',r.id,jsonb_build_object('kind',r.kind,'error_code',v_error_code));
+ PERFORM mirv_agent.record_audit(ar.org_id,'agent',ar.agent_id,'request.result.'||v_state,'agent_request',r.id,jsonb_build_object('kind',r.kind,'error_code',v_error_code));
+ RETURN jsonb_build_object('request_id',r.id,'state',v_state,'replayed',false);
  END
 $$;
 CREATE FUNCTION mirv_agent.requests_list(p_token bytea,p_org uuid,p_agent uuid,p_state text,p_kind text,p_offset integer)

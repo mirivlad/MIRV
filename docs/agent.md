@@ -631,7 +631,10 @@ added explicitly before implementation and tested for existing tokens.
   left it missing, the Linux systemd/SysV watcher restores it from
   `.previous` before invoking the helper, and the helper/recovery path also
   restores `.previous` on Linux and Windows before probing the installed
-  version.
+  version. If the installed version already equals the target version, the
+  helper does not restore `.previous` or reinstall the staged candidate; it
+  verifies the installed file against the signed manifest (SHA-256 and
+  size) and confirms the target version.
   It requests `awaiting_restart`, restarts the service and confirms a fresh
   target-version health status written after restart. Any failure before or
   after restart restores `.previous`, restarts the old service, confirms a

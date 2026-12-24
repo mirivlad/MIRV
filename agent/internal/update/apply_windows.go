@@ -44,6 +44,12 @@ func PlatformRecoverHandoff(installedPath string, parentPID int) error {
 	return startService()
 }
 
+// ensureAgentServiceRunning ensures the agent service is running,
+// starting it when it is stopped.
+func ensureAgentServiceRunning() error {
+	return startService()
+}
+
 func waitForParent(parentPID int) error {
 	if parentPID <= 0 {
 		return nil

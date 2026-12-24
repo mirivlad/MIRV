@@ -59,6 +59,15 @@ func linuxUsesSystemd() bool {
 	return err == nil
 }
 
+// ensureAgentServiceRunning ensures the agent service is running,
+// starting it when it is stopped.
+func ensureAgentServiceRunning() error {
+	if err := runLinuxAgentService("status"); err != nil {
+		return runLinuxAgentService("start")
+	}
+	return nil
+}
+
 // PlatformRecoverHandoff restores a missing installed executable from its
 // `.previous` backup, then ensures the unchanged agent service is running if
 // the privileged helper failed before or while restarting it. If the service

@@ -763,7 +763,7 @@ func TestApplyHandoffRecoversMissingInstalledBinaryBeforeVersionProbe(t *testing
 	})
 }
 
-func TestApplyHandoffRecoversInterruptedReplacementAlreadyAtTarget(t *testing.T) {
+func TestApplyHandoffDoesNotRestorePreviousWhenInstalledAlreadyAtTarget(t *testing.T) {
 	fixture := newApplyFixture(t)
 	if err := os.WriteFile(fixture.installed, fixture.newBinary, 0755); err != nil {
 		t.Fatal(err)
@@ -771,42 +771,66 @@ func TestApplyHandoffRecoversInterruptedReplacementAlreadyAtTarget(t *testing.T)
 	if err := os.WriteFile(fixture.installed+".previous", fixture.oldBinary, 0755); err != nil {
 		t.Fatal(err)
 	}
-	originalInstalled, originalCandidate, originalPlatform := runInstalledVersionHook, runCandidateVersionHook, applyPlatformHook
+	fixture.installedVer = "0.6.0"
+	fixture.installHooks()
+	originalEnsureService := ensureServiceRunningHook
+	originalCandidate := runCandidateVersionHook
 	defer func() {
-		runInstalledVersionHook, runCandidateVersionHook, applyPlatformHook = originalInstalled, originalCandidate, originalPlatform
+		ensureServiceRunningHook = originalEnsureService
+		runCandidateVersionHook = originalCandidate
 	}()
-	runInstalledVersionHook = func(path string) ([]byte, error) {
-		switch path {
-		case fixture.installed:
-			return []byte(versionLine("0.6.0", fixture.manifest.Artifact)), nil
-		case fixture.installed + ".previous":
-			return []byte(versionLine("0.5.0", fixture.manifest.Artifact)), nil
-		default:
-			return nil, fmt.Errorf("unexpected installed probe path %s", path)
-		}
-	}
+	ensureServiceRunningHook = func() error { return nil }
 	runCandidateVersionHook = func(string) ([]byte, error) {
-		return []byte(versionLine("0.6.0", fixture.manifest.Artifact)), nil
+		t.Fatal("candidate version probe called for already installed target")
+		return nil, nil
 	}
 	fixture.writeHandoff(fixture.manifest)
-	applyPlatformHook = func(staged, installed string, _ int, _ string, _ string, _ string, beforeRestart func() error) error {
-		if fixture.file(installed) != string(fixture.oldBinary) {
-			t.Fatal("interrupted candidate was not replaced with previous binary before retry")
-		}
-		if err := beforeRestart(); err != nil {
-			return err
-		}
-		return replaceExecutable(staged, installed, nil, nil, func() error { return nil }, func() error { return nil }, nil, nil)
+	applyPlatformHook = func(string, string, int, string, string, string, func() error) error {
+		t.Fatal("platform apply called for already installed target")
+		return nil
 	}
 	if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0, fixture.verifier); err != nil {
-		t.Fatalf("recovery apply failed: %v", err)
+		t.Fatalf("already-at-target apply failed: %v", err)
 	}
 	if fixture.state().State != StateAwaitingRestart {
 		t.Fatalf("state = %+v, want awaiting_restart", fixture.state())
 	}
-	if fixture.file(fixture.installed) != string(fixture.newBinary) ||
-		fixture.file(fixture.installed+".previous") != string(fixture.oldBinary) {
-		t.Fatal("recovery apply left unexpected binaries")
+	if fixture.file(fixture.installed) != string(fixture.newBinary) {
+		t.Fatal("installed binary was modified for already-at-target update")
+	}
+	if fixture.file(fixture.installed+".previous") != string(fixture.oldBinary) {
+		t.Fatal(".previous was restored or modified for already-at-target update")
+	}
+}
+
+func TestApplyHandoffAlreadyAtTargetRejectsInstalledFileChecksumMismatch(t *testing.T) {
+	fixture := newApplyFixture(t)
+	fixture.installedVer = "0.6.0"
+	fixture.installHooks()
+	originalEnsureService := ensureServiceRunningHook
+	originalPlatform := applyPlatformHook
+	defer func() {
+		ensureServiceRunningHook = originalEnsureService
+		applyPlatformHook = originalPlatform
+	}()
+	ensureServiceRunningHook = func() error { return nil }
+	applyPlatformHook = func(string, string, int, string, string, string, func() error) error {
+		t.Fatal("platform apply called for already-at-target checksum mismatch")
+		return nil
+	}
+	fixture.writeHandoff(fixture.manifest)
+	if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0, fixture.verifier); !errors.Is(err, ErrChecksumMismatch) {
+		t.Fatalf("installed checksum error = %v, want ErrChecksumMismatch", err)
+	}
+	record := fixture.state()
+	if record.State != StateFailed || record.DetailCode != "installed_checksum_mismatch" {
+		t.Fatalf("state = %+v, want failed/installed_checksum_mismatch", record)
+	}
+	if fixture.file(fixture.installed) != string(fixture.oldBinary) {
+		t.Fatal("installed binary was modified for rejected already-at-target update")
+	}
+	if _, err := os.Stat(fixture.installed + ".previous"); !os.IsNotExist(err) {
+		t.Fatal("backup created for rejected already-at-target update")
 	}
 }
 

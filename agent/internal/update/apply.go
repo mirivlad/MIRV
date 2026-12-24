@@ -28,6 +28,7 @@ var (
 	runInstalledVersionHook = func(path string) ([]byte, error) {
 		return runBoundedCommand(versionCommandTimeout, maxVersionOutputBytes, path, "version")
 	}
+	ensureServiceRunningHook = ensureAgentServiceRunning
 )
 
 // ApplyHandoff revalidates the fixed handoff request and staged artifact in
@@ -85,29 +86,43 @@ func ApplyHandoff(requestPath, installedPath string, parentPID int, verifier Ver
 	if err != nil {
 		return fail("installed_identity_invalid", err)
 	}
-	if installedVersion == manifest.Version {
-		// The helper may have been interrupted after installing the candidate
-		// but before restarting and confirming it. Recover the previous
-		// executable and re-apply through the normal verified path so the
-		// interrupted operation is completed or rolled back consistently.
-		backupPath := installedPath + ".previous"
-		backupOutput, err := runInstalledVersionHook(backupPath)
-		if err != nil {
-			return fail("installed_backup_unavailable", err)
-		}
-		backupVersion, err := parseInstalledIdentity(backupOutput, manifest.Artifact, manifest.OS, manifest.Arch)
-		if err != nil || !IsUpgrade(backupVersion, manifest.Version) || !SatisfiesMinimum(backupVersion, manifest.MinVersion) {
-			return fail("installed_backup_invalid", ErrIdentityMismatch)
-		}
-		if err := copyFileAtomic(backupPath, installedPath, 0755); err != nil {
-			return fail("installed_backup_recovery_failed", err)
-		}
-		installedVersion = backupVersion
-	} else if !IsUpgrade(installedVersion, manifest.Version) {
+	if installedVersion != manifest.Version && !IsUpgrade(installedVersion, manifest.Version) {
 		return fail("downgrade_refused", ErrIdentityMismatch)
 	}
 	if !SatisfiesMinimum(installedVersion, manifest.MinVersion) {
 		return fail("min_version_not_met", ErrIdentityMismatch)
+	}
+	if installedVersion == manifest.Version {
+		// The installed executable already carries the target version:
+		// a previous helper run may have been interrupted after the
+		// atomic install but before the service restart. Do not
+		// restore .previous and do not reinstall; verify the
+		// installed file against the signed manifest and confirm
+		// the target version is active.
+		if err := verifyFile(installedPath, manifest); err != nil {
+			return fail("installed_checksum_mismatch", err)
+		}
+		if err := ensureServiceRunningHook(); err != nil {
+			return fail("service_start_failed", err)
+		}
+		output, err := runInstalledVersionHook(installedPath)
+		if err != nil {
+			return fail("installed_version_unavailable", err)
+		}
+		version, err := parseInstalledIdentity(output, manifest.Artifact, manifest.OS, manifest.Arch)
+		if err != nil || version != manifest.Version {
+			if err == nil {
+				err = ErrIdentityMismatch
+			}
+			return fail("installed_version_mismatch", err)
+		}
+		// The update is already applied: record awaiting_restart so
+		// the standard restart reconciliation confirms the actually
+		// running version instead of reinstalling the candidate.
+		if err := markHelperAwaitingRestart(store, queuePath, handoff.RequestID); err != nil {
+			return fail("update_state_advance_failed", err)
+		}
+		return handoff, nil
 	}
 	suffix := ""
 	if runtime.GOOS == "windows" {

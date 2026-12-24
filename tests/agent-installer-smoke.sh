@@ -143,7 +143,7 @@ source = open(sys.argv[1]).read()
 start = source.index("Set-StrictMode")
 end = source.index("if ($Uninstall)")
 ps = source[start:end] + """
-$release = Get-Content -Raw -LiteralPath "/w/e2e/release-bin.json" | ConvertFrom-Json
+$release = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot "release-bin.json") | ConvertFrom-Json
 Verify-ManifestRelease $release
 Write-Output "PS_VALID_OK"
 $bad = $release.PSObject.Copy()

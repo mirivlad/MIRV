@@ -139,3 +139,25 @@ func assertNoTemporaryFiles(t *testing.T, directory, name string) {
 		t.Fatalf("temporary files remain: %v", matches)
 	}
 }
+
+func TestReplacePublishesPreparedTemporaryFile(t *testing.T) {
+	directory := t.TempDir()
+	temporaryPath := filepath.Join(directory, ".dest.tmp")
+	destination := filepath.Join(directory, "dest")
+	if err := os.WriteFile(temporaryPath, []byte("new"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(destination, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Replace(temporaryPath, destination); err != nil {
+		t.Fatal(err)
+	}
+	contents, err := os.ReadFile(destination)
+	if err != nil || string(contents) != "new" {
+		t.Fatalf("destination contents=%q error=%v", contents, err)
+	}
+	if _, err := os.Stat(temporaryPath); !os.IsNotExist(err) {
+		t.Fatalf("temporary file still exists: %v", err)
+	}
+}

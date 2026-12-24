@@ -6,6 +6,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"github.com/mirivlad/MIRV/agent/internal/atomicfile"
 )
 
 const maxExecutableBytes = 128 * 1024 * 1024
@@ -90,7 +92,7 @@ func copyFileAtomic(source, destination string, mode os.FileMode) error {
 	if err := temporary.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(temporaryPath, destination); err != nil {
+	if err := atomicfile.Replace(temporaryPath, destination); err != nil && !atomicfile.Committed(err) {
 		return err
 	}
 	committed = true

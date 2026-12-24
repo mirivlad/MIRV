@@ -65,6 +65,21 @@ func Write(path string, data []byte, mode os.FileMode) error {
 	return write(path, data, mode, defaultOperations)
 }
 
+// Replace publishes a prepared same-directory temporary file to destination
+// using the platform durable atomic commit point. A post-commit directory sync
+// failure is returned as *CommittedError because the new file is already
+// visible at destination.
+func Replace(temporaryPath, destination string) error {
+	directory := filepath.Dir(destination)
+	if err := defaultOperations.replace(temporaryPath, destination); err != nil {
+		return err
+	}
+	if err := defaultOperations.syncDirectory(directory); err != nil {
+		return &CommittedError{Err: err}
+	}
+	return nil
+}
+
 func write(path string, data []byte, mode os.FileMode, ops operations) (err error) {
 	directory := filepath.Dir(path)
 	temporary, err := ops.createTemp(directory, "."+filepath.Base(path)+".")

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mirivlad/MIRV/agent/internal/atomicfile"
 	"github.com/mirivlad/MIRV/agent/internal/health"
 	"github.com/mirivlad/MIRV/agent/internal/protocol"
 )
@@ -322,9 +323,10 @@ func replaceExecutable(staged, installed string, beforeReplace, beforeRestart, r
 			return fmt.Errorf("stop installed agent: %w", err)
 		}
 	}
-	// Install by replacing the installed path atomically. The backup was
-	// created by copy, so there is no window where installed is absent.
-	if err := os.Rename(staged, installed); err != nil {
+	// Install by replacing the installed path atomically and durably. The
+	// backup was created by copy, so there is no window where installed is
+	// absent.
+	if err := atomicfile.Replace(staged, installed); err != nil && !atomicfile.Committed(err) {
 		restartErr := restart()
 		if restartErr != nil {
 			restartErr = fmt.Errorf("restart installed agent: %w", restartErr)

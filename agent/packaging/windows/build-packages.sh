@@ -65,8 +65,8 @@ esac
 
 case ",$formats," in
   *,msi,*)
-    if ! command -v wixl >/dev/null 2>&1; then
-      echo "wixl (msitools) is required to build Windows MSI installers" >&2
+    if ! command -v wixl >/dev/null 2>&1 || ! command -v msiinfo >/dev/null 2>&1 || ! command -v msibuild >/dev/null 2>&1; then
+      echo "wixl and msitools are required to build Windows MSI installers" >&2
       exit 1
     fi
     msi_version=$(printf '%s' "$version" | sed 's/[^0-9.].*$//; s/^[.]*//')
@@ -92,6 +92,21 @@ case ",$formats," in
         -D "AgentBinary=mirv-agent.exe" \
         -o "$out" \
         "$msi_dir/installer.wxs"
+      # wixl emits only the automatic WIX_* secure properties. Add the
+      # installer properties used by deferred custom actions so managed
+      # elevation passes them to the server without exposing KEY in logs.
+      msiinfo export "$out" Property > "$msi_dir/Property.idt"
+      tr -d '\r' < "$msi_dir/Property.idt" |
+        awk -F '\t' 'BEGIN { OFS = "\t" }
+          $1 == "SecureCustomProperties" {
+            $2 = "WIX_DOWNGRADE_DETECTED;WIX_UPGRADE_DETECTED;URL;KEY;ORG;DEPARTMENT;LOCATION;BOOTSTRAP;REVOKE;CREDENTIALS"
+          }
+          { print }' |
+        sed 's/$/\r/' > "$msi_dir/Property.fixed.idt"
+      mv "$msi_dir/Property.fixed.idt" "$msi_dir/Property.idt"
+      msibuild "$out" -i "$msi_dir/Property.idt"
+      msiinfo export "$out" Property | tr -d '\r' | grep -q '^SecureCustomProperties	WIX_DOWNGRADE_DETECTED;WIX_UPGRADE_DETECTED;URL;KEY;ORG;DEPARTMENT;LOCATION;BOOTSTRAP;REVOKE;CREDENTIALS$' ||
+        { echo "failed to secure MSI installer properties" >&2; exit 1; }
       echo "$out"
     done
     ;;

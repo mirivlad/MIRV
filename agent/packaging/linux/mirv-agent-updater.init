@@ -66,6 +66,15 @@ stop() {
     else
       kill "$pid" 2>/dev/null || true
     fi
+    attempts=0
+    while kill -0 "$pid" 2>/dev/null && [ "$attempts" -lt 30 ]; do
+      sleep 1
+      attempts=$((attempts + 1))
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+      echo "$NAME did not stop" >&2
+      return 1
+    fi
   fi
   rm -f "$PIDFILE"
 }

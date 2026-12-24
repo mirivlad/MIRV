@@ -532,7 +532,11 @@ Artifacts group (section 6):
   installed agent; they contain no embedded registration secret. The shell
   script also supports `--uninstall` with explicit
   `--preserve-credentials|--revoke-credentials`; the PowerShell script supports
-  `-Uninstall -Credentials preserve|revoke`. The shell verifier uses OpenSSL
+  `-Uninstall -Credentials preserve|revoke`. Credential removal on uninstall is
+  local only: it removes the local configuration/state and never claims that
+  the server credential was revoked. The existing server-side revocation is
+  the administrator browser API `POST /api/v1/agents/{id}/revoke`; there is no
+  agent-authenticated self-revoke API in v1. The shell verifier uses OpenSSL
   Ed25519 (`pkeyutl -rawin`) with a stdlib-only Python 3 fallback for older
   OpenSSL (for example Ubuntu 20.04 / Debian 11) and fails closed when neither
   is available.
@@ -540,23 +544,31 @@ Artifacts group (section 6):
   for amd64/arm64. Both packages use `/etc/mirv-agent/bootstrap.json` (0600)
   as the noninteractive preseed enrollment file; upgrade preserves existing
   configuration/credentials, package removal preserves credentials, and DEB
-  purge or explicit `mirv-agent uninstall --credentials revoke` removes local
-  credentials/state. Service and init templates live only in
+  purge or explicit `mirv-agent uninstall --credentials revoke` removes only
+  local credentials/state (server credential revocation remains an explicit
+  administrator action). Service and init templates live only in
   `agent/packaging/linux/` and are embedded into the agent binary (no duplicate
   heredocs in install scripts).
 - Windows installers: `agent/packaging/windows/build-packages.sh` builds a
   single NSIS EXE containing modern+legacy binaries (silent `/S`, choosing the
   build by Windows version) and separate modern/legacy MSI packages (`/qn`,
   properties `URL`, `KEY`, `ORG`, `DEPARTMENT`, `LOCATION`, `BOOTSTRAP`, and
-  `REVOKE=1`/`CREDENTIALS=revoke` for explicit credential removal). The
-  PowerShell script downloads the signed artifact, verifies its manifest
-  signature in managed code and writes the enrollment bootstrap with a
-  SYSTEM/Administrators ACL. Installers create `%ProgramFiles%\MIRV\Agent`,
-  `%ProgramData%\MIRV\Agent`, and service `MirvAgent`; the bootstrap file is
-  removed after enrollment. The Windows service currently runs under SCM
-  LocalSystem because the accepted #221 helper inherits the service token and
-  the protected ACL is SYSTEM/Administrators only; a separate unprivileged
-  service/privileged-helper split remains a Windows runtime acceptance gate.
+  `REVOKE=1`/`CREDENTIALS=revoke` for explicit local credential removal). MSI
+  properties are added to `SecureCustomProperties`, `MsiHiddenProperties`
+  hides secret/deferred-action properties from MSI logs, and deferred custom
+  actions receive parameters through immediate `CustomActionData` setters and
+  fail installation/uninstallation on non-zero exit. The PowerShell script
+  downloads the signed artifact, verifies its manifest signature in managed
+  code and writes the enrollment bootstrap with a SYSTEM/Administrators ACL.
+  Installers create `%ProgramFiles%\MIRV\Agent`, `%ProgramData%\MIRV\Agent`,
+  and service `MirvAgent`; the bootstrap file is removed after enrollment.
+  The Windows service currently runs under SCM LocalSystem because the
+  accepted #221 helper inherits the service token, replaces the binary under
+  ProgramFiles, and controls the service while ACLs remain
+  SYSTEM/Administrators only. Switching to LocalService would require granting
+  the service write access to protected product/state paths and a separate
+  privileged update mechanism; this security/architecture change is reported
+  as a blocker pending owner approval.
 - `GET /api/v1/mirv-agent/artifacts/{version}/{artifact}` — allowlisted
   immutable installers/packages (DEB/RPM/MSI/EXE/binary) with `sha256`/size
   checks; no directory traversal, no arbitrary file serving, rate limited.

@@ -10,6 +10,8 @@ usage() {
   cat >&2 <<'EOF'
 Usage: install.sh --url SERVER_URL --key MIRVK_KEY [--org UUID] [--department UUID] [--location UUID] [--format binary|deb|rpm]
        install.sh --uninstall [--preserve-credentials|--revoke-credentials]
+         (--revoke-credentials removes local credentials/state only; an
+          administrator must revoke the server credential separately)
 
 Downloads the signed manifest and the requested artifact for this host,
 verifies the trusted Ed25519 manifest signature before downloading or running
@@ -70,8 +72,12 @@ if [ "$uninstall" -eq 1 ]; then
       systemctl disable --now mirv-agent.service mirv-agent-update.path >/dev/null 2>&1 || true
       systemctl stop mirv-agent-update.service >/dev/null 2>&1 || true
     fi
-    [ ! -x /etc/init.d/mirv-agent-updater ] || /etc/init.d/mirv-agent-updater stop >/dev/null 2>&1 || true
-    [ ! -x /etc/init.d/mirv-agent ] || /etc/init.d/mirv-agent stop >/dev/null 2>&1 || true
+    if [ -x /etc/init.d/mirv-agent-updater ]; then
+      /etc/init.d/mirv-agent-updater stop >/dev/null 2>&1 || fail "stop update watcher failed"
+    fi
+    if [ -x /etc/init.d/mirv-agent ]; then
+      /etc/init.d/mirv-agent stop >/dev/null 2>&1 || fail "stop service failed"
+    fi
     rm -f /etc/systemd/system/mirv-agent.service \
       /etc/systemd/system/mirv-agent-update.path \
       /etc/systemd/system/mirv-agent-update.service \
@@ -88,7 +94,11 @@ if [ "$uninstall" -eq 1 ]; then
         /var/lib/mirv-agent/update-helper
     fi
   fi
-  echo "MIRV Agent uninstalled ($credentials credentials)"
+  if [ "$credentials" = revoke ]; then
+    echo "MIRV Agent uninstalled (local credentials removed; server credential requires administrator revocation)"
+  else
+    echo "MIRV Agent uninstalled (local credentials preserved)"
+  fi
   exit 0
 fi
 

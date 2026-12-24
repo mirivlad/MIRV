@@ -243,8 +243,12 @@ func Uninstall(_ context.Context, options Options) error {
 	if os.Geteuid() != 0 {
 		return errors.New("uninstallation must run as root")
 	}
-	stopLinuxService()
-	removeLinuxTemplates()
+	if err := stopLinuxService(); err != nil {
+		return err
+	}
+	if err := removeLinuxTemplates(); err != nil {
+		return err
+	}
 	if normalized.Credentials == CredentialsRevoke {
 		for _, path := range []string{
 			normalized.ConfigPath,
@@ -273,40 +277,74 @@ func Uninstall(_ context.Context, options Options) error {
 	return nil
 }
 
-func stopLinuxService() {
+func stopLinuxService() error {
 	if linuxUsesSystemd() {
-		_ = runCommand("systemctl", "disable", "--now", "mirv-agent-update.path")
-		_ = runCommand("systemctl", "disable", "--now", "mirv-agent-update.service")
-		_ = runCommand("systemctl", "disable", "--now", "mirv-agent.service")
-	} else {
-		if commandExists("update-rc.d") {
-			_ = runCommand("update-rc.d", "-f", "mirv-agent", "remove")
-			_ = runCommand("update-rc.d", "-f", "mirv-agent-updater", "remove")
-		} else if commandExists("chkconfig") {
-			_ = runCommand("chkconfig", "mirv-agent", "off")
-			_ = runCommand("chkconfig", "mirv-agent-updater", "off")
-			_ = runCommand("chkconfig", "--del", "mirv-agent")
-			_ = runCommand("chkconfig", "--del", "mirv-agent-updater")
+		for _, unit := range []string{"mirv-agent-update.path", "mirv-agent-update.service", "mirv-agent.service"} {
+			if regularFile(linuxPath("/etc/systemd/system", unit)) {
+				if err := runCommand("systemctl", "disable", "--now", unit); err != nil {
+					return errors.New("disable MIRV Agent unit failed")
+				}
+			} else {
+				_ = runCommand("systemctl", "disable", "--now", unit)
+			}
 		}
-		if regularFile(linuxPath("/etc/init.d/mirv-agent-updater")) {
-			_ = runCommand(linuxPath("/etc/init.d/mirv-agent-updater"), "stop")
+		if err := runCommand("systemctl", "is-active", "--quiet", "mirv-agent.service"); err == nil {
+			return errors.New("MIRV Agent service is still active")
 		}
-		if regularFile(linuxPath("/etc/init.d/mirv-agent")) {
-			_ = runCommand(linuxPath("/etc/init.d/mirv-agent"), "stop")
+		return nil
+	}
+	updaterInit := linuxPath("/etc/init.d/mirv-agent-updater")
+	if regularFile(updaterInit) {
+		if err := runCommand(updaterInit, "stop"); err != nil {
+			return errors.New("stop MIRV Agent update watcher failed")
 		}
 	}
+	agentInit := linuxPath("/etc/init.d/mirv-agent")
+	if regularFile(agentInit) {
+		if err := runCommand(agentInit, "stop"); err != nil {
+			return errors.New("stop MIRV Agent service failed")
+		}
+	}
+	if !regularFile(agentInit) && !regularFile(updaterInit) {
+		return nil
+	}
+	if commandExists("update-rc.d") {
+		if err := runCommand("update-rc.d", "-f", "mirv-agent", "remove"); err != nil {
+			return errors.New("remove MIRV Agent SysV service links failed")
+		}
+		if err := runCommand("update-rc.d", "-f", "mirv-agent-updater", "remove"); err != nil {
+			return errors.New("remove MIRV Agent SysV watcher links failed")
+		}
+	} else if commandExists("chkconfig") {
+		for _, service := range []string{"mirv-agent", "mirv-agent-updater"} {
+			if err := runCommand("chkconfig", service, "off"); err != nil {
+				return errors.New("disable MIRV Agent SysV service failed")
+			}
+			if err := runCommand("chkconfig", "--del", service); err != nil {
+				return errors.New("remove MIRV Agent SysV service failed")
+			}
+		}
+	}
+	return nil
 }
 
-func removeLinuxTemplates() {
+func removeLinuxTemplates() error {
 	for _, name := range []string{"mirv-agent.service", "mirv-agent-update.path", "mirv-agent-update.service"} {
-		_ = os.Remove(linuxPath("/etc/systemd/system", name))
+		if err := os.Remove(linuxPath("/etc/systemd/system", name)); err != nil && !os.IsNotExist(err) {
+			return errors.New("remove systemd unit failed")
+		}
 	}
 	for _, name := range []string{"mirv-agent", "mirv-agent-updater"} {
-		_ = os.Remove(linuxPath("/etc/init.d", name))
+		if err := os.Remove(linuxPath("/etc/init.d", name)); err != nil && !os.IsNotExist(err) {
+			return errors.New("remove SysV init script failed")
+		}
 	}
 	if linuxUsesSystemd() {
-		_ = runCommand("systemctl", "daemon-reload")
+		if err := runCommand("systemctl", "daemon-reload"); err != nil {
+			return errors.New("systemd daemon-reload failed")
+		}
 	}
+	return nil
 }
 
 func writePropertyBootstrap(options Options) (string, error) {

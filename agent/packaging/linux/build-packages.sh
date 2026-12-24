@@ -59,7 +59,7 @@ SCRIPT
 set -eu
 AGENT=/opt/mirv-agent/mirv-agent
 if [ -x "$AGENT" ]; then
-  "$AGENT" uninstall --credentials preserve || true
+  "$AGENT" uninstall --credentials preserve
 fi
 SCRIPT
   cat > "$dir/postrm" <<'SCRIPT'
@@ -166,10 +166,10 @@ fi
 if [ "\$1" -eq 0 ] && [ -x /opt/mirv-agent/mirv-agent ]; then
   policy="\${MIRV_AGENT_UNINSTALL_CREDENTIALS:-preserve}"
   if [ "\$policy" = "revoke" ]; then
-    /opt/mirv-agent/mirv-agent uninstall --credentials revoke || true
+    /opt/mirv-agent/mirv-agent uninstall --credentials revoke
     rm -rf /etc/mirv-agent /var/lib/mirv-agent
   else
-    /opt/mirv-agent/mirv-agent uninstall --credentials preserve || true
+    /opt/mirv-agent/mirv-agent uninstall --credentials preserve
   fi
 fi
 

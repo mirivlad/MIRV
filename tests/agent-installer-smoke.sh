@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 repo=$PWD
 work=".work/agent-installer-smoke-$$"
 rm -rf "$work"
-mkdir -p "$work/bin" "$work/e2e" "$work/artifacts/0.5.0" "$work/packages" "$work/packages-051" "$work/winpkgs" "$work/winbin"
+mkdir -p "$work/bin" "$work/e2e" "$work/artifacts/0.5.0" "$work/packages" "$work/packages-051" "$work/winpkgs" "$work/winbin" "$work/telemetry"
 containers=()
 cleanup() {
   for name in "${containers[@]}"; do docker rm -f "$name" >/dev/null 2>&1 || true; done
@@ -31,7 +31,19 @@ fi
 if grep -rnE 'net\.Listen|ListenAndServe|ListenPacket' agent --include='*.go' | grep -v '_test.go' | grep -q .; then
   fail "agent opens an inbound listener"
 fi
-pass "static script and no-listener checks"
+grep -q 'atomicfile.Replace(temporaryPath, destination)' agent/internal/install/install_windows.go ||
+  fail "Windows installer does not reuse atomicfile.Replace"
+if grep -q 'os.Remove(destination)' agent/internal/install/install_windows.go; then
+  fail "Windows installer still removes destination before replacement"
+fi
+if grep -q 'Return="ignore"' agent/packaging/windows/installer.wxs; then
+  fail "MSI custom action still ignores failures"
+fi
+grep -q 'MIRV Agent uninstallation failed' agent/packaging/windows/installer.nsi ||
+  fail "NSIS uninstaller does not check removal failure"
+grep -q 'SetErrorLevel \$0' agent/packaging/windows/installer.nsi ||
+  fail "NSIS uninstaller does not propagate failure exit code"
+pass "static script, atomic replacement, MSI failure and no-listener checks"
 
 # Build offline signing tool.
 docker run --rm -u "$uid_host:$gid_host" \
@@ -69,20 +81,48 @@ build_agent "$AGENT_LEGACY_IMAGE" windows amd64 v1 windows-legacy-amd64 winbin/m
 pass "agent test binaries built (linux amd64/arm64, windows modern/legacy)"
 
 # Build packages in a root container, then drop privileges so outputs stay owned by the caller.
-docker run --rm -u 0:0 -e HOME=/work/.work -v "$repo:/work" -w /work "$AGENT_IMAGE" sh -ec "
-  set -eu
-  apt-get update -qq >/dev/null
-  apt-get install -y -qq --no-install-recommends dpkg-dev rpm nsis msitools wixl >/dev/null
-  run_build() { setpriv --reuid=$uid_host --regid=$gid_host --clear-groups \"\$@\"; }
-  run_build sh agent/packaging/linux/build-packages.sh --version 0.5.0 --output /work/$work/packages \
-    --amd64 /work/$work/artifacts/0.5.0/mirv-agent-linux-amd64 --arm64 /work/$work/winbin/mirv-agent-linux-arm64
-  run_build sh agent/packaging/linux/build-packages.sh --version 0.5.1 --output /work/$work/packages-051 \
-    --amd64 /work/$work/artifacts/0.5.0/mirv-agent-linux-amd64 --arm64 /work/$work/winbin/mirv-agent-linux-arm64
-  run_build sh agent/packaging/windows/build-packages.sh --version 0.5.0 --output /work/$work/winpkgs \
-    --modern /work/$work/winbin/mirv-agent-windows-amd64.exe --legacy /work/$work/winbin/mirv-agent-windows-legacy-amd64.exe
-  msiinfo export /work/$work/winpkgs/mirv-agent-0.5.0-x64.msi Property >/dev/null
-  msiinfo export /work/$work/winpkgs/mirv-agent-0.5.0-x64.msi InstallExecuteSequence >/dev/null
-"
+cat > "$repo/$work/e2e/build-packages.sh" <<'BUILDPACKAGES'
+set -eu
+WORKDIR=${WORKDIR:?}
+apt-get update -qq >/dev/null
+apt-get install -y -qq --no-install-recommends dpkg-dev rpm nsis msitools wixl >/dev/null
+run_build() { setpriv --reuid="${UID_HOST:?}" --regid="${GID_HOST:?}" --clear-groups "$@"; }
+run_build sh agent/packaging/linux/build-packages.sh --version 0.5.0 --output "/work/$WORKDIR/packages" \
+  --amd64 "/work/$WORKDIR/artifacts/0.5.0/mirv-agent-linux-amd64" --arm64 "/work/$WORKDIR/winbin/mirv-agent-linux-arm64"
+run_build sh agent/packaging/linux/build-packages.sh --version 0.5.1 --output "/work/$WORKDIR/packages-051" \
+  --amd64 "/work/$WORKDIR/artifacts/0.5.0/mirv-agent-linux-amd64" --arm64 "/work/$WORKDIR/winbin/mirv-agent-linux-arm64"
+run_build sh agent/packaging/windows/build-packages.sh --version 0.5.0 --output "/work/$WORKDIR/winpkgs" \
+  --modern "/work/$WORKDIR/winbin/mirv-agent-windows-amd64.exe" --legacy "/work/$WORKDIR/winbin/mirv-agent-windows-legacy-amd64.exe"
+msi="/work/$WORKDIR/winpkgs/mirv-agent-0.5.0-x64.msi"
+msiinfo export "$msi" Property | tr -d '\r' > "/work/$WORKDIR/telemetry/msi-property.tsv"
+msiinfo export "$msi" CustomAction | tr -d '\r' > "/work/$WORKDIR/telemetry/msi-customaction.tsv"
+msiinfo export "$msi" InstallExecuteSequence | tr -d '\r' > "/work/$WORKDIR/telemetry/msi-sequence.tsv"
+grep -q '^SecureCustomProperties	WIX_DOWNGRADE_DETECTED;WIX_UPGRADE_DETECTED;URL;KEY;ORG;DEPARTMENT;LOCATION;BOOTSTRAP;REVOKE;CREDENTIALS$' "/work/$WORKDIR/telemetry/msi-property.tsv"
+grep -q '^MsiHiddenProperties	.*KEY.*CustomActionData' "/work/$WORKDIR/telemetry/msi-property.tsv"
+grep -q '^SetInstallAgentBootstrap	2099	InstallAgentBootstrap	install --bootstrap' "/work/$WORKDIR/telemetry/msi-customaction.tsv"
+grep -q '^SetInstallAgentProperties	2099	InstallAgentProperties	install --url' "/work/$WORKDIR/telemetry/msi-customaction.tsv"
+grep -q '^InstallAgentBootstrap	3090	mirvAgentExe	\[CustomActionData\]' "/work/$WORKDIR/telemetry/msi-customaction.tsv"
+grep -q '^InstallAgentProperties	3090	mirvAgentExe	\[CustomActionData\]' "/work/$WORKDIR/telemetry/msi-customaction.tsv"
+if grep -Eq '^(StopAgent|UninstallAgent).*	3154	' "/work/$WORKDIR/telemetry/msi-customaction.tsv"; then
+  echo "MSI uninstall custom action ignores failures" >&2
+  exit 1
+fi
+awk -F '\t' '
+  $1 == "SetInstallAgentBootstrap" { bset = $3 }
+  $1 == "InstallAgentBootstrap" { brun = $3 }
+  $1 == "SetInstallAgentProperties" { pset = $3 }
+  $1 == "InstallAgentProperties" { prun = $3 }
+  $1 == "StopAgent" { stop = $3 }
+  $1 == "UninstallAgentRevoke" { urev = $3 }
+  $1 == "UninstallAgentPreserve" { upres = $3 }
+  $1 == "RemoveFiles" { rm = $3 }
+  END {
+    if (bset < 1 || brun <= bset || pset < 1 || prun <= pset || stop < 1 || urev < 1 || upres < 1 || stop >= rm || urev >= rm || upres >= rm) exit 1
+  }' "/work/$WORKDIR/telemetry/msi-sequence.tsv"
+BUILDPACKAGES
+chmod 0755 "$repo/$work/e2e/build-packages.sh"
+docker run --rm -u 0:0 -e HOME=/work/.work -e WORKDIR="$work" -e UID_HOST="$uid_host" -e GID_HOST="$gid_host" \
+  -v "$repo:/work" -w /work "$AGENT_IMAGE" sh "/work/$work/e2e/build-packages.sh"
 for file in \
   "$work/packages/mirv-agent_0.5.0_amd64.deb" \
   "$work/packages/mirv-agent_0.5.0_arm64.deb" \

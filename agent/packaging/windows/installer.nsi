@@ -131,12 +131,28 @@ Section "Uninstall"
   SetShellVarContext all
   ${GetParameters} $R0
   ${GetOptions} $R0 "/REVOKE=" $ArgRevoke
-  ${If} $ArgRevoke != ""
-    nsExec::ExecToLog /OEM '"$INSTDIR\mirv-agent.exe" uninstall --credentials revoke --remove-binary'
+  ${IfNot} ${FileExists} "$INSTDIR\mirv-agent.exe"
+    nsExec::ExecToLog /OEM '"$SYSDIR\sc.exe" delete MirvAgent'
+    Pop $0
+    ${If} $0 != 0
+    ${AndIf} $0 != 1060
+      MessageBox MB_ICONSTOP "MIRV Agent uninstallation failed: cannot remove the MirvAgent service." /SD IDOK
+      SetErrorLevel $0
+      Abort
+    ${EndIf}
   ${Else}
-    nsExec::ExecToLog /OEM '"$INSTDIR\mirv-agent.exe" uninstall --credentials preserve --remove-binary'
+    ${If} $ArgRevoke != ""
+      nsExec::ExecToLog /OEM '"$INSTDIR\mirv-agent.exe" uninstall --credentials revoke --remove-binary'
+    ${Else}
+      nsExec::ExecToLog /OEM '"$INSTDIR\mirv-agent.exe" uninstall --credentials preserve --remove-binary'
+    ${EndIf}
+    Pop $0
+    ${If} $0 != 0
+      MessageBox MB_ICONSTOP "MIRV Agent uninstallation failed; service or local data may remain." /SD IDOK
+      SetErrorLevel $0
+      Abort
+    ${EndIf}
   ${EndIf}
-  Pop $0
   Delete "$INSTDIR\mirv-agent.exe"
   Delete "$INSTDIR\mirv-agent.exe.previous"
   Delete "$INSTDIR\uninstall.exe"

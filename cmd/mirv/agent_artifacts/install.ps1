@@ -214,7 +214,11 @@ if ($Uninstall) {
     & sc.exe delete MirvAgent | Out-Null
     if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 1060) { Fail "cannot remove MirvAgent service" }
   }
-  Write-Output "MIRV Agent uninstalled ($Credentials credentials)"
+  if ($Credentials -eq "revoke") {
+    Write-Output "MIRV Agent uninstalled (local credentials removed; server credential requires administrator revocation)"
+  } else {
+    Write-Output "MIRV Agent uninstalled (local credentials preserved)"
+  }
   exit 0
 }
 

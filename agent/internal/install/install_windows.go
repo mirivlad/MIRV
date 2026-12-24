@@ -219,11 +219,10 @@ func copyExecutableAtomic(source, destination string) error {
 	if err := temporary.Close(); err != nil {
 		return err
 	}
-	if err := os.Remove(destination); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	if err := os.Rename(temporaryPath, destination); err != nil {
-		return err
+	if err := atomicfile.Replace(temporaryPath, destination); err != nil {
+		if !atomicfile.Committed(err) {
+			return err
+		}
 	}
 	committed = true
 	return nil
@@ -252,6 +251,10 @@ func configureWindowsService(installedBinary, configPath string) error {
 		}
 		return nil
 	}
+	// LocalSystem is retained because the accepted #221 update helper runs
+	// under the service token, replaces the binary under ProgramFiles, and
+	// controls this service, while config/state ACLs remain SYSTEM/Administrators.
+	// An unprivileged split needs an explicitly approved ACL/helper design.
 	configuration := mgr.Config{
 		DisplayName:      "MIRV Agent",
 		Description:      "MIRV outbound inventory agent",

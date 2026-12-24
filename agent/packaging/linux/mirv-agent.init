@@ -39,6 +39,10 @@ stop() {
       sleep 1
       attempts=$((attempts + 1))
     done
+    if kill -0 "$pid" 2>/dev/null; then
+      echo "$NAME did not stop" >&2
+      return 1
+    fi
     rm -f "$PIDFILE"
   fi
 }

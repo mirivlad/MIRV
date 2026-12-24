@@ -146,7 +146,11 @@ func executeUninstall(arguments []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "agent uninstallation failed")
 		return exitRuntime
 	}
-	fmt.Fprintln(stderr, "MIRV Agent uninstalled")
+	if policy == install.CredentialsRevoke {
+		fmt.Fprintln(stderr, "MIRV Agent uninstalled (local credentials removed; server credential requires administrator revocation)")
+	} else {
+		fmt.Fprintln(stderr, "MIRV Agent uninstalled (local credentials preserved)")
+	}
 	return exitSuccess
 }
 

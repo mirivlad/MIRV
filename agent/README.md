@@ -146,7 +146,9 @@ Implemented:
   consumes the protected enrollment bootstrap (or fixed URL/key properties),
   preserves existing credentials on upgrade and starts the service; the
   `uninstall` command stops/removes the service and explicitly preserves or
-  revokes local credentials/state. The remote bootstrap installer verifies the
+  removes local credentials/state (local removal only; server credential
+  revocation remains the administrator API `POST /api/v1/agents/{id}/revoke`).
+  The remote bootstrap installer verifies the
   signed manifest before executing downloaded code and delegates to this
   native installer.
 

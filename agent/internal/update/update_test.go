@@ -52,6 +52,19 @@ func TestVersionComparison(t *testing.T) {
 	if !IsUpgrade("v0.5.0", "0.5.1") || !IsUpgrade("1.0.0-rc.1", "1.0.0") || IsUpgrade("1.0.0", "1.0.0-rc.1") {
 		t.Fatal("pre-release comparison failed")
 	}
+	if !IsUpgrade("1.0.0-rc.9", "1.0.0-rc.10") || IsUpgrade("1.0.0-rc.10", "1.0.0-rc.9") ||
+		IsUpgrade("1.0.0-rc.1", "1.0.0-rc.1") || IsUpgrade("1.0.0-rc.10", "1.0.0-rc.9") {
+		t.Fatal("numeric pre-release identifier ordering failed")
+	}
+	if !IsUpgrade("1.0.0-alpha", "1.0.0-alpha.1") || IsUpgrade("1.0.0-alpha.1", "1.0.0-alpha") {
+		t.Fatal("pre-release identifier set ordering failed")
+	}
+	if !IsUpgrade("1.0.0-1", "1.0.0-alpha") || IsUpgrade("1.0.0-alpha", "1.0.0-1") {
+		t.Fatal("numeric pre-release identifier must sort below alphanumeric")
+	}
+	if !IsUpgrade("1.0.0-2", "1.0.0-10") || IsUpgrade("1.0.0-10", "1.0.0-2") {
+		t.Fatal("numeric pre-release identifier ordering failed")
+	}
 	if IsUpgrade("bad", "1.0.0") || IsUpgrade("1.0.0", "bad") {
 		t.Fatal("invalid version accepted")
 	}

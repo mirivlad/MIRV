@@ -326,6 +326,20 @@ func TestAgentArtifactsAndScripts(t *testing.T) {
 	if !bytes.Contains(sh, []byte("--key")) || !bytes.Contains(ps, []byte("$Key")) {
 		t.Fatal("install scripts do not accept a one-time key")
 	}
+	if !bytes.Contains(sh, []byte("openssl pkeyutl -verify")) || !bytes.Contains(ps, []byte("Verify-Ed25519")) ||
+		!bytes.Contains(sh, []byte("mirv-agent-update-manifest-v1")) || !bytes.Contains(ps, []byte("mirv-agent-update-manifest-v1")) {
+		t.Fatal("install scripts do not verify the trusted manifest signature")
+	}
+	if bytes.Contains(sh, []byte("[Unit]")) || bytes.Contains(sh, []byte("BEGIN INIT INFO")) ||
+		bytes.Contains(ps, []byte("[Unit]")) {
+		t.Fatal("install scripts duplicate service templates")
+	}
+	if !bytes.Contains(sh, []byte("mirv-agent install")) && !bytes.Contains(sh, []byte("mirv-agent install --bootstrap")) {
+		// The binary format invokes the installed agent's fixed install command.
+		if !bytes.Contains(sh, []byte(" install --bootstrap ")) && !bytes.Contains(sh, []byte("/opt/mirv-agent/mirv-agent install")) {
+			t.Fatal("shell installer does not use the native install command")
+		}
+	}
 	if _, err := readAgentArtifactFile(cat, "1.0.0", "missing.bin", strings.Repeat("0", 64), 1); err == nil {
 		t.Fatal("unknown artifact accepted")
 	}

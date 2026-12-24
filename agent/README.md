@@ -10,10 +10,11 @@ and no remote activation through MirvMon.
 The authoritative protocol, API, schema, ACL, update and verification contract
 is [`docs/agent.md`](../docs/agent.md) with [ADR 0021](../docs/adr/0021-mirv-agent.md).
 The module implements the stage-3 scaffold, the stage-4 full host
-inventory collectors and snapshot v1 format, and the simplified request
-control plane (revised TMS #230), and signed updater/rollback implementation
-(stage 6); packaging/build pipelines and host acceptance checks remain
-separate gates.
+inventory collectors and snapshot v1 format, the simplified request
+control plane (revised TMS #230), signed updater/rollback implementation
+(stage 6), and universal Linux/Windows installer packaging (stage 8).
+Production signing/release automation, real host/VM acceptance and release
+remain separate gates (#225).
 
 ## Stage 3 and 4 scope
 
@@ -132,15 +133,22 @@ Implemented:
   key generation and manifest signing, and release builds can inject the
   production public keyring and floor with `-X` overrides.
 - Secret-safe health state and diagnostics redaction.
-- CLI: `run`, `check`, `once`, `enroll`, `collect`, `apply-update`, `version`;
-  offline signing tool `mirv-agentsign` (`keygen`, `public-key`, `sign`).
+- CLI: `run`, `check`, `once`, `enroll`, `collect`, `install`, `uninstall`,
+  `apply-update`, `version`; offline signing tool `mirv-agentsign` (`keygen`,
+  `public-key`, `sign`).
 - Linux service/updater templates: `packaging/linux/mirv-agent.service`
   (systemd), `mirv-agent-update.path`/`mirv-agent-update.service` (root
   oneshot watcher on the atomic `update-handoff` marker), and SysV
-  `mirv-agent.init`/`mirv-agent-updater.init`. Windows service hosting uses
-  SCM service name `MirvAgent`. The remote bootstrap installer installs the
-  product dirs/user, systemd or SysV units, enrollment config and starts the
-  service/watcher.
+  `mirv-agent.init`/`mirv-agent-updater.init`; the templates are embedded
+  into the binary as the single source for installers and packages. Windows
+  service hosting uses SCM service name `MirvAgent`. The native `install`
+  command creates the product dirs/user, installs the templates or service,
+  consumes the protected enrollment bootstrap (or fixed URL/key properties),
+  preserves existing credentials on upgrade and starts the service; the
+  `uninstall` command stops/removes the service and explicitly preserves or
+  revokes local credentials/state. The remote bootstrap installer verifies the
+  signed manifest before executing downloaded code and delegates to this
+  native installer.
 
 Explicitly absent: monitoring, metrics, website probes, service/process
 management, arbitrary shell execution, inbound listeners/ports, and MirvMon
@@ -202,7 +210,31 @@ The workflow job `agent-build` builds each artifact twice and compares them
 byte-for-byte before uploading. `.github/workflows/preview-release.yml` remains
 manual (`workflow_dispatch`) and is not triggered by branch pushes.
 
+Installer packages are built from the same reproducible binaries:
+
+```sh
+# Linux DEB/RPM (amd64 + arm64)
+agent/packaging/linux/build-packages.sh --version 0.5.0 --output dist \
+  --amd64 dist/mirv-agent-linux-amd64 --arm64 dist/mirv-agent-linux-arm64
+# Windows EXE (modern+legacy) and modern/legacy MSI
+agent/packaging/windows/build-packages.sh --version 0.5.0 --output dist \
+  --modern dist/mirv-agent-windows-amd64.exe \
+  --legacy dist/mirv-agent-windows-legacy-amd64.exe
+```
+
+Production signing, embedding into the server image and release publication
+belong to #225; no release is triggered by branch pushes.
+
 ## Tests
+
+The installer smoke test `tests/agent-installer-smoke.sh` builds test-signed
+artifacts, packages and runs isolated Linux containers covering signed-manifest
+verification (including a tampered-manifest negative check), binary/DEB/RPM
+install, upgrade, uninstall with credential preserve/revoke, preseed bootstrap
+0600, service account/health/first snapshot, and coexistence with MirvMon
+paths/services. The Windows PowerShell Ed25519 verifier is tested when `pwsh`
+is available; real Windows MSI/EXE/legacy runtime install and rollback remain
+a Windows VM acceptance gate.
 
 Unit tests cover config permissions (`0600`) and Windows ACL compilation,
 strict JSON decoding plus legacy `queue_limit` acceptance, atomic replacement

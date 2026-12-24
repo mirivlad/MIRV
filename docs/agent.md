@@ -2,10 +2,11 @@
 
 Status: stage 1 design approved in TMS #216; server foundation, simplified
 request control plane through migration 042 (revised TMS #230), agent
-collectors/control plane and signed self-update/rollback implementation are
-present in the working branch. Installer packaging, host/VM system tests,
-owner acceptance and release remain future gates; no release is published by
-this stage. The decision record is [ADR 0021](adr/0021-mirv-agent.md); TMS
+collectors/control plane, signed self-update/rollback (stage 6) and universal
+Linux/Windows installer packaging (stage 8, TMS #223) are present in the
+working branch. Production signing/release automation remains #225; host/VM
+system tests, owner acceptance and release remain future gates; no release is
+published by this stage. The decision record is [ADR 0021](adr/0021-mirv-agent.md); TMS
 #213 is the parent task and #215 is the technical project.
 
 This document is the single implementation contract for namespace, HTTP API,
@@ -523,9 +524,39 @@ Artifacts group (section 6):
   key_id, signature, published_at).
 - `GET /api/v1/mirv-agent/artifacts/install.sh` and `/install.ps1` — generic
   bootstrap scripts that accept `--url/--key/--org/--department/--location`
-  (or PowerShell parameters), verify the artifact checksum/size and pass the
-  signed release fields into enrollment verification by the installed agent;
-  they contain no embedded registration secret.
+  (or PowerShell parameters `-ServerUrl/-Key/-Org/-Department/-Location` and
+  MSI/EXE properties `URL/KEY/ORG/DEPARTMENT/LOCATION`), verify the trusted
+  Ed25519 manifest signature with a public key embedded in the script before
+  downloading or executing the artifact, verify the artifact checksum/size
+  and pass the signed release fields into enrollment verification by the
+  installed agent; they contain no embedded registration secret. The shell
+  script also supports `--uninstall` with explicit
+  `--preserve-credentials|--revoke-credentials`; the PowerShell script supports
+  `-Uninstall -Credentials preserve|revoke`. The shell verifier uses OpenSSL
+  Ed25519 (`pkeyutl -rawin`) with a stdlib-only Python 3 fallback for older
+  OpenSSL (for example Ubuntu 20.04 / Debian 11) and fails closed when neither
+  is available.
+- Linux packages: `agent/packaging/linux/build-packages.sh` builds DEB and RPM
+  for amd64/arm64. Both packages use `/etc/mirv-agent/bootstrap.json` (0600)
+  as the noninteractive preseed enrollment file; upgrade preserves existing
+  configuration/credentials, package removal preserves credentials, and DEB
+  purge or explicit `mirv-agent uninstall --credentials revoke` removes local
+  credentials/state. Service and init templates live only in
+  `agent/packaging/linux/` and are embedded into the agent binary (no duplicate
+  heredocs in install scripts).
+- Windows installers: `agent/packaging/windows/build-packages.sh` builds a
+  single NSIS EXE containing modern+legacy binaries (silent `/S`, choosing the
+  build by Windows version) and separate modern/legacy MSI packages (`/qn`,
+  properties `URL`, `KEY`, `ORG`, `DEPARTMENT`, `LOCATION`, `BOOTSTRAP`, and
+  `REVOKE=1`/`CREDENTIALS=revoke` for explicit credential removal). The
+  PowerShell script downloads the signed artifact, verifies its manifest
+  signature in managed code and writes the enrollment bootstrap with a
+  SYSTEM/Administrators ACL. Installers create `%ProgramFiles%\MIRV\Agent`,
+  `%ProgramData%\MIRV\Agent`, and service `MirvAgent`; the bootstrap file is
+  removed after enrollment. The Windows service currently runs under SCM
+  LocalSystem because the accepted #221 helper inherits the service token and
+  the protected ACL is SYSTEM/Administrators only; a separate unprivileged
+  service/privileged-helper split remains a Windows runtime acceptance gate.
 - `GET /api/v1/mirv-agent/artifacts/{version}/{artifact}` — allowlisted
   immutable installers/packages (DEB/RPM/MSI/EXE/binary) with `sha256`/size
   checks; no directory traversal, no arbitrary file serving, rate limited.
@@ -576,13 +607,12 @@ added explicitly before implementation and tested for existing tokens.
 
 ## 6. Artifacts and signed updates
 
-- CI builds `agent/` as a separate module, packages Linux DEB/RPM/shell and
-  Windows EXE/MSI (including mandatory legacy Windows build), creates
-  `manifest.json` with per-artifact version/os/arch/sha256/size/min_version
-  and embeds immutable artifacts + public verification keys into the MIRV
-  image (or mounts a versioned volume; embedding is required for
-  reproducibility). No private signing key is in the image, database or
-  server.
+- CI builds `agent/` as a separate module and provides packaging build scripts
+  for Linux DEB/RPM/shell and Windows EXE/MSI (including mandatory legacy
+  Windows build); `manifest.json` carries per-artifact
+  version/os/arch/sha256/size/min_version and immutable artifacts + public
+  verification keys are embedded into the MIRV image in the release/signing
+  gate (#225). The default repository catalog remains empty and fail-closed.
 - The manifest is signed with Ed25519 in CI/offline custody. Signature
   format and canonicalization are versioned and tested (`mirv-agent-update-
   manifest-v1`, length-prefixed fields including `key_id`; signature and
@@ -1064,8 +1094,12 @@ before an agent release.
   duplicates/races, no automatic Inventory changes, backup/restore with
   non-empty agent data.
 - System/e2e: Linux DEB/RPM/shell install-upgrade-uninstall in isolated
-  VM/container; Windows MSI/EXE silent install/service/update/rollback (CI/VM
-  including legacy build); joint install with MirvMon Agent on one host;
+  VM/container (`tests/agent-installer-smoke.sh` covers binary/DEB/RPM with
+  test-signed manifests, negative signature, preseed 0600, service user,
+  first snapshot, preserve/revoke uninstall and MirvMon path/service
+  coexistence); Windows MSI/EXE silent install/service/update/rollback
+  (CI/VM including legacy build, real Windows VM remains a release gate);
+  joint install with MirvMon Agent on one host;
   server outage redelivery of the current snapshot without duplicates; first
   snapshot after enroll; bulk request/cancel; rotate/revoke; signed
   update good/bad; rollback; offline JSON import; matching/manual resolve/

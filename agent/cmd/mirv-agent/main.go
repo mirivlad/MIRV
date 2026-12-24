@@ -22,6 +22,7 @@ import (
 	"github.com/mirivlad/MIRV/agent/internal/config"
 	"github.com/mirivlad/MIRV/agent/internal/diagnostic"
 	"github.com/mirivlad/MIRV/agent/internal/enroll"
+	"github.com/mirivlad/MIRV/agent/internal/install"
 	"github.com/mirivlad/MIRV/agent/internal/protocol"
 	"github.com/mirivlad/MIRV/agent/internal/runner"
 	"github.com/mirivlad/MIRV/agent/internal/snapshot"
@@ -51,7 +52,7 @@ var (
 
 func execute(arguments []string, stdout, stderr io.Writer) int {
 	if len(arguments) == 0 {
-		fmt.Fprintln(stderr, "usage: mirv-agent <run|check|once|enroll|collect|apply-update|version>")
+		fmt.Fprintln(stderr, "usage: mirv-agent <run|check|once|enroll|collect|install|uninstall|apply-update|version>")
 		return exitInvalid
 	}
 	switch arguments[0] {
@@ -62,6 +63,10 @@ func execute(arguments []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, "%s %s %s %s/%s %s\n", buildinfo.Version, buildinfo.Commit, buildinfo.BuildTime, runtime.GOOS, runtime.GOARCH, buildinfo.Artifact)
 		return exitSuccess
+	case "install":
+		return executeInstall(arguments[1:], stderr)
+	case "uninstall":
+		return executeUninstall(arguments[1:], stderr)
 	case "enroll":
 		return executeEnroll(arguments[1:], stderr)
 	case "collect":
@@ -76,6 +81,73 @@ func execute(arguments []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "unknown command")
 		return exitInvalid
 	}
+}
+
+func executeInstall(arguments []string, stderr io.Writer) int {
+	flags := flag.NewFlagSet("install", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	bootstrapPath := flags.String("bootstrap", "", "protected enrollment bootstrap file")
+	serverURL := flags.String("url", "", "server origin URL")
+	registrationKey := flags.String("key", "", "one-time registration key")
+	orgID := flags.String("org", "", "organization UUID binding")
+	departmentID := flags.String("department", "", "department UUID binding")
+	locationID := flags.String("location", "", "location UUID binding")
+	configPath := flags.String("config", "", "installed configuration path override")
+	queuePath := flags.String("queue-path", "", "durable queue path override")
+	noStart := flags.Bool("no-start", false, "configure without starting the service")
+	if err := flags.Parse(arguments); err != nil || flags.NArg() != 0 {
+		fmt.Fprintln(stderr, "invalid install arguments")
+		return exitInvalid
+	}
+	if err := install.Install(context.Background(), install.Options{
+		BootstrapPath: *bootstrapPath,
+		ServerURL:     *serverURL,
+		Key:           *registrationKey,
+		OrgID:         *orgID,
+		DepartmentID:  *departmentID,
+		LocationID:    *locationID,
+		ConfigPath:    *configPath,
+		QueuePath:     *queuePath,
+		NoStart:       *noStart,
+	}); err != nil {
+		fmt.Fprintln(stderr, "agent installation failed")
+		return exitRuntime
+	}
+	fmt.Fprintln(stderr, "MIRV Agent installed")
+	return exitSuccess
+}
+
+func executeUninstall(arguments []string, stderr io.Writer) int {
+	flags := flag.NewFlagSet("uninstall", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	credentials := flags.String("credentials", string(install.CredentialsPreserve), "preserve or revoke local credentials")
+	preserve := flags.Bool("preserve-credentials", false, "preserve local credentials and state")
+	revoke := flags.Bool("revoke-credentials", false, "revoke (remove) local credentials and state")
+	configPath := flags.String("config", "", "installed configuration path override")
+	queuePath := flags.String("queue-path", "", "durable queue path override")
+	removeBinary := flags.Bool("remove-binary", false, "remove the installed agent binary")
+	if err := flags.Parse(arguments); err != nil || flags.NArg() != 0 || (*preserve && *revoke) {
+		fmt.Fprintln(stderr, "invalid uninstall arguments")
+		return exitInvalid
+	}
+	policy := install.CredentialsPolicy(*credentials)
+	if *preserve {
+		policy = install.CredentialsPreserve
+	}
+	if *revoke {
+		policy = install.CredentialsRevoke
+	}
+	if err := install.Uninstall(context.Background(), install.Options{
+		Credentials:  policy,
+		ConfigPath:   *configPath,
+		QueuePath:    *queuePath,
+		RemoveBinary: *removeBinary,
+	}); err != nil {
+		fmt.Fprintln(stderr, "agent uninstallation failed")
+		return exitRuntime
+	}
+	fmt.Fprintln(stderr, "MIRV Agent uninstalled")
+	return exitSuccess
 }
 
 func executeEnroll(arguments []string, stderr io.Writer) int {

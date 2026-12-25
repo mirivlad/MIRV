@@ -6,7 +6,7 @@ collectors/control plane, signed self-update/rollback (stage 6), universal
 Linux/Windows installer packaging (stage 8, TMS #223), the authenticated
 admin browser UI (stage 9, TMS #224) and Inventory matching/manual resolution/
 primary inventory/discrepancy history/stock suggestions (stage 7, TMS #222,
-migrations 044–046) are present in the working branch. Production signing/release automation remains
+migrations 044–047) are present in the working branch. Production signing/release automation remains
 #225; host/VM system tests, owner acceptance and release remain future gates;
 no release is published by this stage. The decision record is
 [ADR 0021](adr/0021-mirv-agent.md); TMS #213 is the parent task and #215 is
@@ -620,7 +620,8 @@ error_message, timestamps and version.
   and current `last_snapshot_id`.
 - `GET /api/v1/agents/discovered/{id}` — identifiers with strength
   `strong|weak`, normalized facts, source snapshot metadata, candidate
-  matches, discrepancies and stock suggestions.
+  matches, discrepancies, stock suggestions and composition reconciliation
+  suggestions.
 - `POST /api/v1/agents/discovered/{id}/match` — `{action:
   "link_existing"|"create_asset"|"ignore"|"unlink", asset_id?,
   request_key, version}`. `link_existing` requires an accessible active asset
@@ -651,6 +652,16 @@ error_message, timestamps and version.
   version/request key, links the created component card to the observation
   (and host when a matched device exists), and is idempotent on replay; no
   automatic stock movement or allocation happens without confirmation.
+- `GET /api/v1/agents/inventory-suggestions?org_id=&status=&offset=` and
+  `POST /api/v1/agents/inventory-suggestions/{id}/resolve` (`request_key`,
+  version, `action: confirm|reject`) — persisted reconciliation proposals for
+  observed composition (`install_asset`, `move_component`,
+  `accept_component`, `remove_component`). Suggestions refresh on changed
+  snapshots (same reason keeps the row; vanished basis becomes `stale`), and
+  only explicit confirmation invokes existing Inventory lifecycle/primary or
+  stock transactions after rechecking source/target/identifiers/versions;
+  stale/rejected/confirmed decisions are persisted and audited without
+  automatic Inventory movement.
 - Inventory ACL/archive/transfer/purge is enforced live: matches to archived,
   transferred or deleted assets are removed by the Inventory asset trigger and
   hidden from observation responses; cross-tenant users never receive asset
@@ -747,10 +758,12 @@ MCP shares the authorized service layer and audit, requires explicit
 uses request keys/versions and returns no secret values. v1 read tools:
 `list_agents`, `get_agent`, `list_agent_history`, `list_agent_requests`,
 `list_registration_keys` (metadata only), `list_schedules`, `list_discovered`,
-`list_discrepancies`, `list_stock_suggestions`, `get_agent_policy`.
+`list_discrepancies`, `list_stock_suggestions`, `list_inventory_suggestions`,
+`get_agent_policy`.
 Permitted write tools: `write_schedule`, `write_group`, `create_agent_request`,
 `bulk_agent_request`, `cancel_agent_request`, `resolve_discovered_match`,
-`resolve_discrepancy`, `resolve_stock_suggestion` (only where the MCP
+`resolve_discrepancy`, `resolve_stock_suggestion`,
+`resolve_inventory_suggestion` (only where the MCP
 credential has write scope and the user has write role), `write_agent_policy`.
 Explicitly excluded from MCP: creating or revealing registration-key secrets,
 rotating or revealing individual credentials, reading/exporting raw snapshot
@@ -801,8 +814,9 @@ endpoints in `web/src/Agents.tsx`, `AgentKeys.tsx`, `AgentSchedules.tsx`,
   ambiguous/conflict/manual link to existing asset, explicit unrecorded card
   create, ignore/unlink, identifiers with strong/weak strength, candidate
   matches, discrepancy and suggestion detail, organization auto-create policy
-  (owner/admin only, off by default), discrepancy acknowledge/ignore/reopen
-  and stock suggestion confirm/reject; confirm uses the Inventory lifecycle
+  (owner/admin only, off by default), discrepancy acknowledge/ignore/reopen,
+  composition reconciliation proposal confirm/reject and stock suggestion
+  confirm/reject; confirms use the Inventory lifecycle
   and shows explicit feedback. Viewer writes are hidden; no global
   organization selector is introduced.
 
@@ -1158,6 +1172,21 @@ Core tables and invariants:
   (no automatic movement/duplicates), target-PC binding recheck in
   `stock_suggestion_resolve`, and manual host rebind mismatch detection
   (`accounting` discrepancy and component conflict; Inventory unchanged).
+- **047 `agent_composition_reconciliation`**: owner clarification 26.12.
+  Adds `inventory_suggestions(id, org_id, system_observation_id,
+  component_observation_id, operation 'install_asset|move_component|
+  accept_component|remove_component', asset_id, source_host_id,
+  target_host_id, reason_key, status 'suggested|confirmed|rejected|stale',
+  details, version, timestamps, resolved_by)`, RLS deny and API
+  list/resolve. Reconciler runs after snapshots and matches: existing host
+  binding by strong IDs; standalone/other-PC component proposals; stock match
+  stays with existing stock suggestion (confirmed extract+install); unknown
+  component proposes accounting acceptance; missing child proposes dismount to
+  warehouse, suppressed/deduplicated when another PC observes the component and
+  proposes move. Confirmation calls existing `mirv_inv.lifecycle` /
+  `stock_write` / `primary_inventory`, rechecks source, destination,
+  identifiers, facts and current versions, stales on mismatch and records
+  audit; repeated snapshots update in place or stale withdrawn bases.
 - `observations(id, org_id, agent_id, snapshot_id, last_snapshot_id,
   identity_key, entity_kind, facts jsonb,
   match_state 'unmatched|matched|ambiguous|conflict|ignored', manual_action
@@ -1174,10 +1203,11 @@ Core tables and invariants:
   archive/transfer/disposition/delete.
 - `discrepancies(id, org_id, observation_id, asset_id, snapshot_id, kind,
   severity, details jsonb, status 'open|acknowledged|ignored', version,
-  timestamps, resolved_by)` and `stock_suggestions(id, org_id,
+  timestamps, resolved_by)`, `stock_suggestions(id, org_id,
   observation_id, serial_normalized, candidate_asset_id/stock_item_id,
   status 'suggested|confirmed|rejected|stale', version, timestamps,
-  resolved_by)`. Neither table has cascading deletes into Inventory.
+  resolved_by)` and `inventory_suggestions(...)` above. None has cascading
+  deletes into Inventory; asset references are nullable.
 - `agent_policies(org_id PRIMARY KEY, auto_create_unrecorded boolean default
   false, retention_days integer default 365 check 1..3650, version,
   updated_by/at)`; `retention_days` is retained for API compatibility but

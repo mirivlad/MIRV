@@ -441,6 +441,7 @@ func (s *identity) mcpServer(write bool) *mcp.Server {
 	mcpAdd[mcpAgentDiscovered](s, server, "list_discovered", "agent.discovered", "List discovered observations in one organization.", false)
 	mcpAdd[mcpAgentStatusList](s, server, "list_discrepancies", "agent.discrepancies", "List observation/inventory discrepancies in one organization.", false)
 	mcpAdd[mcpAgentStatusList](s, server, "list_stock_suggestions", "agent.stock_suggestions", "List stock suggestions in one organization.", false)
+	mcpAdd[mcpAgentStatusList](s, server, "list_inventory_suggestions", "agent.inventory_suggestions", "List composition reconciliation suggestions for Inventory lifecycle operations in one organization.", false)
 	mcpAdd[mcpAgentOrg](s, server, "get_agent_policy", "agent.policy_get", "Read agent auto-create and retention policy for one organization.", false)
 	if write {
 		mcpAdd[mcpLinkWrite](s, server, "write_asset_link", "inventory.link_write", "Add or remove software/device or Runbook link. Use current source version, target asset version if applicable, and request key.", true)
@@ -462,6 +463,7 @@ func (s *identity) mcpServer(write bool) *mcp.Server {
 		mcpAdd[mcpAgentDiscoveredMatch](s, server, "resolve_discovered_match", "agent.discovered_match", "Link, create, ignore or unlink a discovered observation without cascading Inventory changes.", true)
 		mcpAdd[mcpAgentResolve](s, server, "resolve_discrepancy", "agent.discrepancy_resolve", "Acknowledge, ignore or reopen an agent discrepancy.", true)
 		mcpAdd[mcpAgentResolve](s, server, "resolve_stock_suggestion", "agent.stock_suggestion_resolve", "Confirm or reject an agent stock suggestion without automatic movement.", true)
+		mcpAdd[mcpAgentResolve](s, server, "resolve_inventory_suggestion", "agent.inventory_suggestion_resolve", "Confirm or reject a composition reconciliation suggestion using the existing Inventory lifecycle transaction.", true)
 		mcpAdd[mcpAgentPolicyWrite](s, server, "write_agent_policy", "agent.policy_put", "Update agent auto-create and retention policy for one organization.", true)
 	}
 	return server

@@ -9,8 +9,9 @@ type Match={id:string;asset_id:string|null;asset_name?:string;match_type:string;
 type Candidate={asset_id:string;name:string;inventory_number?:string;serial_number?:string;accounting?:string};
 type Disc={id:string;org_id:string;observation_id:string;asset_id?:string|null;asset_name?:string|null;kind:string;severity:string;status:string;details:Record<string,unknown>;version:number;created_at:string;hostname?:string;component?:string};
 type Sugg={id:string;org_id:string;observation_id:string;serial_normalized:string;candidate_asset_id?:string|null;candidate_asset_name?:string|null;candidate_stock_item_id?:string|null;candidate_stock_item_name?:string|null;candidate_quantity?:string|null;status:string;version:number;details:Record<string,unknown>;hostname?:string;component?:string};
+type InvSugg={id:string;org_id:string;system_observation_id:string;component_observation_id?:string|null;operation:'install_asset'|'move_component'|'accept_component'|'remove_component';asset_id?:string|null;asset_name?:string|null;asset_serial_number?:string|null;source_host_id?:string|null;source_host_name?:string|null;target_host_id?:string|null;target_host_name?:string|null;status:string;version:number;details:Record<string,unknown>;created_at:string;updated_at:string};
 type Row={id:string;org_id:string;entity_kind:string;source:string;agent_id:string|null;snapshot_id:string;hostname:string;facts:Record<string,unknown>;match_state:string;manual_action?:string;primary_adopted_at?:string|null;primary_adopted?:boolean;version:number;first_seen_at:string;last_seen_at:string;identifiers:Ident[];strong_identifiers:Ident[];candidate_asset_ids:string[];matches:Match[]};
-type Detail=Row&{source:string;snapshot_collected_at?:string;snapshot_received_at?:string;snapshot_sample_id?:string;candidates:Candidate[];discrepancies:Disc[];stock_suggestions:Sugg[]};
+type Detail=Row&{source:string;snapshot_collected_at?:string;snapshot_received_at?:string;snapshot_sample_id?:string;candidates:Candidate[];discrepancies:Disc[];stock_suggestions:Sugg[];inventory_suggestions:InvSugg[]};
 type Policy={org_id:string;auto_create_unrecorded:boolean;retention_days:number;version:number;role?:string};
 
 const labels={
@@ -30,6 +31,8 @@ const labels={
  stockSuggestions:'Предложения склада',suggHint:'Подтверждение использует существующую транзакцию Inventory lifecycle (extract из партии) и не меняет склад автоматически.',
  suggStatus:'Статус предложения',suggested:'Предложение',confirmed:'Подтверждено',rejected:'Отклонено',stale:'Устарело',
  confirmSugg:'Подтвердить',rejectSugg:'Отклонить',noSugg:'Предложений склада нет',suggResolved:'Предложение обновлено',noStockCandidate:'Нет подходящей складской позиции для подтверждения',
+ inventorySuggestions:'Сверка состава с учётом',invSuggHint:'Предложения используют штатные операции Inventory lifecycle/stock и меняют учёт только после подтверждения. Повторный снимок актуализирует предложения, исчезнувшее основание аннулирует их.',invResolved:'Предложение сверки обновлено',noInvSugg:'Предложений сверки нет',
+ inv_install_asset:'Установить самостоятельный актив',inv_move_component:'Переместить из другого ПК',inv_accept_component:'Принять на учёт',inv_remove_component:'Демонтировать на склад',invSource:'Откуда',invTarget:'Куда',invAsset:'Актив',
  policy:'Политика организации',autoCreate:'Автосоздание карточки unrecorded',savePolicy:'Сохранить политику',policySaved:'Политика сохранена',
  policyHint:'По умолчанию выключено. Включение разрешает создавать unrecorded-карточки ПК и привязанные комплектующие (первичная инвентаризация) для новых систем с сильными идентификаторами и повторной проверкой; склад не требуется.',
  noPolicyOrgs:'Нет доступных организаций',needWrite:'Только владелец или администратор организации может менять политику.',policyReadOnly:'Только чтение',
@@ -51,6 +54,8 @@ const labels={
  stockSuggestions:'Stock suggestions',suggHint:'Confirmation reuses the existing Inventory lifecycle transaction (extract from a lot); the warehouse is never changed automatically.',
  suggStatus:'Suggestion status',suggested:'Suggested',confirmed:'Confirmed',rejected:'Rejected',stale:'Stale',
  confirmSugg:'Confirm',rejectSugg:'Reject',noSugg:'No stock suggestions',suggResolved:'Suggestion updated',noStockCandidate:'No matching stock item is available for confirmation',
+ inventorySuggestions:'Composition reconciliation',invSuggHint:'Proposals use standard Inventory lifecycle/stock operations and change accounting only after confirmation. A new snapshot refreshes proposals and stales vanished reasons.',invResolved:'Reconciliation suggestion updated',noInvSugg:'No reconciliation suggestions',
+ inv_install_asset:'Install standalone asset',inv_move_component:'Move from another PC',inv_accept_component:'Accept into accounting',inv_remove_component:'Dismount to warehouse',invSource:'From',invTarget:'To',invAsset:'Asset',
  policy:'Organization policy',autoCreate:'Auto-create unrecorded card',savePolicy:'Save policy',policySaved:'Policy saved',
  policyHint:'Off by default. When enabled, unrecorded PC cards and attached components (primary inventory) are created only for new systems with strong identifiers and a recheck; no stock is required.',
  noPolicyOrgs:'No accessible organizations',needWrite:'Only an organization owner or administrator can change the policy.',policyReadOnly:'Read only',
@@ -143,6 +148,15 @@ export function AgentDiscovered({api,orgs,lang,onSessionLost}:{api:Api;orgs:Org[
   try{await api('/agents/stock-suggestions/'+id+'/resolve',{action,version:row.version,request_key:newKey()});setSuggNotice(t.suggResolved);await reloadAll()}
   catch(e){if(errCode(e)==='unauthenticated'){onSessionLost();return}await reloadAll();setSuggError(e)}
  }
+ async function resolveInv(id:string,action:'confirm'|'reject'){
+  if(!detail)return;const row=detail.inventory_suggestions?.find(g=>g.id===id);if(!row)return;
+  setActionBusy(true);setActionError(null);setNotice('');
+  try{
+   await api('/agents/inventory-suggestions/'+id+'/resolve',{action,version:row.version,request_key:newKey()});
+   const fresh=await api<Detail>('/agents/discovered/'+detail.id);setDetail(fresh);setNotice(t.invResolved);await reloadAll();
+  }catch(e){if(errCode(e)==='unauthenticated'){onSessionLost();return}try{const fresh=await api<Detail>('/agents/discovered/'+detail.id);setDetail(fresh)}catch{}setActionError(e)}
+  finally{setActionBusy(false)}
+ }
  const matchLabel=(s:string)=>t[s as keyof typeof t] as string;
  const sourceLabel=(s:string)=>s==='offline'?t.source_offline:t.source_agent;
  const targetOrgs=org?orgs.filter(o=>o.id===org):orgs;
@@ -220,6 +234,12 @@ export function AgentDiscovered({api,orgs,lang,onSessionLost}:{api:Api;orgs:Org[
     </form>}
     {detail.discrepancies.length>0&&<section><h3>{t.discrepancies}</h3><div className="agent-list">
      {detail.discrepancies.map(d=><div className="agent-list-item" key={d.id}><span>{d.kind} · <Pill state={d.status} label={t[d.status as keyof typeof t] as string}/></span><span className="muted">{d.status}</span></div>)}
+    </div></section>}
+    {detail.inventory_suggestions.length>0&&<section><h3>{t.inventorySuggestions}</h3><p className="muted">{t.invSuggHint}</p><div className="agent-list">
+     {detail.inventory_suggestions.map(g=><div className="agent-list-item" key={g.id} data-inventory-suggestion-id={g.id}>
+      <span><strong>{t[('inv_'+g.operation) as keyof typeof t] as string}</strong>{g.asset_name?` · ${t.invAsset}: ${g.asset_name}${g.asset_serial_number?` (${g.asset_serial_number})`:''}`:''}{g.source_host_name?` · ${t.invSource}: ${g.source_host_name}`:''}{g.target_host_name?` · ${t.invTarget}: ${g.target_host_name}`:''}</span>
+      <span className="agent-row-actions"><Pill state={g.status} label={t[g.status as keyof typeof t] as string}/>{g.status==='suggested'&&isWriter(orgById(orgs,detail.org_id))&&<><button type="button" className="secondary" disabled={actionBusy} data-inv-confirm={g.id} onClick={()=>void resolveInv(g.id,'confirm')}>{t.confirmSugg}</button><button type="button" disabled={actionBusy} data-inv-reject={g.id} onClick={()=>void resolveInv(g.id,'reject')}>{t.rejectSugg}</button></>}</span>
+     </div>)}
     </div></section>}
     {detail.stock_suggestions.length>0&&<section><h3>{t.stockSuggestions}</h3><div className="agent-list">
      {detail.stock_suggestions.map(g=><div className="agent-list-item" key={g.id}><span className="agent-mono">{g.serial_normalized}</span><Pill state={g.status} label={t[g.status as keyof typeof t] as string}/></div>)}

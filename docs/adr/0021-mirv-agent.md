@@ -213,11 +213,11 @@ update source.
   and the #222 discovered-device/matching/stock design. The stage 9 production
   admin UI in `web/` implements agents, registration keys, installation,
   schedules, addressed requests, offline JSON import, changed-state raw
-  snapshot list/section/JSON/download and (TMS #222, migrations 044–046)
+  snapshot list/section/JSON/download and (TMS #222, migrations 044–047)
   discovered-device matching, primary inventory of host/components, manual
   resolution, discrepancies, organization policy and strict stale-checked
-  stock suggestions (the snapshot-retention setting is removed per owner
-  decision 25.12). Both
+  stock suggestions plus persisted composition reconciliation proposals
+  (the snapshot-retention setting is removed per owner decision 25.12). Both
   follow desktop/mobile, light/dark, keyboard/a11y, empty/loading/error
   states, RU/EN, local per-module organization filters defaulting to all
   accessible organizations, no global organization selector and no duplicate

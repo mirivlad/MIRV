@@ -481,3 +481,63 @@ func (s *identity) agentImport(w http.ResponseWriter, r *http.Request) {
 	}
 	jsonResponse(w, status, out)
 }
+func (s *identity) agentInventorySuggestionsList(w http.ResponseWriter, r *http.Request) {
+	_, digest, ok := s.session(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	org, validOrg := optQueryUUID(q.Get("org_id"))
+	offset, validOffset := queryOffsetValid(q.Get("offset"))
+	status := q.Get("status")
+	validStatus := status == "" || status == "suggested" || status == "confirmed" || status == "rejected" || status == "stale"
+	if !validOrg || !validOffset || !validStatus {
+		failure(w, 400, "invalid_input")
+		return
+	}
+	var out json.RawMessage
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.inventory_suggestions_list($1,$2::uuid,$3,$4)",
+		digest, org, status, offset).Scan(&out); err != nil {
+		kbError(w, err)
+		return
+	}
+	jsonResponse(w, 200, out)
+}
+
+func (s *identity) agentInventorySuggestionResolve(w http.ResponseWriter, r *http.Request) {
+	if !s.mutation(w, r) {
+		return
+	}
+	_, digest, ok := s.session(w, r)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	var in agentResolveInput
+	if !agentDecodeJSON(w, r, &in, 8192) {
+		return
+	}
+	version := 0
+	if in.Version != nil {
+		version = *in.Version
+	}
+	if !orgIDPattern.MatchString(id) || (in.Action != "confirm" && in.Action != "reject") ||
+		!agentRequestKey(in.RequestKey) || version < 0 || version > 2147483646 {
+		failure(w, 400, "invalid_input")
+		return
+	}
+	var out json.RawMessage
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.inventory_suggestion_resolve($1,$2::uuid,$3,$4,$5)",
+		digest, id, in.Action, in.RequestKey, version).Scan(&out); err != nil {
+		kbError(w, err)
+		return
+	}
+	var result struct {
+		Status string `json:"status"`
+	}
+	if json.Unmarshal(out, &result) == nil && result.Status == "stale" {
+		failure(w, 409, "lifecycle_conflict")
+		return
+	}
+	jsonResponse(w, 200, out)
+}

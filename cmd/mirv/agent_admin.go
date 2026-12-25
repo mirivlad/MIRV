@@ -112,6 +112,13 @@ func (s *identity) agentAdminDispatch(w http.ResponseWriter, r *http.Request) {
 			}
 			notFound()
 			return
+		case "inventory-suggestions":
+			if method == "GET" {
+				s.agentInventorySuggestionsList(w, r)
+				return
+			}
+			notFound()
+			return
 		case "import":
 			if method == "POST" {
 				s.agentImport(w, r)
@@ -229,6 +236,12 @@ func (s *identity) agentAdminDispatch(w http.ResponseWriter, r *http.Request) {
 		if len(segs) == 3 && segs[2] == "resolve" && method == "POST" {
 			r.SetPathValue("id", segs[1])
 			s.agentStockSuggestionResolve(w, r)
+			return
+		}
+	case "inventory-suggestions":
+		if len(segs) == 3 && segs[2] == "resolve" && method == "POST" {
+			r.SetPathValue("id", segs[1])
+			s.agentInventorySuggestionResolve(w, r)
 			return
 		}
 	case "import":

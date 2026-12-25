@@ -92,22 +92,25 @@ kind asset/runbook, action add/remove, and request_key for mutation. Both source
 and target scope must allow access; standalone Runbooks require outside scope.
 Vault links (even labels) are deliberately excluded from MCP.
 
-## Agent tools (035–046)
+## Agent tools (035–047)
 
 Agent tools require an explicit organization UUID and intersect the token
 scope with current membership role. Read-only tools: list_agents, get_agent,
 list_agent_history, list_agent_requests, list_registration_keys,
-list_schedules, list_discovered, list_discrepancies, list_stock_suggestions,
+list_schedules, list_discovered, list_discrepancies, list_stock_suggestions, list_inventory_suggestions,
 get_agent_policy. Write tools: write_schedule, write_group,
 create_agent_request, bulk_agent_request, cancel_agent_request,
-resolve_discovered_match, resolve_discrepancy, resolve_stock_suggestion,
+resolve_discovered_match, resolve_discrepancy, resolve_stock_suggestion, resolve_inventory_suggestion,
 write_agent_policy. Requests use the fixed server request kinds and bounded
 payloads; cancellation is a request, not an immediate remote command. Matching,
 discrepancy and stock-suggestion decisions never cascade Inventory changes;
 primary inventory host/component creation is audited as system for automatic
 policy actions and as the real user for manual acceptance;
 confirmed stock suggestions call the existing Inventory lifecycle extract
-transaction with request-key replay and manual confirmation.
+transaction with request-key replay and manual confirmation; confirmed
+composition reconciliation proposals call the existing Inventory lifecycle,
+stock or primary-inventory transactions after current source/target/version
+and identifier rechecks.
 Registration-key metadata is readable but key creation, rotation and secret
 values are not available through MCP. Agent credentials, digests, snapshot
 payloads and audit details are never returned. Policy `retention_days` is

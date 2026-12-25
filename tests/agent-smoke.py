@@ -539,8 +539,8 @@ def mcp_init(tok):
     assert x["result"]["serverInfo"]["name"]=="M.I.R.V. Runbooks"
     rpc(tok,"notifications/initialized",status=202,ident=None)
 for entry in (ro,rw): mcp_init(entry["token"])
-assert len(rpc(ro["token"],"tools/list")["result"]["tools"])==24
-assert len(rpc(rw["token"],"tools/list")["result"]["tools"])==44
+assert len(rpc(ro["token"],"tools/list")["result"]["tools"])==25
+assert len(rpc(rw["token"],"tools/list")["result"]["tools"])==46
 rt=ro["token"]; wt=rw["token"]
 ls=mcp_call(rt,"list_agents",{"org_id":orgA})
 assert {x["id"] for x in ls}>={agent1,agent2}

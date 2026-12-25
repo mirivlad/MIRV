@@ -154,7 +154,7 @@ test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.agent_events t WHERE to_js
 test "$(owner_sql -c "SELECT count(*) FROM mirv_auth.integration_audit t WHERE to_jsonb(t)::text ~ '(mirvk_|mirva_)'")" = 0
 test "$(owner_sql -c "SELECT count(*) FROM mirv.audit_events t WHERE to_jsonb(t)::text ~ '(mirvk_|mirva_)'")" = 0
 echo 'PASS: agent secrets stored only as SHA-256 digests, absent from audit and event payloads'
-for action in agent.registration_key.create agent.registration_key.revoke agent.request.create agent.request.cancel agent.request.bulk agent.request.cancel_bulk agent.group.create agent.group.update agent.group.member.add agent.group.delete agent.schedule.create agent.schedule.update agent.schedule.delete agent.policy.update agent.revoke agent.credential.rotate agent.archive agent.restore agent.import agent.discovered.create_asset agent.discovered.ignore agent.discovered.link_existing agent.discovered.unlink agent.discrepancy.acknowledge agent.stock_suggestion.reject; do
+for action in agent.registration_key.create agent.registration_key.revoke agent.request.create agent.request.cancel agent.request.bulk agent.request.cancel_bulk agent.group.create agent.group.update agent.group.member.add agent.group.delete agent.schedule.create agent.schedule.update agent.schedule.delete agent.policy.update agent.revoke agent.credential.rotate agent.archive agent.restore agent.import agent.discovered.create_asset agent.discovered.ignore agent.discovered.link_existing agent.discovered.unlink agent.discrepancy.acknowledge agent.stock_suggestion.reject agent.inventory_suggestion.confirm agent.inventory_suggestion.reject agent.inventory_suggestion.stale; do
   test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.agent_audit_events WHERE action='$action'")" -gt 0
   test "$(owner_sql -c "SELECT count(*) FROM mirv.audit_events WHERE action='$action'")" -gt 0
 done
@@ -201,9 +201,11 @@ test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.observations WHERE org_id=
 echo 'PASS: snapshot history and compact delivery receipts are retained for the agent lifetime despite age and retention_days'
 rm -f "$MIRV_AGENT_SMOKE_STATE"
 unset MIRV_AGENT_SMOKE_STATE
+owner_sql -c "DELETE FROM mirv_agent.agent_rate_limits"
 owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
 node web/agents-smoke.mjs
 if [[ "${MIRV_FIREFOX_SMOKE:-0}" = 1 ]]; then
+  owner_sql -c "DELETE FROM mirv_agent.agent_rate_limits"
   owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
   MIRV_AGENT_ENGINE=firefox node web/agents-smoke.mjs
 fi

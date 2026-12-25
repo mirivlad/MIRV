@@ -181,7 +181,8 @@ assert obs2["match_state"] == "matched" and obs2["matches"][0]["asset_id"] == as
 assert len([a for a in asset_list(root, orgA) if norm(a.get("serial_number", "")) == norm("STRONG-" + SUF)]) == 1
 assert any(d["kind"] == "changed" and d["details"].get("observed_hostname") == "reinstalled-" + SUF
            for d in admin(root, "/agents/discrepancies?org_id=" + orgA))
-# A strong component serial is matched to its component card independently.
+# A standalone component matching an observed disk now yields an install proposal
+# instead of silently treating it as installed in the known PC.
 disk_serial = "DISKSTRONG-" + SUF
 disk_asset = asset_create(root, orgA, {"name": "Disk " + SUF, "kind": "component", "serial_number": disk_serial})["id"]
 linux3 = copy.deepcopy(linux2)
@@ -189,10 +190,11 @@ linux3["sections"]["disks"][0]["serial_number"] = disk_serial
 upload_agent(agentA, authA, linux3)
 disks = [r for r in discovered(root, orgA) if r["entity_kind"] == "component" and r["facts"].get("component") == "disk"
          and r["facts"].get("serial_number") == disk_serial]
-assert disks and disks[0]["match_state"] == "matched"
+assert disks and disks[0]["match_state"] == "conflict"
 disk_detail = admin(root, "/agents/discovered/" + disks[0]["id"])
-assert disk_detail["matches"][0]["asset_id"] == disk_asset
-print("PASS: strong matching, reinstall dedup and component matching")
+assert [s for s in disk_detail["inventory_suggestions"]
+        if s["operation"] == "install_asset" and s["asset_id"] == disk_asset and s["status"] == "suggested"]
+print("PASS: strong matching, reinstall dedup and standalone component install proposal")
 
 # 2. Weak-only match is a candidate and requires explicit manual choice.
 orgW = new_org("Match Weak")
@@ -610,6 +612,124 @@ assert any(h["action"] == "component_removed" for h in admin(root, "/inventory/a
 assert admin(root, "/inventory/stock?org=" + orgF + "&offset=0") == []
 print("PASS: five empty-org PCs filled with primary components, replay/reinstall dedup, discrepancy and lifecycle disassembly")
 
+# The same already enrolled fleet agents cover dismount/reinstall and new-component acceptance.
+pc3 = fleet[3]
+pc3_asset = next(a for a in asset_list(root, orgF) if a["serial_number"].upper() == pc3["serial"].upper())
+disk3 = next(c for c in admin(root, "/inventory/assets/" + pc3_asset["id"] + "/components?offset=0")
+             if "FS-DISK-4-" in c["serial_number"])
+removed3 = copy.deepcopy(pc3["snap"])
+removed3["sample_id"] = str(uuid.uuid4())
+removed3["collected_at"] = "2026-12-26T00:00:00Z"
+removed3["sections"]["os"]["version"] = "12.8"
+removed3["sections"]["disks"] = []
+upload_agent(pc3["agent"], pc3["auth"], removed3)
+sys3 = system_detail(root, orgF, pc3["host"])
+sug_remove3 = next(s for s in sys3["inventory_suggestions"]
+                   if s["operation"] == "remove_component" and s["asset_id"] == disk3["id"]
+                   and s["source_host_id"] == pc3_asset["id"] and s["status"] == "suggested")
+assert asset_get(root, disk3["id"])["parent_id"] == pc3_asset["id"]
+confirm_rm3 = admin(root, "/agents/inventory-suggestions/" + sug_remove3["id"] + "/resolve", 200, "POST", {
+    "action": "confirm", "version": sug_remove3["version"], "request_key": rkey("rm3confirm")})
+assert confirm_rm3["status"] == "confirmed" and confirm_rm3["operation"] == "remove_component"
+disk3_after = asset_get(root, disk3["id"])
+assert disk3_after["parent_id"] is None and disk3_after["allocation"] == "warehouse"
+assert asset_get(root, pc3_asset["id"])["component_count"] == 5
+assert admin(root, "/inventory/stock?org=" + orgF + "&offset=0") == []
+reinst3 = copy.deepcopy(pc3["snap"])
+reinst3["sample_id"] = str(uuid.uuid4())
+reinst3["collected_at"] = "2026-12-26T01:00:00Z"
+reinst3["sections"]["os"]["version"] = "12.9"
+upload_agent(pc3["agent"], pc3["auth"], reinst3)
+obs3_disk = next(r for r in discovered(root, orgF) if r["entity_kind"] == "component"
+                 and (r["facts"].get("serial_number") or "").upper() == disk3["serial_number"].upper())
+detail3 = admin(root, "/agents/discovered/" + obs3_disk["id"])
+sug_inst3 = next(s for s in detail3["inventory_suggestions"]
+                 if s["operation"] == "install_asset" and s["asset_id"] == disk3["id"]
+                 and s["status"] == "suggested")
+confirm_in3 = admin(root, "/agents/inventory-suggestions/" + sug_inst3["id"] + "/resolve", 200, "POST", {
+    "action": "confirm", "version": sug_inst3["version"], "request_key": rkey("in3confirm")})
+assert confirm_in3["status"] == "confirmed"
+assert asset_get(root, disk3["id"])["parent_id"] == pc3_asset["id"]
+assert asset_get(root, pc3_asset["id"])["component_count"] == 6
+assert admin(root, "/inventory/stock?org=" + orgF + "&offset=0") == []
+# A proposal confirmed after its Inventory source changed externally goes stale at confirm.
+removed3b = copy.deepcopy(reinst3)
+removed3b["sample_id"] = str(uuid.uuid4())
+removed3b["collected_at"] = "2026-12-26T01:30:00Z"
+removed3b["sections"]["os"]["version"] = "13.0"
+removed3b["sections"]["disks"] = []
+upload_agent(pc3["agent"], pc3["auth"], removed3b)
+sys3b = system_detail(root, orgF, pc3["host"])
+sug_remove3b = next(s for s in sys3b["inventory_suggestions"]
+                    if s["operation"] == "remove_component" and s["asset_id"] == disk3["id"]
+                    and s["status"] == "suggested")
+disk3_cur = asset_get(root, disk3["id"])
+host3_cur = asset_get(root, pc3_asset["id"])
+admin(root, "/inventory/lifecycle", 200, "POST", {
+    "org_id": orgF, "id": disk3["id"], "action": "move", "version": disk3_cur["version"],
+    "request_key": rkey("externalrm3"), "fields": {"source_version": host3_cur["version"], "allocation": "warehouse"}})
+expect(AP + "/agents/inventory-suggestions/" + sug_remove3b["id"] + "/resolve", 409, "POST", {
+    "action": "confirm", "version": sug_remove3b["version"], "request_key": rkey("staleinv3")},
+    opener=root, csrf=True, error="lifecycle_conflict")
+stale_row3 = next(s for s in admin(root, "/agents/inventory-suggestions?org_id=" + orgF)
+                  if s["id"] == sug_remove3b["id"])
+assert stale_row3["status"] == "stale" and stale_row3["details"].get("stale_reason") == "source_changed"
+assert asset_get(root, disk3["id"])["parent_id"] is None
+
+pc4 = fleet[4]
+pc4_asset = next(a for a in asset_list(root, orgF) if a["serial_number"].upper() == pc4["serial"].upper())
+snap4 = copy.deepcopy(pc4["snap"])
+snap4["sample_id"] = str(uuid.uuid4())
+snap4["collected_at"] = "2026-12-26T02:00:00Z"
+snap4["sections"]["os"]["version"] = "12.9"
+snap4["sections"]["disks"] = list(snap4["sections"]["disks"]) + [
+    {"model": "Accepted New Disk", "serial_number": "ACCEPT-NEW-" + SUF,
+     "size_bytes": 2000000000000, "media_type": "nvme", "interface": "NVMe", "firmware": "FW2"}]
+upload_agent(pc4["agent"], pc4["auth"], snap4)
+obs4_new = next(r for r in discovered(root, orgF) if r["entity_kind"] == "component"
+                and r["facts"].get("serial_number") == "ACCEPT-NEW-" + SUF)
+detail4 = admin(root, "/agents/discovered/" + obs4_new["id"])
+assert detail4["match_state"] == "unmatched"
+sug_accept4 = next(s for s in detail4["inventory_suggestions"]
+                   if s["operation"] == "accept_component" and s["asset_id"] is None
+                   and s["target_host_id"] == pc4_asset["id"] and s["status"] == "suggested")
+confirm_ac4 = admin(root, "/agents/inventory-suggestions/" + sug_accept4["id"] + "/resolve", 200, "POST", {
+    "action": "confirm", "version": sug_accept4["version"], "request_key": rkey("ac4confirm")})
+assert confirm_ac4["status"] == "confirmed" and confirm_ac4["operation"] == "accept_component"
+acc4_asset = asset_get(root, confirm_ac4["asset_id"])
+assert acc4_asset["parent_id"] == pc4_asset["id"] and acc4_asset["origin"] == "primary_inventory"
+assert asset_get(root, pc4_asset["id"])["component_count"] == 7
+assert admin(root, "/inventory/stock?org=" + orgF + "&offset=0") == []
+# Rejected proposal is preserved and not recreated while the same reason remains.
+snap4b = copy.deepcopy(snap4)
+snap4b["sample_id"] = str(uuid.uuid4())
+snap4b["collected_at"] = "2026-12-26T03:00:00Z"
+snap4b["sections"]["os"]["version"] = "13.0"
+snap4b["sections"]["disks"] = list(snap4b["sections"]["disks"]) + [
+    {"model": "Rejected New Disk", "serial_number": "REJECT-NEW-" + SUF,
+     "size_bytes": 1000000000000, "media_type": "ssd", "interface": "SATA", "firmware": "FW1"}]
+upload_agent(pc4["agent"], pc4["auth"], snap4b)
+obs4_rej = next(r for r in discovered(root, orgF) if r["entity_kind"] == "component"
+                and r["facts"].get("serial_number") == "REJECT-NEW-" + SUF)
+detail4_rej = admin(root, "/agents/discovered/" + obs4_rej["id"])
+sug_rej = next(s for s in detail4_rej["inventory_suggestions"]
+               if s["operation"] == "accept_component" and s["status"] == "suggested")
+rejected4 = admin(root, "/agents/inventory-suggestions/" + sug_rej["id"] + "/resolve", 200, "POST", {
+    "action": "reject", "version": sug_rej["version"], "request_key": rkey("rej4")})
+assert rejected4["status"] == "rejected" and rejected4["operation"] == "accept_component"
+assert not [a for a in asset_list(root, orgF) if a["serial_number"].upper() == ("REJECT-NEW-" + SUF).upper()]
+snap4c = copy.deepcopy(snap4b)
+snap4c["sample_id"] = str(uuid.uuid4())
+snap4c["collected_at"] = "2026-12-26T04:00:00Z"
+snap4c["sections"]["os"]["version"] = "13.1"
+upload_agent(pc4["agent"], pc4["auth"], snap4c)
+detail4_rej2 = admin(root, "/agents/discovered/" + obs4_rej["id"])
+assert not [s for s in detail4_rej2["inventory_suggestions"]
+            if s["operation"] == "accept_component" and s["status"] == "suggested"]
+assert any(s["id"] == sug_rej["id"] and s["status"] == "rejected" for s in detail4_rej2["inventory_suggestions"])
+assert not [a for a in asset_list(root, orgF) if a["serial_number"].upper() == ("REJECT-NEW-" + SUF).upper()]
+print("PASS: dismount/reinstall proposals and new component acceptance confirm via Inventory lifecycle")
+
 # 7f. Manual ignore/unlink persists across changed snapshots.
 orgJ = new_org("Ignore Persist")
 agentJ, authJ = enroll(root, orgJ, "ignore-j-" + SUF)
@@ -844,9 +964,25 @@ assert standalone_after["match_state"] == "conflict" and not standalone_after["m
 assert any(c["asset_id"] == standalone_id for c in standalone_after["candidates"])
 assert other_after["match_state"] == "conflict" and not other_after["matches"]
 assert any(c["asset_id"] == old_child_id for c in other_after["candidates"])
+install_sugg = next(s for s in standalone_after["inventory_suggestions"]
+                    if s["operation"] == "install_asset" and s["asset_id"] == standalone_id
+                    and s["target_host_id"] == host_z_id and s["status"] == "suggested")
+move_sugg = next(s for s in other_after["inventory_suggestions"]
+                 if s["operation"] == "move_component" and s["asset_id"] == old_child_id
+                 and s["source_host_id"] == old_host_id and s["target_host_id"] == host_z_id
+                 and s["status"] == "suggested")
 assert asset_get(root, host_z_id)["component_count"] == 5
 assert not [a for a in asset_list(root, orgZ) if a.get("parent_id") == host_z_id
             and a["serial_number"].upper() in (("CONF-STANDALONE-" + SUF).upper(), ("CONF-OTHER-" + SUF).upper())]
+# Changed snapshot keeps conflicts and the same suggestion rows while reasons remain.
+snapZ2 = copy.deepcopy(snapZ)
+snapZ2["sections"]["os"]["version"] = "13.1"
+upload_agent(agentZ, authZ, snapZ2)
+standalone_repeat = admin(root, "/agents/discovered/" + obs_standalone["id"])
+other_repeat = admin(root, "/agents/discovered/" + obs_other["id"])
+assert standalone_repeat["match_state"] == "conflict" and other_repeat["match_state"] == "conflict"
+assert next(s for s in standalone_repeat["inventory_suggestions"] if s["operation"] == "install_asset")["id"] == install_sugg["id"]
+assert next(s for s in other_repeat["inventory_suggestions"] if s["operation"] == "move_component")["id"] == move_sugg["id"]
 print("PASS: organization-wide accounted components conflict without duplicates or automatic moves")
 
 orgA2 = new_org("Ambiguous Child")
@@ -988,6 +1124,148 @@ disk_rb_after = next(r for r in discovered(root, orgRB) if r["id"] == disk_rb_ob
 assert disk_rb_after["match_state"] == "conflict"
 print("PASS: manual host rebind flags previous-PC component bindings without moving property")
 
+def make_linux_pc(host, serial, tag, disk_serial=None, disk_model="Proposal NVMe"):
+    snap = copy.deepcopy(linux)
+    snap["host"]["hostname"] = host
+    snap["sections"]["system"]["hostname"] = host
+    snap["sections"]["smbios"]["serial_number"] = serial
+    snap["sections"]["baseboard"]["serial_number"] = tag + "-BB"
+    snap["sections"]["chassis"]["serial_number"] = tag + "-CH"
+    for i, sock in enumerate(snap["sections"].get("cpu", {}).get("sockets", [])):
+        sock["serial_number"] = "%s-CPU-%d" % (tag, i)
+    for i, mod in enumerate(snap["sections"].get("memory", {}).get("modules", [])):
+        mod["serial_number"] = "%s-RAM-%d" % (tag, i)
+    mac_tail = (int(uuid.uuid4().hex[:4], 16) % 65536)
+    for i, nic in enumerate(snap["sections"].get("nics", [])):
+        mac = "02:00:00:00:%02x:%02x" % ((mac_tail >> 8) & 255, (mac_tail + i) & 255)
+        nic["permanent_mac"] = mac
+        nic["mac"] = mac
+    if disk_serial is None:
+        snap["sections"]["disks"] = []
+    else:
+        snap["sections"]["disks"] = [{"model": disk_model, "serial_number": disk_serial,
+            "size_bytes": 1000000000000, "media_type": "nvme", "interface": "NVMe", "firmware": "FW1"}]
+    return snap
+
+
+# 7l. Appeared component matching a standalone asset proposes install; repeated snapshots
+# keep the suggestion, disappeared basis stales it, and confirmation moves via lifecycle.
+orgIS = new_org("Install Proposal")
+agentIS, authIS = enroll(root, orgIS, "installp-a-" + SUF)
+host_is = "installp-" + SUF
+snapIS = make_linux_pc(host_is, "INSTALL-PC-" + SUF, "IS-" + SUF)
+upload_agent(agentIS, authIS, snapIS)
+sysIS = system_detail(root, orgIS, host_is)
+createdIS = admin(root, "/agents/discovered/" + sysIS["id"] + "/match", 200, "POST", {
+    "action": "create_asset", "version": sysIS["version"], "request_key": rkey("iscreate")})
+host_is_id = createdIS["matches"][0]["asset_id"]
+standalone_is = asset_create(root, orgIS, {"name": "Standalone Install Disk " + SUF, "kind": "component",
+                                           "serial_number": "INSTALL-DISK-" + SUF})["id"]
+snapIS2 = make_linux_pc(host_is, "INSTALL-PC-" + SUF, "IS-" + SUF,
+                        disk_serial="INSTALL-DISK-" + SUF, disk_model="Install Model")
+snapIS2["sections"]["os"]["version"] = "13.0"
+upload_agent(agentIS, authIS, snapIS2)
+obsIS = next(r for r in discovered(root, orgIS) if r["entity_kind"] == "component"
+             and r["facts"].get("serial_number") == "INSTALL-DISK-" + SUF)
+detailIS = admin(root, "/agents/discovered/" + obsIS["id"])
+assert detailIS["match_state"] == "conflict" and not detailIS["matches"]
+sug_is = next(s for s in detailIS["inventory_suggestions"]
+              if s["operation"] == "install_asset" and s["asset_id"] == standalone_is
+              and s["target_host_id"] == host_is_id and s["status"] == "suggested")
+snapIS3 = copy.deepcopy(snapIS2)
+snapIS3["sections"]["os"]["version"] = "13.1"
+upload_agent(agentIS, authIS, snapIS3)
+detailIS2 = admin(root, "/agents/discovered/" + obsIS["id"])
+sug_is2 = next(s for s in detailIS2["inventory_suggestions"] if s["operation"] == "install_asset")
+assert sug_is2["id"] == sug_is["id"] and sug_is2["status"] == "suggested"
+# Disappearance removes the basis and stales the suggestion without moving Inventory.
+snapIS4 = make_linux_pc(host_is, "INSTALL-PC-" + SUF, "IS-" + SUF)
+snapIS4["sections"]["os"]["version"] = "13.2"
+upload_agent(agentIS, authIS, snapIS4)
+sysIS_stale = system_detail(root, orgIS, host_is)
+stale_is = next(s for s in sysIS_stale["inventory_suggestions"] if s["id"] == sug_is["id"])
+assert stale_is["status"] == "stale"
+assert any(s["id"] == sug_is["id"] for s in
+           admin(root, "/agents/inventory-suggestions?org_id=" + orgIS + "&status=stale"))
+expect(AP + "/agents/inventory-suggestions/" + sug_is["id"] + "/resolve", 409, "POST", {
+    "action": "confirm", "version": stale_is["version"], "request_key": rkey("isstale")},
+    opener=root, csrf=True, error="lifecycle_conflict")
+assert asset_get(root, standalone_is)["parent_id"] is None
+# Reappearance creates a new suggestion; confirmation reuses Inventory lifecycle move.
+snapIS5 = copy.deepcopy(snapIS3)
+snapIS5["sections"]["os"]["version"] = "13.3"
+upload_agent(agentIS, authIS, snapIS5)
+detailIS3 = admin(root, "/agents/discovered/" + obsIS["id"])
+sug_is3 = next(s for s in detailIS3["inventory_suggestions"]
+               if s["id"] != sug_is["id"] and s["status"] == "suggested")
+confirm_is_payload = {"action": "confirm", "version": sug_is3["version"], "request_key": rkey("isconfirm")}
+confirmed_is = admin(root, "/agents/inventory-suggestions/" + sug_is3["id"] + "/resolve", 200, "POST", confirm_is_payload)
+assert confirmed_is["status"] == "confirmed" and confirmed_is["operation"] == "install_asset"
+assert confirmed_is["asset_id"] == standalone_is
+asset_is_after = asset_get(root, standalone_is)
+assert asset_is_after["parent_id"] == host_is_id and asset_is_after["allocation"] == "service"
+assert asset_get(root, host_is_id)["component_count"] == 6
+obs_is_matched = admin(root, "/agents/discovered/" + obsIS["id"])
+assert obs_is_matched["match_state"] == "matched" and obs_is_matched["matches"][0]["asset_id"] == standalone_is
+st, replay_is, _ = rawreq(AP + "/agents/inventory-suggestions/" + sug_is3["id"] + "/resolve", "POST",
+    confirm_is_payload, opener=root, csrf=True)
+assert st == 200 and replay_is["status"] == "confirmed" and replay_is["asset_id"] == standalone_is
+assert asset_get(root, host_is_id)["component_count"] == 6
+print("PASS: standalone component install proposal persists, stales and confirms via lifecycle")
+
+# 7m. Component appeared in another PC proposes move between PCs; missing source does not
+# duplicate as warehouse removal, and confirmation uses Inventory lifecycle move.
+orgMV = new_org("Move Proposal")
+agentMVA, authMVA = enroll(root, orgMV, "movep-a-" + SUF)
+host_mva = "movep-a-" + SUF
+snapMVA = make_linux_pc(host_mva, "MOVE-PC-A-" + SUF, "MVA-" + SUF, disk_serial="MOVE-DISK-" + SUF)
+upload_agent(agentMVA, authMVA, snapMVA)
+sysMVA = system_detail(root, orgMV, host_mva)
+createdMVA = admin(root, "/agents/discovered/" + sysMVA["id"] + "/match", 200, "POST", {
+    "action": "create_asset", "version": sysMVA["version"], "request_key": rkey("mvacreate")})
+asset_mva_host = createdMVA["matches"][0]["asset_id"]
+asset_mv_disk = next(a for a in admin(root, "/inventory/assets/" + asset_mva_host + "/components?offset=0")
+                     if a["serial_number"].upper() == ("MOVE-DISK-" + SUF).upper())["id"]
+agentMVB, authMVB = enroll(root, orgMV, "movep-b-" + SUF)
+host_mvb = "movep-b-" + SUF
+snapMVB0 = make_linux_pc(host_mvb, "MOVE-PC-B-" + SUF, "MVB-" + SUF)
+upload_agent(agentMVB, authMVB, snapMVB0)
+sysMVB0 = system_detail(root, orgMV, host_mvb)
+createdMVB = admin(root, "/agents/discovered/" + sysMVB0["id"] + "/match", 200, "POST", {
+    "action": "create_asset", "version": sysMVB0["version"], "request_key": rkey("mvbcreate")})
+asset_mvb_host = createdMVB["matches"][0]["asset_id"]
+snapMVB1 = make_linux_pc(host_mvb, "MOVE-PC-B-" + SUF, "MVB-" + SUF, disk_serial="MOVE-DISK-" + SUF)
+snapMVB1["sections"]["os"]["version"] = "13.1"
+upload_agent(agentMVB, authMVB, snapMVB1)
+obsMVB_disk = next(r for r in discovered(root, orgMV) if r["entity_kind"] == "component"
+                   and r["facts"].get("serial_number") == "MOVE-DISK-" + SUF)
+detailMVB = admin(root, "/agents/discovered/" + obsMVB_disk["id"])
+assert detailMVB["match_state"] == "conflict"
+sug_move = next(s for s in detailMVB["inventory_suggestions"]
+                if s["operation"] == "move_component" and s["asset_id"] == asset_mv_disk
+                and s["source_host_id"] == asset_mva_host and s["target_host_id"] == asset_mvb_host
+                and s["status"] == "suggested")
+# Source PC changed snapshot no longer sees disk; it must not add a competing warehouse removal.
+snapMVA2 = make_linux_pc(host_mva, "MOVE-PC-A-" + SUF, "MVA-" + SUF)
+snapMVA2["sections"]["os"]["version"] = "13.2"
+upload_agent(agentMVA, authMVA, snapMVA2)
+sysMVA2 = system_detail(root, orgMV, host_mva)
+assert not [s for s in sysMVA2["inventory_suggestions"]
+            if s["operation"] == "remove_component" and s["asset_id"] == asset_mv_disk and s["status"] == "suggested"]
+detailMVB_again = admin(root, "/agents/discovered/" + obsMVB_disk["id"])
+sug_move_again = next(s for s in detailMVB_again["inventory_suggestions"] if s["id"] == sug_move["id"])
+assert sug_move_again["status"] == "suggested"
+confirm_mv = admin(root, "/agents/inventory-suggestions/" + sug_move["id"] + "/resolve", 200, "POST", {
+    "action": "confirm", "version": sug_move_again["version"], "request_key": rkey("mvconfirm")})
+assert confirm_mv["status"] == "confirmed" and confirm_mv["operation"] == "move_component"
+assert confirm_mv["asset_id"] == asset_mv_disk and confirm_mv["inventory_result"]["version"]
+disk_moved = asset_get(root, asset_mv_disk)
+assert disk_moved["parent_id"] == asset_mvb_host and disk_moved["allocation"] == "service"
+assert asset_get(root, asset_mvb_host)["component_count"] == 6
+assert asset_get(root, asset_mva_host)["component_count"] == 5
+assert any(h["action"] == "component_move" for h in admin(root, "/inventory/assets/" + asset_mv_disk + "/history"))
+print("PASS: component move proposal between PCs confirms via Inventory lifecycle without duplicates")
+
 # 8. Cross-tenant ACL, Inventory transfer/purge isolation and cleanup.
 orgB = new_org("Match Tenant B")
 owner_b = "match-owner-" + SUF
@@ -998,6 +1276,7 @@ expect(AP + "/agents/discovered?org_id=" + orgA + "&offset=0", 403, "GET", opene
 expect(AP + "/agents/discovered/" + obs2["id"], 404, "GET", opener=cb, error="not_found")
 expect(AP + "/agents/discrepancies?org_id=" + orgA + "&offset=0", 403, "GET", opener=cb, error="forbidden")
 expect(AP + "/agents/stock-suggestions?org_id=" + orgA + "&offset=0", 403, "GET", opener=cb, error="forbidden")
+expect(AP + "/agents/inventory-suggestions?org_id=" + orgA + "&offset=0", 403, "GET", opener=cb, error="forbidden")
 expect(AP + "/agents/discovered/" + obs2["id"] + "/match", 404, "POST", {
     "action": "ignore", "version": obs2["version"], "request_key": rkey("xmatch")}, opener=cb, csrf=True, error="not_found")
 # Transfer the matched accounting asset away, then purge the destination:

@@ -298,3 +298,16 @@ leaves Inventory cards on the previous host and records an open `accounting`
 discrepancy plus component conflict markers; stock confirmation rechecks the
 system observation's active target-PC binding and stales without stock movement
 when it changed or was unlinked.
+
+### Composition reconciliation proposals (047)
+
+Changed snapshots reconcile observed components against actual accounting cards
+without changing Inventory. Persisted `inventory_suggestions` propose only
+standard operations: install a standalone component, move a component from
+another PC, accept a previously unaccounted component, or dismount a missing
+component to warehouse; matching stock stays on the existing stock issue+install
+suggestion. The same reason keeps its suggestion row across snapshots, a
+withdrawn basis becomes stale, and destination/source/identifiers/versions are
+rechecked on confirmation. Confirmation executes the existing Inventory
+lifecycle/stock/primary transaction (never a parallel accounting path), is
+idempotent and audited; rejection/stale decisions never move Inventory property.

@@ -402,6 +402,35 @@ try{
  await p.locator('#agent-import-result').filter({hasText:'Дубликат'}).waitFor();
  assert.equal(await p.locator('#agent-import-commit').isDisabled(),true);
 
+ // Discovered devices: local filters, detail manual decision, policy save and stock suggestion review.
+ await nav(p,'nav-agent-discovered');
+ await p.locator('main h1').filter({hasText:'Обнаруженные устройства'}).waitFor();
+ assert.equal(await p.locator('#agent-discovered-f-org').inputValue(),'');
+ await p.locator('#agent-discovered-f-org').selectOption(orgA);
+ await p.locator('#agent-discovered-table tbody tr').first().waitFor();
+ await p.locator('#agent-discovered-f-match').selectOption('unmatched');
+ await p.locator('#agent-discovered-f-q').fill(host1);
+ await p.locator('#agent-discovered-table tbody tr').filter({hasText:host1}).waitFor();
+ await p.locator('#agent-discovered-table tbody tr').filter({hasText:host1}).locator('[data-discovered-open]').click();
+ await p.locator('dialog[open] #agent-discovered-close').waitFor();
+ assert.ok((await p.locator('dialog[open]').innerText()).includes('Идентификаторы'));
+ await p.locator('#agent-discovered-ignore').click();
+ await p.locator('#agent-discovered-notice').filter({hasText:'Решение по устройству сохранено'}).waitFor();
+ await p.locator('#agent-discovered-close').click();
+ await p.locator('dialog[open]').waitFor({state:'detached'});
+ await p.locator('#agent-policy-auto-'+orgA).check();
+ await p.locator('[data-policy-save="'+orgA+'"]').click();
+ await p.locator('#agent-policy-notice').filter({hasText:'Политика сохранена'}).waitFor();
+ assert.equal((await req('/agents/policies/'+orgA)).auto_create_unrecorded,true);
+ const suggReject=p.locator('[data-suggestion-action="reject"]').first();
+ if(await suggReject.count()){
+  await suggReject.click();
+  await p.locator('#agent-sugg-notice').filter({hasText:'Предложение обновлено'}).waitFor();
+ }
+ assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'no horizontal overflow on discovered screen');
+ assert.equal(await p.locator('main h1').count(),1,'one heading on discovered screen');
+ assert.equal(await p.locator('main .kb-crumb').count(),0,'no duplicate breadcrumbs');
+
  // Second agent revoke action through the card.
  await nav(p,'nav-agents');
  await p.locator('#agent-f-org').selectOption(orgA);

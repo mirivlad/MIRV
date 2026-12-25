@@ -515,3 +515,79 @@ func TestAgentArtifactsAndScripts(t *testing.T) {
 		t.Fatal("artifact checksum mismatch accepted")
 	}
 }
+
+func TestAgentObservationMatchingIdentifiers(t *testing.T) {
+	for _, placeholder := range []string{"", "To be filled by O.E.M.", "Default string", "None", "N/A",
+		"00000000-0000-0000-0000-000000000000", "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF",
+		"00:00:00:00:00:00", "System Serial Number", "0"} {
+		if !placeholderIdentifier(placeholder) || cleanIdentifier(placeholder) != "" {
+			t.Fatalf("placeholder accepted: %q", placeholder)
+		}
+	}
+	for _, valid := range []string{"EX-SRV-0001", "4f9d2a7c-3b1e-4d8a-a6c5-2e7b9d0f1a3c", "02:00:00:00:00:11"} {
+		if placeholderIdentifier(valid) || cleanIdentifier(valid) != valid {
+			t.Fatalf("valid identifier rejected: %q", valid)
+		}
+	}
+	data := agentFixture(t, "snapshot-windows-agent.json")
+	obs, strong, err := buildSnapshotObservations(data)
+	if err != nil || len(strong) == 0 {
+		t.Fatalf("build observations failed: %v", err)
+	}
+	hasStrong := func(kind string) bool {
+		for _, o := range obs {
+			for _, id := range o.Identifiers {
+				if id.Kind == kind && id.Strength == "strong" {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	hasWeak := func(kind string) bool {
+		for _, o := range obs {
+			for _, id := range o.Identifiers {
+				if id.Kind == kind && id.Strength == "weak" {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if !hasStrong("serial") || !hasStrong("uuid") || !hasStrong("edid_hash") {
+		t.Fatalf("strong identifiers missing: %+v", obs)
+	}
+	if !hasWeak("mac") || !hasWeak("hostname") {
+		t.Fatalf("weak identifiers missing: %+v", obs)
+	}
+	// NIC and monitor components participate in observation history.
+	var sawNIC, sawMonitor bool
+	for _, o := range obs {
+		if o.Kind != "component" {
+			continue
+		}
+		if o.Facts["component"] == "nic" {
+			sawNIC = true
+		}
+		if o.Facts["component"] == "monitor" {
+			sawMonitor = true
+		}
+	}
+	if !sawNIC || !sawMonitor {
+		t.Fatalf("missing component observations: nic=%v monitor=%v", sawNIC, sawMonitor)
+	}
+	// Placeholder SMBIOS values are removed from observations.
+	placeholderData := agentFixture(t, "snapshot-windows-agent.json")
+	smbios := placeholderData["sections"].(map[string]any)["smbios"].(map[string]any)
+	smbios["serial_number"] = "To be filled by O.E.M."
+	smbios["uuid"] = "00000000-0000-0000-0000-000000000000"
+	obs, _, err = buildSnapshotObservations(placeholderData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range obs[0].Identifiers {
+		if id.Kind == "serial" || id.Kind == "uuid" {
+			t.Fatalf("placeholder identifier retained: %+v", id)
+		}
+	}
+}

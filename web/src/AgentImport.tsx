@@ -8,7 +8,7 @@ import './agent.css';
 type Preview={sample_id:string;content_sha256:string;duplicate:boolean;conflict:boolean;status?:string;replayed?:boolean;
  warnings_count?:number;errors_count?:number;observations?:number;candidates?:unknown[];warnings?:unknown[];errors?:unknown[]};
 const impText={
- ru:{title:'Импорт offline JSON',hint:'Тот же формат снимка v1, что у установленного агента (source=offline). Импорт требует права записи в организации и не создаёт агента или актив автоматически. Сопоставление с Inventory относится к этапу #222.',
+ ru:{title:'Импорт offline JSON',hint:'Тот же формат снимка v1, что у установленного агента (source=offline). Импорт требует права записи в организации и не создаёт агента или актив автоматически; обнаруженное сопоставляется в разделе «Обнаруженные устройства».',
  org:'Организация для импорта',chooseOrg:'Выберите организацию с правом записи',noWrite:'Нет доступных организаций с правом записи. Обратитесь к владельцу или администратору организации.',
  json:'JSON снимка',loadSample:'Загрузить пример',chooseFile:'Выбрать файл JSON',fileLoaded:'Файл загружен',fileError:'Не удалось прочитать файл',sampleLoaded:'Пример загружен',
  preview:'Предпросмотр',previewing:'Проверка…',previewResult:'Результат предпросмотра',valid:'Валиден',invalid:'Есть ошибки',duplicate:'Дубликат (идемпотентно)',conflict:'Конфликт содержимого',
@@ -16,7 +16,7 @@ const impText={
  commit:'Импортировать',committing:'Импорт…',imported:'Импорт сохранён как обнаруженное устройство',importDuplicate:'Повторный импорт идемпотентен: новые записи не добавлены',importConflict:'sample_id уже импортирован с другим содержимым',
  invalidJson:'JSON не разобран',chooseOrgFirst:'Выберите организацию с правом записи',previewFirst:'Сначала выполните предпросмотр',conflictHint:'Импорт с этим sample_id и другим содержимым отклонён',duplicateHint:'Этот снимок уже импортирован; повторная отправка идемпотентна',
  reset:'Сбросить',loading:'Загрузка…',error:'Не удалось выполнить операцию',close:'Закрыть'},
- en:{title:'Offline JSON import',hint:'The same snapshot v1 format as the installed agent (source=offline). Import requires write access in the organization and never creates an agent or asset automatically. Inventory matching belongs to stage #222.',
+ en:{title:'Offline JSON import',hint:'The same snapshot v1 format as the installed agent (source=offline). Import requires write access in the organization and never creates an agent or asset automatically; discovered devices are matched in Discovered devices.',
  org:'Import organization',chooseOrg:'Select an organization with write access',noWrite:'No organizations with write access are available. Ask the organization owner or administrator.',
  json:'Snapshot JSON',loadSample:'Load sample',chooseFile:'Choose JSON file',fileLoaded:'File loaded',fileError:'Could not read the file',sampleLoaded:'Sample loaded',
  preview:'Preview',previewing:'Checking…',previewResult:'Preview result',valid:'Valid',invalid:'Has errors',duplicate:'Duplicate (idempotent)',conflict:'Content conflict',

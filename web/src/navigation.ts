@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 
-export type Page='overview'|'organizations'|'settings'|'runbooks'|'accounts'|'directory'|'vault'|'inventory'|'stock'|'agents'|'agent'|'agent-keys'|'agent-install'|'agent-schedules'|'agent-requests'|'agent-import';
+export type Page='overview'|'organizations'|'settings'|'runbooks'|'accounts'|'directory'|'vault'|'inventory'|'stock'|'agents'|'agent'|'agent-keys'|'agent-install'|'agent-schedules'|'agent-requests'|'agent-import'|'agent-discovered';
 export type DirectoryKind='staff'|'department'|'location';
 export type RunbookRoute={screen:'catalog'|'list'|'read'|'edit';collection:string;document:string;archive:boolean;query:string;collectionOffset:number;offset:number};
 export const assetKinds=['server','pc','network','peripheral','vm','software','component'] as const;
@@ -10,7 +10,7 @@ export type AssetAllocation=typeof assetAllocations[number];
 export type InventoryRoute={asset:string;kind:AssetKind|'';allocation:AssetAllocation|'';query:string;offset:number;history:boolean;historyOffset:number;materials?:boolean;material?:string;materialView?:'lots'|'history';low?:boolean};
 export const emptyInventory=():InventoryRoute=>({asset:'',kind:'',allocation:'',query:'',offset:0,history:false,historyOffset:0});
 export type Route={page:Page;scope:string;archive:boolean;kind:DirectoryKind;runbook:RunbookRoute;inventory:InventoryRoute;agentId:string};
-const pages:Page[]=['overview','organizations','settings','runbooks','accounts','directory','vault','inventory','stock','agents','agent','agent-keys','agent-install','agent-schedules','agent-requests','agent-import'];
+const pages:Page[]=['overview','organizations','settings','runbooks','accounts','directory','vault','inventory','stock','agents','agent','agent-keys','agent-install','agent-schedules','agent-requests','agent-import','agent-discovered'];
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 export const emptyRunbook=():RunbookRoute=>({screen:'catalog',collection:'',document:'',archive:false,query:'',collectionOffset:0,offset:0});
 export const pageRoute=(page:Page,scope='all',agentId=''):Route=>({page,scope,archive:false,kind:'staff',runbook:emptyRunbook(),inventory:emptyInventory(),agentId});

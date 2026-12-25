@@ -92,7 +92,7 @@ kind asset/runbook, action add/remove, and request_key for mutation. Both source
 and target scope must allow access; standalone Runbooks require outside scope.
 Vault links (even labels) are deliberately excluded from MCP.
 
-## Agent tools (035–043)
+## Agent tools (035–044)
 
 Agent tools require an explicit organization UUID and intersect the token
 scope with current membership role. Read-only tools: list_agents, get_agent,
@@ -103,7 +103,9 @@ create_agent_request, bulk_agent_request, cancel_agent_request,
 resolve_discovered_match, resolve_discrepancy, resolve_stock_suggestion,
 write_agent_policy. Requests use the fixed server request kinds and bounded
 payloads; cancellation is a request, not an immediate remote command. Matching,
-discrepancy and stock-suggestion decisions never cascade Inventory changes.
+discrepancy and stock-suggestion decisions never cascade Inventory changes;
+confirmed stock suggestions call the existing Inventory lifecycle extract
+transaction with request-key replay and manual confirmation.
 Registration-key metadata is readable but key creation, rotation and secret
 values are not available through MCP. Agent credentials, digests, snapshot
 payloads and audit details are never returned. Policy `retention_days` is

@@ -212,13 +212,13 @@ update source.
   installation, agent card, schedules, addressed requests, offline JSON import
   and the #222 discovered-device/matching/stock design. The stage 9 production
   admin UI in `web/` implements agents, registration keys, installation,
-  schedules, addressed requests, offline JSON import and changed-state raw
-  snapshot list/section/JSON/download independently of Inventory matching
-  (the snapshot-retention setting is removed per owner decision 25.12);
-  matching/discovered/stock screens are deferred to #222. Both follow
-  desktop/mobile, light/dark, keyboard/a11y, empty/loading/error states,
-  RU/EN, local per-module organization filters defaulting to all accessible
-  organizations, no global organization selector and no duplicate
+  schedules, addressed requests, offline JSON import, changed-state raw
+  snapshot list/section/JSON/download and (TMS #222) discovered-device
+  matching, discrepancies, organization policy and stock suggestions
+  (the snapshot-retention setting is removed per owner decision 25.12). Both
+  follow desktop/mobile, light/dark, keyboard/a11y, empty/loading/error
+  states, RU/EN, local per-module organization filters defaulting to all
+  accessible organizations, no global organization selector and no duplicate
   breadcrumbs; `web/agents-smoke.mjs` covers the production flows.
 
 ## Threat model summary

@@ -49,16 +49,35 @@ func placeholderIdentifier(s string) bool {
 		return true
 	}
 	switch v {
-	case "TO BE FILLED BY O.E.M.", "TO BE FILLED BY OEM", "DEFAULT STRING", "NONE", "N/A", "NA", "UNKNOWN", "NOT SPECIFIED", "NOT AVAILABLE", "SYSTEM SERIAL NUMBER", "0", "NO ASSET TAG", "ASSET TAG":
+	case "TO BE FILLED BY O.E.M.", "TO BE FILLED BY O.E.M", "TO BE FILLED BY OEM", "FILL BY OEM",
+		"DEFAULT STRING", "NONE", "N/A", "NA", "UNKNOWN", "NOT SPECIFIED", "NOT AVAILABLE",
+		"SYSTEM SERIAL NUMBER", "CHASSIS SERIAL NUMBER", "BASE BOARD SERIAL NUMBER", "BASEBOARD SERIAL NUMBER",
+		"0", "NO ASSET TAG", "ASSET TAG", "INVALID", "NOT APPLICABLE", "OEM", "DEFAULT", "UNAVAILABLE", "NOT PRESENT":
 		return true
 	}
-	if len(v) >= 32 && strings.Trim(v, "0") == "" {
+	var compact strings.Builder
+	for _, r := range v {
+		if r >= 'A' && r <= 'Z' {
+			compact.WriteRune(r)
+		} else if r >= '0' && r <= '9' {
+			compact.WriteRune(r)
+		}
+	}
+	c := compact.String()
+	if c == "" {
 		return true
 	}
-	if len(v) >= 32 && strings.Trim(v, "F") == "" {
+	switch c {
+	case "TOBEFILLEDBYOEM", "FILLBYOEM", "DEFAULTSTRING", "NONE", "NA", "UNKNOWN", "NOTSPECIFIED",
+		"NOTAVAILABLE", "SYSTEMSERIALNUMBER", "CHASSISSERIALNUMBER", "BASEBOARDSERIALNUMBER",
+		"0", "NOASSETTAG", "ASSETTAG", "INVALID", "NOTAPPLICABLE", "OEM", "DEFAULT", "UNAVAILABLE",
+		"NOTPRESENT", "SYSTEMSERIAL":
 		return true
 	}
-	if len(v) >= 8 && strings.Trim(v, "0-") == "" {
+	if len(c) >= 8 && strings.Trim(c, "0") == "" {
+		return true
+	}
+	if len(c) >= 32 && strings.Trim(c, "F") == "" {
 		return true
 	}
 	return false
@@ -208,6 +227,10 @@ func buildSnapshotObservations(data map[string]any) ([]snapshotObservation, []st
 		}
 		obs = append(obs, snapshotObservation{Kind: "component", Facts: f, Identifiers: cids})
 	}
+	for _, raw := range snapshotList(sections["nics"]) {
+		addComponent("nic", snapshotMap(raw), []string{"name", "mac", "permanent_mac", "type", "virtual"},
+			[][3]string{{"permanent_mac", "mac", "weak"}, {"mac", "mac", "weak"}, {"name", "name", "weak"}})
+	}
 	for _, raw := range snapshotList(sections["disks"]) {
 		addComponent("disk", snapshotMap(raw), []string{"model", "serial_number", "asset_tag", "size_bytes", "media_type", "interface", "firmware"},
 			[][3]string{{"serial_number", "serial", "strong"}, {"asset_tag", "asset_tag", "strong"}, {"model", "model", "weak"}})
@@ -231,7 +254,7 @@ func buildSnapshotObservations(data map[string]any) ([]snapshotObservation, []st
 				name = "gpu"
 			}
 			addComponent(name, snapshotMap(raw), []string{"name", "kind", "model", "vendor", "manufacturer", "pci_id", "product_code", "serial_number", "asset_tag", "vbios_version", "edid_hash", "connector", "year", "week", "vid", "pid", "connected"},
-				[][3]string{{"serial_number", "serial", "strong"}, {"asset_tag", "asset_tag", "strong"}, {"edid_hash", "edid_hash", "weak"}, {"name", "name", "weak"}, {"model", "model", "weak"}})
+				[][3]string{{"serial_number", "serial", "strong"}, {"asset_tag", "asset_tag", "strong"}, {"edid_hash", "edid_hash", "strong"}, {"name", "name", "weak"}, {"model", "model", "weak"}})
 		}
 	}
 	for _, sec := range []string{"baseboard", "chassis"} {

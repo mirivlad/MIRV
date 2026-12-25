@@ -3,14 +3,14 @@
 Status: stage 1 design approved in TMS #216; server foundation, simplified
 request control plane through migration 042 (revised TMS #230), agent
 collectors/control plane, signed self-update/rollback (stage 6), universal
-Linux/Windows installer packaging (stage 8, TMS #223) and the authenticated
-admin browser UI (stage 9, TMS #224) are present in the working branch.
-Production signing/release automation remains #225; Inventory matching,
-candidate and stock suggestion screens remain #222 and are not implemented
-ahead of that stage (raw snapshot viewing is independent of matching); host/VM
-system tests, owner acceptance and release remain future gates; no release is
-published by this stage. The decision record is [ADR 0021](adr/0021-mirv-agent.md); TMS
-#213 is the parent task and #215 is the technical project.
+Linux/Windows installer packaging (stage 8, TMS #223), the authenticated
+admin browser UI (stage 9, TMS #224) and Inventory matching/manual resolution/
+discrepancy history/stock suggestions (stage 7, TMS #222, migration 044) are
+present in the working branch. Production signing/release automation remains
+#225; host/VM system tests, owner acceptance and release remain future gates;
+no release is published by this stage. The decision record is
+[ADR 0021](adr/0021-mirv-agent.md); TMS #213 is the parent task and #215 is
+the technical project.
 
 This document is the single implementation contract for namespace, HTTP API,
 database schema, keys/credentials/ACL, schedules, requests, snapshots,
@@ -313,6 +313,29 @@ purge tombstones them like other request tombstones), and the receipt endpoint
 finds them after checking stored snapshots. Offline imports keep their
 explicit import semantics.
 
+Accepted changed snapshots run one observation/matching transaction after
+storage. System observations have a stable per-agent identity; component
+observations use a strong serial/asset-tag/UUID identity or a bounded natural
+key (component/locator/socket/connector/model/PCI/MAC/EDID facts). Reused
+observations update facts/identifiers/last-seen while preserving the first
+snapshot and manual links; identifiers are normalized and placeholder values
+(`To be filled by O.E.M.`, `Default string`, zero/F UUID/MAC, `None`, etc.)
+are dropped. Matching uses strong identifiers only (SMBIOS UUID, system/board/
+chassis/component serials and asset tags, disk/DIMM/GPU/monitor/EDID strong
+facts); MAC, machine-id, hostname and IP remain weak candidates that require a
+manual decision. One strong candidate links automatically; duplicate strong
+identifiers are `ambiguous`, different strong identifiers pointing to
+different cards are `conflict`; neither auto-links/merges. Component
+appearance/disappearance and material fact changes create discrepancy history
+without touching Inventory; partial collection (errors/collector warnings)
+is not treated as deletion. Policy auto-create is off by default and applies
+only to unmatched system observations with non-placeholder strong identifiers;
+it rechecks strong matches under the agent advisory lock and creates only an
+`unrecorded` card transactionally. Stock suggestions never move stock until an
+explicit confirm, which calls the existing Inventory lifecycle `extract`
+transaction (one piece FIFO/selected lot, optional host attach) with request
+key/version and idempotent replay.
+
 Migration 043 backfills existing pre-release `snapshots.state_sha256` with
 `content_sha256` instead of reparsing stored payloads. An upgraded
 pre-release database may therefore store one extra snapshot on its first
@@ -547,7 +570,8 @@ error_message, timestamps and version.
   observed systems/components; default candidates include unmatched and
   ambiguous records; row: observation id, source agent/offline import,
   hostname, strong identifiers summary, match state, candidate asset IDs
-  (only if accessible), last seen.
+  (only if accessible), last seen. Reused observations keep first/last seen
+  and current `last_snapshot_id`.
 - `GET /api/v1/agents/discovered/{id}` — identifiers with strength
   `strong|weak`, normalized facts, source snapshot metadata, candidate
   matches, discrepancies and stock suggestions.
@@ -555,11 +579,12 @@ error_message, timestamps and version.
   "link_existing"|"create_asset"|"ignore"|"unlink", asset_id?,
   request_key, version}`. `link_existing` requires an accessible active asset
   in the same organization; `create_asset` creates an `unrecorded` Inventory
-  asset only when explicitly requested (or as the optional auto-create
-  policy, in which case only an `unrecorded` card is created transactionally
-  with advisory lock and strong-id recheck); `ignore` records manual
-  decision; `unlink` never deletes an asset. All decisions preserve history
-  and audit; ambiguous/conflicting strong identifiers are never auto-merged.
+  asset only when explicitly requested and rejects if active strong candidates
+  already exist (or as the optional auto-create policy, in which case only an
+  `unrecorded` card is created transactionally with advisory lock and
+  strong-id recheck); `ignore` records manual decision; `unlink` never deletes
+  an asset. All decisions preserve history and audit; ambiguous/conflicting
+  strong identifiers are never auto-merged.
 - `GET /api/v1/agents/discrepancies?org_id=&status=&offset=` and
   `POST /api/v1/agents/discrepancies/{id}/resolve` (`request_key`, version,
   `action: acknowledge|ignore|open`) — missing/added/changed observations,
@@ -567,11 +592,18 @@ error_message, timestamps and version.
   writes off Inventory.
 - `GET /api/v1/agents/stock-suggestions?org_id=&status=&offset=` and
   `POST /api/v1/agents/stock-suggestions/{id}/resolve` (`request_key`,
-  version, `action: confirm|reject`) — confirm reuses the existing Inventory
-  lifecycle transaction with version/request key; no automatic stock movement
-  or allocation happens without confirmation.
-- Media/snapshot evidence endpoints follow the same organization ACL and
-  return only authorized summaries; no cross-tenant asset names/IDs leak.
+  version, `action: confirm|reject`) — suggestions for matched/unmatched
+  components with a same-organization active piece stock item; confirm reuses
+  the existing Inventory lifecycle `extract` transaction with version/request
+  key, links the created component card to the observation (and host when a
+  matched device exists), and is idempotent on replay; no automatic stock
+  movement or allocation happens without confirmation.
+- Inventory ACL/archive/transfer/purge is enforced live: matches to archived,
+  transferred or deleted assets are removed by the Inventory asset trigger and
+  hidden from observation responses; cross-tenant users never receive asset
+  IDs/names; Inventory purge is not blocked by agent references and never
+  cascades into or deletes external objects. Media/snapshot evidence endpoints
+  follow the same organization ACL and return only authorized summaries.
 
 ### 5.6 Installation artifacts and offline import
 
@@ -680,7 +712,8 @@ added explicitly before implementation and tested for existing tokens.
 The React/TypeScript/Vite application in `web/` implements the stage 9 Agent
 workspace against the authorized `/api/v1/agents/*` and public artifact
 endpoints in `web/src/Agents.tsx`, `AgentKeys.tsx`, `AgentSchedules.tsx`,
-`AgentRequests.tsx`, `AgentImport.tsx`, `agentCommon.tsx` and `agent.css`:
+`AgentRequests.tsx`, `AgentImport.tsx`, `AgentDiscovered.tsx`,
+`agentCommon.tsx` and `agent.css`:
 
 - Agents list with local per-module organization filter defaulting to all
   accessible organizations, status/OS/group/search filters and paging; no
@@ -708,16 +741,24 @@ endpoints in `web/src/Agents.tsx`, `AgentKeys.tsx`, `AgentSchedules.tsx`,
   universal command or new queue exists.
 - Offline JSON import with explicit organization write scope, file/text input,
   preview validation summary, idempotent commit/duplicate/conflict feedback;
-  no automatic agent/asset creation and no #222 matching UI.
+  commit follows the same observation/matching pipeline and never creates an
+  agent automatically (explicit auto-create policy still creates only
+  unrecorded cards).
+- Discovered devices with local organization/match/search filters: candidates,
+  ambiguous/conflict/manual link to existing asset, explicit unrecorded card
+  create, ignore/unlink, identifiers with strong/weak strength, candidate
+  matches, discrepancy and suggestion detail, organization auto-create policy
+  (owner/admin only, off by default), discrepancy acknowledge/ignore/reopen
+  and stock suggestion confirm/reject; confirm uses the Inventory lifecycle
+  and shows explicit feedback. Viewer writes are hidden; no global
+  organization selector is introduced.
 
 All screens provide RU/EN, light/dark, keyboard focus and native dialogs,
 loading/empty/error states, one heading per page and at most one back control
 on the agent card; no global organization selector is introduced. Write
 actions are hidden for viewers and instance administration grants no implicit
-organization access. Inventory matching, discovered-device resolution,
-discrepancies and stock suggestions belong to #222 and are intentionally not
-implemented in this stage. Browser coverage lives in `web/agents-smoke.mjs`
-and runs in `tests/compose-smoke.sh` (Chromium and, when enabled, Firefox).
+organization access. Browser coverage lives in `web/agents-smoke.mjs` and
+runs in `tests/compose-smoke.sh` (Chromium and, when enabled, Firefox).
 
 ## 6. Artifacts and signed updates
 
@@ -964,6 +1005,18 @@ details may refine column names without changing contracts):
   `retention_cleanup` (the 30-day request cleanup skips snapshot receipts;
   other request/rate-limit cleanup unchanged; snapshot history and receipts
   are permanent for the agent record).
+- **044 `agent_inventory_matching`**: TMS #222. Adds
+  `observations.identity_key`/`manual_action` (with backfill for existing
+  rows), placeholder/normalized matching helpers, stable observation
+  upsert/last-seen, strong/weak/conflict/ambiguous classification, partial-
+  collection-safe missing/added/changed discrepancy history, matched host
+  attachment metadata for warehouse suggestions, explicit manual link/create/
+  ignore/unlink, and stock-suggestion confirm calling `mirv_inv.stock_write`
+  `extract` in the same transaction with request-key replay. Adds an Inventory
+  asset trigger removing stale matches on archive/transfer/disposition/delete;
+  agent foreign keys to Inventory become `ON DELETE SET NULL` so Inventory
+  purge never blocks or cascades. Replaces snapshot/import/observation/
+  discrepancy/stock-suggestion functions and grants.
 
 Core tables and invariants:
 
@@ -1031,16 +1084,20 @@ Core tables and invariants:
   agent states; `retention_until` remains for schema compatibility but snapshot
   history is never time-pruned. Unchanged accepted deliveries leave no row
   here and are tracked by compact `agent_requests` receipts.
-- `observations(id, org_id, agent_id, snapshot_id, entity_kind, facts jsonb,
-  match_state 'unmatched|matched|ambiguous|conflict|ignored', first_seen_at,
-  last_seen_at, last_snapshot_id, version)`; normalized facts only, no
-  automatic Inventory writes. `observation_identifiers(observation_id,
+- `observations(id, org_id, agent_id, snapshot_id, last_snapshot_id,
+  identity_key, entity_kind, facts jsonb,
+  match_state 'unmatched|matched|ambiguous|conflict|ignored', manual_action
+  '',linked,created,ignored,unlinked, first_seen_at, last_seen_at, version)`;
+  normalized facts only, no automatic Inventory writes. `snapshot_id` keeps
+  the first snapshot, `last_snapshot_id` tracks the latest changed snapshot;
+  agent observations reuse identity per system/component. `observation_identifiers(observation_id,
   org_id, kind, value_normalized, strength 'strong|weak', source_key,
   UNIQUE(observation_id,kind,value_normalized,strength))`;
   `observation_assets(id, org_id, observation_id, asset_id, match_type
   'auto_strong|manual', evidence jsonb, created_by, created_at, removed_at,
-  UNIQUE active match per observation)`; asset references validated live
-  in the same org.
+  UNIQUE active match per observation)`; asset references are nullable and
+  validated live in the same org; Inventory trigger clears matches on
+  archive/transfer/disposition/delete.
 - `discrepancies(id, org_id, observation_id, asset_id, snapshot_id, kind,
   severity, details jsonb, status 'open|acknowledged|ignored', version,
   timestamps, resolved_by)` and `stock_suggestions(id, org_id,
@@ -1153,10 +1210,11 @@ hardware attestation.
 `prototype/agent/` is the standalone synthetic-data prototype opened locally;
 it never calls the server or persists. It remains the approved visual/UX
 record and includes the #222 discovered-device/matching/stock design screens
-that are not implemented in the production UI yet. The production Agent
+that the production UI now implements. The production Agent
 workspace in `web/` (section 5.8) implements agents, registration keys,
 installation, agent card with changed-state history/raw snapshot
-viewer/download, schedules, addressed requests and offline JSON import; the
+viewer/download, schedules, addressed requests, offline JSON import and
+discovered-device/matching, discrepancy and stock-suggestion screens; the
 snapshot-retention control is removed per owner decision 25.12 (history is
 permanent). Production feature
 work follows the verified prototype rules:
@@ -1244,8 +1302,10 @@ before an agent release.
   before and after a changed state/same-sample conflict/compact receipt
   lookup/cleanup preservation/purge tombstone/archive/permanent
   no-time-deletion/ACL), matching strong/weak/conflict/reinstall/
-  duplicates/races, no automatic Inventory changes, backup/restore with
-  non-empty agent data.
+  duplicates/races/manual resolution/disappearance history/stock confirm
+  lifecycle replay/ACL/transfer/purge (`tests/agent-matching-smoke.py` in
+  `tests/compose-smoke.sh`), no automatic Inventory changes, backup/restore
+  with non-empty agent data.
 - System/e2e: Linux DEB/RPM/shell install-upgrade-uninstall in isolated
   VM/container (`tests/agent-installer-smoke.sh` covers binary/DEB/RPM with
   test-signed manifests, negative signature, preseed 0600, service user,

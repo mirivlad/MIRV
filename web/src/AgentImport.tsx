@@ -38,16 +38,27 @@ export function AgentImport({api,orgs,lang,onSessionLost}:{api:Api;orgs:Org[];la
  const t=impText[lang],ru=lang==='ru';
  const writeOrgs=orgs.filter(isWriter);
  const [org,setOrg]=useState(''),[text,setText]=useState(''),[fileName,setFileName]=useState('');
- const [preview,setPreview]=useState<Preview|null>(null),[hostName,setHostName]=useState(''),[previewLoading,setPreviewLoading]=useState(false),[commitBusy,setCommitBusy]=useState(false);
+ const [preview,setPreview]=useState<Preview|null>(null),[hostName,setHostName]=useState(''),[previewLoading,setPreviewLoading]=useState(false),[commitBusy,setCommitBusy]=useState(false),[fileBusy,setFileBusy]=useState(false);
  const [error,setError]=useState(''),[notice,setNotice]=useState(''),[committed,setCommitted]=useState(false),[commitKey,setCommitKey]=useState('');
- const fileRef=useRef<HTMLInputElement>(null);
- useEffect(()=>{if(org&&!writeOrgs.some(o=>o.id===org))setOrg('')},[orgs,org]);
- function resetPreview(){setPreview(null);setHostName('');setError('');setNotice('');setCommitted(false)}
- function loadText(value:string,name=''){setText(value);setFileName(name);resetPreview()}
+ const fileRef=useRef<HTMLInputElement>(null),sequence=useRef(0);
+ const busy=previewLoading||commitBusy||fileBusy;
+ useEffect(()=>{if(org&&!busy&&!writeOrgs.some(o=>o.id===org)){sequence.current++;setOrg('');setPreview(null);setHostName('');setCommitted(false)}},[orgs,org,busy,writeOrgs]);
+ function resetPreviewUI(){setPreview(null);setHostName('');setError('');setNotice('');setCommitted(false)}
+ function changeInput(value:string,name:string){if(busy)return;sequence.current++;resetPreviewUI();setText(value);setFileName(name)}
+ function changeOrg(value:string){if(busy)return;sequence.current++;resetPreviewUI();setOrg(value)}
  async function readFile(e:ChangeEvent<HTMLInputElement>){
-  const file=e.target.files?.[0];if(!file)return;
-  try{const value=await file.text();loadText(value,file.name);setNotice(t.fileLoaded)}catch{setError(t.fileError)}
-  finally{if(fileRef.current)fileRef.current.value=''}
+  const file=e.target.files?.[0];if(!file||busy)return;
+  const ticket=++sequence.current;setError('');setNotice('');setFileBusy(true);
+  try{
+   const value=await file.text();
+   if(ticket!==sequence.current)return;
+   setText(value);setFileName(file.name);resetPreviewUI();setNotice(t.fileLoaded);
+  }catch{
+   if(ticket===sequence.current)setError(t.fileError);
+  }finally{
+   if(ticket===sequence.current)setFileBusy(false);
+   if(fileRef.current)fileRef.current.value='';
+  }
  }
  function parseText():Record<string,unknown>|null{
   if(!text.trim()){setError(t.invalidJson);return null}
@@ -55,39 +66,52 @@ export function AgentImport({api,orgs,lang,onSessionLost}:{api:Api;orgs:Org[];la
   catch{setError(t.invalidJson);return null}
  }
  async function runPreview(e?:FormEvent){
-  if(e)e.preventDefault();if(previewLoading)return;setError('');setNotice('');setPreview(null);setCommitted(false);setHostName('');
+  if(e)e.preventDefault();if(busy)return;setError('');setNotice('');setPreview(null);setCommitted(false);setHostName('');
   if(!org){setError(t.chooseOrgFirst);return}
   const parsed=parseText();if(!parsed)return;
   const host=parsed.host&&typeof parsed.host==='object'?(parsed.host as Record<string,unknown>).hostname:undefined;
   setHostName(typeof host==='string'?host:'');
+  const ticket=++sequence.current,requestedOrg=org;
   setPreviewLoading(true);
   try{
-   const p=await api<Preview>('/agents/import/preview',{org_id:org,snapshot:parsed});
+   const p=await api<Preview>('/agents/import/preview',{org_id:requestedOrg,snapshot:parsed});
+   if(ticket!==sequence.current)return;
    setPreview(p);setCommitKey(newKey());
-  }catch(err){if(errCode(err)==='unauthenticated'){onSessionLost();return}setError(errText(err,lang))}finally{setPreviewLoading(false)}
+  }catch(err){
+   if(ticket!==sequence.current)return;
+   if(errCode(err)==='unauthenticated'){onSessionLost();return}
+   setError(errText(err,lang));
+  }finally{if(ticket===sequence.current)setPreviewLoading(false)}
  }
  async function commit(){
-  if(!preview||commitBusy||!org)return;setCommitBusy(true);setError('');setNotice('');
-  const parsed=parseText();if(!parsed){setCommitBusy(false);return}
+  if(!preview||busy||!org)return;
+  const parsed=parseText();if(!parsed)return;
+  const ticket=sequence.current,requestedOrg=org,requestedPreview=preview;
+  setCommitBusy(true);setError('');setNotice('');
   try{
-   const r=await api<Preview>('/agents/import',{org_id:org,snapshot:parsed,request_key:commitKey,content_sha256:preview.content_sha256});
+   const r=await api<Preview>('/agents/import',{org_id:requestedOrg,snapshot:parsed,request_key:commitKey,content_sha256:requestedPreview.content_sha256});
+   if(ticket!==sequence.current)return;
    setCommitted(true);setNotice(r.status==='duplicate'||r.replayed?t.importDuplicate:t.imported);
-  }catch(err){if(errCode(err)==='unauthenticated'){onSessionLost();return}setError(errText(err,lang))}finally{setCommitBusy(false)}
+  }catch(err){
+   if(ticket!==sequence.current)return;
+   if(errCode(err)==='unauthenticated'){onSessionLost();return}
+   setError(errText(err,lang));
+  }finally{if(ticket===sequence.current)setCommitBusy(false)}
  }
- const canCommit=!!preview&&!preview.duplicate&&!preview.conflict&&!committed&&!!org;
+ const canCommit=!!preview&&!preview.duplicate&&!preview.conflict&&!committed&&!!org&&!busy;
  return <div className="agents-page agent-import">
   <div className="agent-page-head"><h1>{t.title}</h1></div>
   <p className="agent-hint">{t.hint}</p>
   {!writeOrgs.length&&<p className="error" role="alert">{t.noWrite}</p>}
   <section className="panel padded">
    <div className="agent-form-grid">
-    <label>{t.org}<select id="agent-import-org" required value={org} disabled={!writeOrgs.length} onChange={e=>{setOrg(e.target.value);resetPreview()}}>
+    <label>{t.org}<select id="agent-import-org" required value={org} disabled={busy||!writeOrgs.length} onChange={e=>changeOrg(e.target.value)}>
      <option value="">{t.chooseOrg}</option>{writeOrgs.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select></label>
-    <div className="agent-form-actions"><button type="button" id="agent-import-sample" onClick={()=>{loadText(sampleSnapshot());setNotice(t.sampleLoaded)}}>{t.loadSample}</button><label className="agent-file-label"><span>{t.chooseFile}</span><input ref={fileRef} id="agent-import-file" type="file" accept=".json,application/json" onChange={e=>void readFile(e)}/></label></div>
+    <div className="agent-form-actions"><button type="button" id="agent-import-sample" disabled={busy} onClick={()=>{if(busy)return;changeInput(sampleSnapshot(),'');setNotice(t.sampleLoaded)}}>{t.loadSample}</button><label className={'agent-file-label'+(busy?' agent-disabled':'')} aria-disabled={busy}><span>{t.chooseFile}</span><input ref={fileRef} id="agent-import-file" type="file" accept=".json,application/json" disabled={busy} onChange={e=>void readFile(e)}/></label></div>
    </div>
    {fileName&&<p className="muted">{fileName}</p>}
-   <label>{t.json}<textarea id="agent-import-json" rows={10} spellCheck={false} value={text} onChange={e=>loadText(e.target.value)}/></label>
-   <div className="agent-row-actions"><button type="button" id="agent-import-preview" className="primary" disabled={previewLoading||!writeOrgs.length} onClick={()=>void runPreview()}>{previewLoading?t.previewing:t.preview}</button><button type="button" id="agent-import-clear" disabled={previewLoading||commitBusy} onClick={()=>{loadText('');setFileName('');if(fileRef.current)fileRef.current.value=''}}>{t.reset}</button></div>
+   <label>{t.json}<textarea id="agent-import-json" rows={10} spellCheck={false} disabled={busy} value={text} onChange={e=>changeInput(e.target.value,'')}/></label>
+   <div className="agent-row-actions"><button type="button" id="agent-import-preview" className="primary" disabled={busy||!writeOrgs.length} onClick={()=>void runPreview()}>{previewLoading?t.previewing:t.preview}</button><button type="button" id="agent-import-clear" disabled={busy} onClick={()=>{if(busy)return;changeInput('','');if(fileRef.current)fileRef.current.value=''}}>{t.reset}</button></div>
   </section>
   {error&&<p className="error" role="alert" id="agent-import-error">{error}</p>}
   {notice&&<p className="notice" role="status" id="agent-import-notice">{notice}</p>}
@@ -104,7 +128,7 @@ export function AgentImport({api,orgs,lang,onSessionLost}:{api:Api;orgs:Org[];la
    </dl>
    {preview.conflict&&<p className="error" role="alert">{t.conflictHint}</p>}
    {preview.duplicate&&!preview.conflict&&<p className="muted">{t.duplicateHint}</p>}
-   <div className="agent-row-actions"><button type="button" id="agent-import-commit" className="primary" disabled={!canCommit||commitBusy} onClick={()=>void commit()}>{commitBusy?t.committing:t.commit}</button></div>
+   <div className="agent-row-actions"><button type="button" id="agent-import-commit" className="primary" disabled={!canCommit||busy} onClick={()=>void commit()}>{commitBusy?t.committing:t.commit}</button></div>
   </section>}
  </div>;
 }

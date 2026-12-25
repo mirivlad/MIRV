@@ -14,6 +14,7 @@ const reqText={
  agent:'Агент',reason:'Причина',created:'Создано',scheduled:'Запланировано',batch:'Пакет',actions:'Действия',detail:'Подробнее',cancelRequest:'Отменить',cancelSelected:'Отменить выбранные',selected:'Выбрано',
  loading:'Загрузка…',empty:'Запросов пока нет',emptyHint:'Запустите инвентаризацию в карточке агента или массовый запуск.',retry:'Повторить',error:'Не удалось выполнить операцию',
  prev:'Назад',next:'Далее',select:'Выбрать',chooseOrg:'Выберите организацию',chooseAgents:'Выберите хотя бы одного агента',noAgents:'В организации нет доступных агентов',
+ maxAgents:'За один массовый запуск можно выбрать не более 100 агентов',selectPage:'Выбрать всех на странице',page:'Страница',bulkPageError:'Не удалось загрузить агентов',search:'Поиск',
  invalidJitter:'Jitter должен быть от 0 до 3600',jitter:'Jitter, секунд',bulkTitle:'Массовый запуск запросов',bulkHint:'Создаёт адресованные запросы пакетно с необязательным jitter. Срок действия и lease не используются.',
  singleCreated:'Запрос создан',bulkCreated:'Запросы созданы',singleCanceled:'Запрос отменён',bulkCanceled:'Запросы отменены',cancelConfirm:'Отменить выбранные запросы? Агент не начнёт их выполнение.',cancelSelectedConfirm:'Отменить выбранные запросы? Агент не начнёт их выполнение.',
  cancelTitle:'Отмена запроса',cancelBulkTitle:'Отмена запросов',close:'Закрыть',cancel:'Отмена',confirm:'Отменить',oneOrg:'Выберите запросы одной организации',
@@ -25,6 +26,7 @@ const reqText={
  agent:'Agent',reason:'Reason',created:'Created',scheduled:'Scheduled',batch:'Batch',actions:'Actions',detail:'Details',cancelRequest:'Cancel',cancelSelected:'Cancel selected',selected:'Selected',
  loading:'Loading…',empty:'No requests yet',emptyHint:'Run inventory from an agent card or use a bulk run.',retry:'Retry',error:'Operation failed',
  prev:'Previous',next:'Next',select:'Select',chooseOrg:'Select an organization',chooseAgents:'Select at least one agent',noAgents:'No accessible agents in this organization',
+ maxAgents:'A single bulk run can select at most 100 agents',selectPage:'Select all on page',page:'Page',bulkPageError:'Could not load agents',search:'Search',
  invalidJitter:'Jitter must be 0..3600',jitter:'Jitter, seconds',bulkTitle:'Bulk request run',bulkHint:'Creates addressed requests as a batch with optional jitter. No expiry or lease is used.',
  singleCreated:'Request created',bulkCreated:'Requests created',singleCanceled:'Request canceled',bulkCanceled:'Requests canceled',cancelConfirm:'Cancel the selected requests? The agent will not start them.',cancelSelectedConfirm:'Cancel the selected requests? The agent will not start them.',
  cancelTitle:'Cancel request',cancelBulkTitle:'Cancel requests',close:'Close',cancel:'Cancel',confirm:'Cancel',oneOrg:'Select requests from one organization',
@@ -39,6 +41,7 @@ export function AgentRequests({api,orgs,lang,onSessionLost}:{api:Api;orgs:Org[];
  const [rows,setRows]=useState<RequestRow[]>([]),[agents,setAgents]=useState<Agent[]>([]),[loading,setLoading]=useState(false),[error,setError]=useState<unknown>(null);
  const [refresh,setRefresh]=useState(0),[notice,setNotice]=useState(''),[selected,setSelected]=useState<Set<string>>(new Set()),[selectError,setSelectError]=useState('');
  const [bulkOpen,setBulkOpen]=useState(false),[bulkOrg,setBulkOrg]=useState(''),[bulkKind,setBulkKind]=useState<'inventory'|'config'|'diagnostics'>('inventory'),[bulkJitter,setBulkJitter]=useState('0'),[bulkAgents,setBulkAgents]=useState<Agent[]>([]),[bulkSelected,setBulkSelected]=useState<Set<string>>(new Set());
+ const [bulkOffset,setBulkOffset]=useState(0),[bulkQuery,setBulkQuery]=useState(''),[bulkLoading,setBulkLoading]=useState(false),[bulkListError,setBulkListError]=useState<unknown>(null);
  const [bulkError,setBulkError]=useState(''),[bulkBusy,setBulkBusy]=useState(false),[bulkKey,setBulkKey]=useState('');
  const [confirm,setConfirm]=useState<Confirm|null>(null),[confirmKey,setConfirmKey]=useState(''),[confirmBusy,setConfirmBusy]=useState(false),[confirmError,setConfirmError]=useState<unknown>(null);
  const [detail,setDetail]=useState<RequestRow|null>(null),[detailOpen,setDetailOpen]=useState(false),[detailLoading,setDetailLoading]=useState(false),[detailError,setDetailError]=useState<unknown>(null);
@@ -50,21 +53,35 @@ export function AgentRequests({api,orgs,lang,onSessionLost}:{api:Api;orgs:Org[];
   return()=>{alive=false};
  },[api,org,state,kind,offset,refresh,onSessionLost]);
  useEffect(()=>{
-  if(!bulkOpen||!bulkOrg){setBulkAgents([]);return}
-  let alive=true;api<Agent[]>('/agents?org_id='+encodeURIComponent(bulkOrg)+'&offset=0').then(a=>{if(alive)setBulkAgents(a)}).catch(()=>{if(alive)setBulkAgents([])});
+  if(!bulkOpen||!bulkOrg){setBulkAgents([]);setBulkLoading(false);setBulkListError(null);return}
+  let alive=true;setBulkLoading(true);setBulkListError(null);
+  const p=new URLSearchParams({org_id:bulkOrg,offset:String(bulkOffset)});if(bulkQuery.trim())p.set('q',bulkQuery.trim());
+  api<Agent[]>('/agents?'+p.toString()).then(a=>{if(alive){setBulkAgents(a);setBulkLoading(false)}}).catch(e=>{
+   if(!alive)return;if(errCode(e)==='unauthenticated'){onSessionLost();return}setBulkListError(e);setBulkAgents([]);setBulkLoading(false);
+  });
   return()=>{alive=false};
- },[api,bulkOpen,bulkOrg]);
+ },[api,bulkOpen,bulkOrg,bulkOffset,bulkQuery,onSessionLost]);
  useEffect(()=>{setSelected(s=>{const next=new Set<string>();for(const r of rows)if(s.has(r.id)&&['pending','running'].includes(r.state))next.add(r.id);return next})},[rows]);
  const canWrite=(orgId:string)=>isWriter(orgById(orgs,orgId));
  const agentName=(id:string)=>agents.find(a=>a.id===id)?.hostname||id.slice(0,8);
  const reasonLabel=(r:string)=>{const v=(t as Record<string,string>)['reason_'+r];return v||r};
  function openBulk(){
-  const first=writerOrgs[0]?.id||'';setBulkOrg(org&&writerOrgs.some(o=>o.id===org)?org:first);setBulkKind('inventory');setBulkJitter('0');setBulkSelected(new Set());setBulkError('');setBulkKey(newKey());setBulkOpen(true);
+  const first=writerOrgs[0]?.id||'';setBulkOrg(org&&writerOrgs.some(o=>o.id===org)?org:first);setBulkKind('inventory');setBulkJitter('0');setBulkSelected(new Set());setBulkOffset(0);setBulkQuery('');setBulkError('');setBulkKey(newKey());setBulkOpen(true);
+ }
+ function selectBulkPage(){
+  const next=new Set(bulkSelected);
+  for(const a of bulkAgents){
+   if(a.archived_at||a.revoked_at||next.has(a.id))continue;
+   if(next.size>=100)break;
+   next.add(a.id);
+  }
+  setBulkSelected(next);setBulkError('');
  }
  async function submitBulk(e:FormEvent){
   e.preventDefault();if(bulkBusy)return;
   if(!bulkOrg){setBulkError(t.chooseOrg);return}
   if(!bulkSelected.size){setBulkError(t.chooseAgents);return}
+  if(bulkSelected.size>100){setBulkError(t.maxAgents);return}
   const jitter=Number(bulkJitter);if(!Number.isInteger(jitter)||jitter<0||jitter>3600){setBulkError(t.invalidJitter);return}
   setBulkBusy(true);setBulkError('');
   try{
@@ -122,14 +139,18 @@ export function AgentRequests({api,orgs,lang,onSessionLost}:{api:Api;orgs:Org[];
   <Modal open={bulkOpen} title={t.bulkTitle} onClose={()=>{if(!bulkBusy)setBulkOpen(false)}} busy={bulkBusy}>
    <form onSubmit={submitBulk}>
     <p className="muted">{t.bulkHint}</p>
-    <label>{t.org}<select id="agent-bulk-org" required value={bulkOrg} onChange={e=>{setBulkOrg(e.target.value);setBulkSelected(new Set())}}>
+    <label>{t.org}<select id="agent-bulk-org" required value={bulkOrg} onChange={e=>{setBulkOrg(e.target.value);setBulkOffset(0);setBulkQuery('');setBulkSelected(new Set());setBulkError('')}}>
      {!bulkOrg&&<option value="">{t.chooseOrg}</option>}{writerOrgs.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select></label>
     <label>{t.kind}<select id="agent-bulk-kind" value={bulkKind} onChange={e=>setBulkKind(e.target.value as typeof bulkKind)}>
      <option value="inventory">{t.inventory}</option><option value="config">{t.config}</option><option value="diagnostics">{t.diagnostics}</option></select></label>
     <label>{t.jitter}<input id="agent-bulk-jitter" type="number" min={0} max={3600} step={1} value={bulkJitter} onChange={e=>setBulkJitter(e.target.value)}/></label>
-    <fieldset className="agent-checks"><legend>{t.agent} ({bulkSelected.size})</legend>
-     {!bulkAgents.length?<p className="muted">{t.noAgents}</p>:bulkAgents.map(a=><label key={a.id} className="agent-check"><input type="checkbox" name="bulk-agent" value={a.id} checked={bulkSelected.has(a.id)} disabled={!!a.archived_at||!!a.revoked_at} onChange={e=>{const s=new Set(bulkSelected);if(e.target.checked)s.add(a.id);else s.delete(a.id);setBulkSelected(s)}}/><span>{a.hostname} · {a.os} · {a.agent_version}</span></label>)}
+    <label>{t.search}<input id="agent-bulk-q" type="search" maxLength={255} value={bulkQuery} onChange={e=>{setBulkQuery(e.target.value);setBulkOffset(0)}}/></label>
+    <fieldset className="agent-checks"><legend>{t.agent} ({bulkSelected.size} / 100)</legend>
+     <div className="agent-bulk-tools"><button type="button" className="secondary" id="agent-bulk-select-page" disabled={bulkLoading||!bulkAgents.length||bulkSelected.size>=100} onClick={selectBulkPage}>{t.selectPage}</button></div>
+     {bulkListError?<p className="error" role="alert">{errText(bulkListError,lang)}</p>:bulkLoading?<p className="muted" role="status">{t.loading}</p>:!bulkAgents.length?<p className="muted">{t.noAgents}</p>:bulkAgents.map(a=><label key={a.id} className="agent-check"><input type="checkbox" name="bulk-agent" value={a.id} checked={bulkSelected.has(a.id)} disabled={!!a.archived_at||!!a.revoked_at||(!bulkSelected.has(a.id)&&bulkSelected.size>=100)} onChange={e=>{const s=new Set(bulkSelected);if(e.target.checked)s.add(a.id);else s.delete(a.id);setBulkSelected(s);setBulkError('')}}/><span>{a.hostname} · {a.os} · {a.agent_version}{a.archived_at?(lang==='ru'?' · архив':' · archived'):''}{a.revoked_at?(lang==='ru'?' · отозван':' · revoked'):''}</span></label>)}
+     <div className="agent-pager"><button type="button" id="agent-bulk-prev" disabled={!bulkOffset||bulkLoading} onClick={()=>setBulkOffset(x=>Math.max(0,x-100))}>{t.prev}</button><button type="button" id="agent-bulk-next" disabled={bulkLoading||bulkAgents.length<100} onClick={()=>setBulkOffset(x=>x+100)}>{t.next}</button></div>
     </fieldset>
+    {bulkSelected.size>=100&&<p className="muted">{t.maxAgents}</p>}
     {bulkError&&<p className="error" role="alert">{bulkError}</p>}
     <div className="dialog-actions"><button type="button" disabled={bulkBusy} onClick={()=>setBulkOpen(false)}>{t.cancel}</button><button type="submit" className="primary" disabled={bulkBusy||!bulkSelected.size}>{bulkBusy?t.loading:t.bulk}</button></div>
    </form>

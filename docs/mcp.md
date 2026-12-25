@@ -92,7 +92,7 @@ kind asset/runbook, action add/remove, and request_key for mutation. Both source
 and target scope must allow access; standalone Runbooks require outside scope.
 Vault links (even labels) are deliberately excluded from MCP.
 
-## Agent tools (035–042)
+## Agent tools (035–043)
 
 Agent tools require an explicit organization UUID and intersect the token
 scope with current membership role. Read-only tools: list_agents, get_agent,
@@ -105,9 +105,11 @@ write_agent_policy. Requests use the fixed server request kinds and bounded
 payloads; cancellation is a request, not an immediate remote command. Matching,
 discrepancy and stock-suggestion decisions never cascade Inventory changes.
 Registration-key metadata is readable but key creation, rotation and secret
-values are not available through MCP. Agent credentials, digests, snapshots
-and audit details are never returned. All calls are audited through the
-integration audit without secrets.
+values are not available through MCP. Agent credentials, digests, snapshot
+payloads and audit details are never returned. Policy `retention_days` is
+retained for API compatibility but does not prune snapshot history (owner
+decision 25.12: history is permanent for the agent record). All calls are
+audited through the integration audit without secrets.
 
 The tool catalog has 24 read tools and 44 tools with a writable credential
 (20 write tools).

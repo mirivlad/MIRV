@@ -28,7 +28,7 @@ polls and executes supported requests sequentially, and reports one result.
 | Windows | Modern Windows x64 (Windows 10/11, Server 2016/2019/2022/2025) and legacy Windows x64 (Windows 7 SP1, 8, 8.1, Server 2008 R2 SP1, 2012, 2012 R2) are both mandatory deliverables; compatibility must be no worse than MirvMon v0.10.2 (verified baseline in section 1.1). MIRV's own toolchain and target-OS runtime checks must still be verified before implementation/release. |
 | Linux | amd64 and arm64; DEB, RPM and universal shell installer. |
 | Discovery | Newly detected devices are candidates by default; auto-create is optional per organization and off by default. |
-| Scheduling | Simple schedule (interval or time of day) plus CRON; retention default 365 days and configurable. |
+| Scheduling | Simple schedule (interval or time of day) plus CRON; snapshot history is kept for the lifetime of the PC agent record with no time-based snapshot retention (owner decision 25.12; other data retention unchanged). |
 | Keys | Registration keys at instance scope and organization scope; individual credentials per agent. |
 | MCP | Agent management is in v1 with ACL and audit; no secret values or credentials through MCP. |
 | Updates | Ed25519-signed updates only, verified before install, with rollback. |
@@ -238,9 +238,10 @@ result per request through:
     `sample_id` is the fresh collection's identifier. Repeating an inventory
     request, even with the same request UUID, always collects current state
     again and uploads a new snapshot with a new `sample_id`; execution results
-    are never cached. The server evaluates each uploaded snapshot. Delivery
-    idempotency by `sample_id` remains only for retries of the same actual
-    snapshot delivery.
+    are never cached. The server evaluates each uploaded snapshot and stores
+    only material configuration changes (section 4.4); an unchanged state is
+    accepted without creating a historical row. Delivery idempotency by
+    `sample_id` remains only for retries of the same actual snapshot delivery.
   - `config`: `{config_revision}`;
   - `diagnostics`: only the fixed safe fields of section 4.6;
   - `update`: `{version, outcome: succeeded|rolled_back|failed, detail_code?}`,
@@ -281,13 +282,36 @@ strictly, checks size/collector limits and redaction, stores compressed
 payload plus summary, and records observations/matches/discrepancies in one
 transaction.
 
+Snapshot history contains only changed inventory states (owner decision
+25.12). The first snapshot is always stored. Each subsequent successful agent
+inventory is compared with the latest stored state after normalizing away
+delivery metadata, timestamps, uptime and truly volatile service fields
+(`sample_id`, `collected_at`, agent/collector service versions, warnings/
+errors and occurred/observed/installed timestamps, observed NIC addresses,
+peripheral `connected` state) and sorting unordered component/package
+collections. Real hardware/software changes alter the canonical state hash
+and store a new snapshot; A -> B -> A stores three states. An unchanged
+snapshot updates the agent's `last_inventory_at`, returns accepted delivery
+(`changed:false`) and creates no historical snapshot row; observations are
+not reprocessed. Delivery redelivery of the same stored `sample_id` remains
+idempotent (`duplicate`); offline imports keep their explicit import
+semantics.
+
 Responses:
-- `201 {"sample_id":"uuid","status":"accepted","received_at":"..."}`;
-- `200 {"sample_id":"uuid","status":"duplicate","received_at":"..."}` for
-  the same agent/org/sample_id with identical `content_sha256`;
+- `201 {"sample_id":"uuid","status":"accepted","changed":true|false,"received_at":"..."}`
+  for a new material state (`changed:true`) or an unchanged accepted state
+  (`changed:false`, `snapshot_id` points to the latest stored snapshot); both
+  confirm delivery with the matching `sample_id`;
+- `200 {"sample_id":"uuid","status":"duplicate","changed":false,"received_at":"..."}`
+  for the same agent/org/sample_id with identical `content_sha256`;
 - `409` for the same sample_id with different content hash;
 - `413` for size limits, `422` for schema/redaction/limit errors, `403/401`
   for archived org or invalid credential.
+
+Snapshot history is permanent for the lifetime of the agent record, including
+after archiving; there is no time-based snapshot retention or cleanup.
+Organizations remain deletable only through the explicit archive/purge flow
+in ADR 0014.
 
 The upload receipt confirms delivery only when its `sample_id` equals the
 sample metadata parsed from the request body (case-insensitive UUID match).
@@ -298,7 +322,9 @@ snapshot as delivered. `accepted` and `duplicate` with the matching UUID both
 confirm delivery.
 
 `GET /api/v1/mirv-agent/snapshots/{sample_id}` returns only this agent's
-receipt/status metadata, never another agent's snapshot or observation.
+receipt/status metadata, never another agent's snapshot or observation. The
+receipt exists for stored snapshots; unchanged non-historical samples are not
+listed.
 
 ### 4.5 Updates download
 
@@ -349,10 +375,12 @@ organization filter default all accessible organizations.
 - `GET /api/v1/agents/{id}/snapshots?offset=` and
   `GET /api/v1/agents/{id}/snapshots/{sample_id}` — authorized summaries and
   schema-validated payload view (compressed storage is decompressed on read;
-  ACL enforced server-side). Raw snapshot list, section/JSON viewing and JSON
-  download are available independently of Inventory matching, candidates or
-  asset binding; warnings/errors and redaction come from the validated v1
-  payload.
+  ACL enforced server-side). The list is the permanent changed-state history
+  for the agent; `last_inventory_at` updates on every successful inventory
+  even when no new historical snapshot is stored. Raw snapshot list,
+  section/JSON viewing and JSON download are available independently of
+  Inventory matching, candidates or asset binding; warnings/errors and
+  redaction come from the validated v1 payload.
 - `POST /api/v1/agents/{id}/requests` — create one fixed request
   (`inventory|config|diagnostics|update`) with `request_key`; `update`
   requires a signed release for the agent's os/arch and active capability
@@ -456,9 +484,9 @@ organization filter default all accessible organizations.
 - `GET/PUT /api/v1/agents/policies/{org_id}` — `{auto_create_unrecorded:
   false|true, retention_days: 365}` defaults `false` and `365`; owner/admin
   write, version/request key/audit. `retention_days` accepts an integer from
-  1 to 3650; 365 is default. Retention cleanup keeps the latest accepted
-  snapshot for each agent and removes older snapshots beyond the configured
-  days.
+  1 to 3650 for API/DB compatibility, but per the owner decision 25.12 it no
+  longer deletes snapshot history (history is permanent for the agent record
+  lifetime); the field is not exposed in the production UI.
 
 ### 5.4 Addressed requests
 
@@ -631,9 +659,9 @@ endpoints in `web/src/Agents.tsx`, `AgentKeys.tsx`, `AgentSchedules.tsx`,
 `AgentRequests.tsx`, `AgentImport.tsx`, `agentCommon.tsx` and `agent.css`:
 
 - Agents list with local per-module organization filter defaulting to all
-  accessible organizations, status/OS/group/search filters, paging, and a
-  local snapshot-retention panel showing/configuring `retention_days`
-  (default 365) only where the current role is owner/admin.
+  accessible organizations, status/OS/group/search filters and paging; no
+  snapshot-retention setting is exposed (changed-state history is permanent
+  for the agent lifetime).
 - Registration keys (org/instance scopes, optional directory bindings,
   expiry/use limits), one-time secret + server-generated Linux/Windows install
   commands, copy/dismiss and confirmed revocation; installation screen with
@@ -641,15 +669,19 @@ endpoints in `web/src/Agents.tsx`, `AgentKeys.tsx`, `AgentSchedules.tsx`,
 - Agent card with status, effective schedule, active requests, version
   history, audit/request history and confirmed server-side actions (manual
   inventory/config/diagnostics request, credential rotation with one-time
-  secret, revocation, archive/restore). Raw v1 snapshots are listed and viewed
-  by section or JSON and downloaded without requiring Inventory matching,
-  candidate selection or asset binding.
+  secret, revocation, archive/restore). Raw v1 snapshots are listed as the
+  permanent history of changed states, viewed by section or JSON and
+  downloaded without requiring Inventory matching, candidate selection or
+  asset binding.
 - Schedules (global/org/group/agent; interval/time/CRON; timezone, jitter,
-  enabled override) with role-gated create/edit/delete and effective-schedule
-  preview.
+  enabled override) with role-gated create/edit/delete, effective-schedule
+  preview and standard pagination of agent/group targets beyond the first
+  100 rows (including search for agent targets).
 - Addressed requests list with bulk launch (inventory/config/diagnostics,
-  bounded jitter), confirmed individual/bulk cancel and request detail with
-  transition history; no lease, universal command or new queue exists.
+  bounded jitter, standard agent pagination/search preserving selection across
+  pages and the server limit of 100 agents per batch), confirmed
+  individual/bulk cancel and request detail with transition history; no lease,
+  universal command or new queue exists.
 - Offline JSON import with explicit organization write scope, file/text input,
   preview validation summary, idempotent commit/duplicate/conflict feedback;
   no automatic agent/asset creation and no #222 matching UI.
@@ -835,8 +867,9 @@ directory listings and internal command trees are bounded and command
 child processes are terminated with their descendants. Windows runtime
 isolation is only claimed by the legacy cross-build, not executed in CI.
 Server validates schema, redacts disallowed values and enforces 4 MiB
-uncompressed JSON, array/string limits, gzip compression, quota and
-configurable retention (default 365 days; always keep latest snapshot).
+uncompressed JSON, array/string limits, gzip compression and permanent
+changed-state history for the lifetime of the agent record (no time-based
+snapshot retention; other cleanup unchanged).
 At-rest storage is compressed `bytea` payload plus bounded summary `jsonb`,
 not an executable/script store.
 
@@ -894,6 +927,13 @@ details may refine column names without changing contracts):
   and reject a second running update. Request idempotency keys are
   `agent.request.create`, `agent.request.bulk`, `agent.request.cancel` and
   `agent.request.cancel_bulk`; audit object is `agent_request`.
+- **043 `agent_snapshot_history`**: owner decision 25.12. Adds
+  `agents.last_inventory_at` and `snapshots.state_sha256`; only material
+  changed agent states create historical rows, unchanged accepted snapshots
+  update `last_inventory_at` without a row. Replaces snapshot functions with
+  state-hash comparison, updates `agent_list_json`, and removes time-based
+  snapshot deletion from `retention_cleanup` (request/rate-limit cleanup
+  unchanged; snapshot history is permanent for the agent record).
 
 Core tables and invariants:
 
@@ -905,7 +945,7 @@ Core tables and invariants:
   same-org directory record; counters/checks constraints.
 - `agents(id, org_id, created_by_key_id, hostname, os, arch, agent_version,
   collector_version, capabilities jsonb, config_revision, last_seen_at,
-  enrolled_at, archived_at, revoked_at, version, timestamps)`:
+  last_inventory_at, enrolled_at, archived_at, revoked_at, version, timestamps)`:
   org fixed at enrollment; composite `(org_id,id)` uniqueness for tenant
   integrity; credentials/history reference `(org_id,agent_id)`.
 - `agent_credentials(id, org_id, agent_id, digest bytea UNIQUE, state
@@ -946,13 +986,15 @@ Core tables and invariants:
   pending request per agent/kind is coalesced by cancelling older pending
   rows; active requests are capped at 50 per agent.
 - `snapshots(id, org_id, agent_id, source, sample_id uuid, schema_version,
-  content_sha256 bytea, payload bytea, payload_bytes, uncompressed_bytes,
-  collected_at, received_at, agent_version, collector_version, warnings
-  jsonb, errors jsonb, summary jsonb, imported_by, retention_until,
-  UNIQUE(org_id, sample_id))`; composite org/agent integrity; `source=agent`
-  requires agent_id, offline requires imported_by; payload gzip/canonical
-  JSON; checks size limits; retention job keeps latest per agent and deletes
-  expired.
+  content_sha256 bytea, state_sha256 bytea, payload bytea, payload_bytes,
+  uncompressed_bytes, collected_at, received_at, agent_version,
+  collector_version, warnings jsonb, errors jsonb, summary jsonb,
+  imported_by, retention_until, UNIQUE(org_id, sample_id))`; composite
+  org/agent integrity; `source=agent` requires agent_id, offline requires
+  imported_by; payload gzip/canonical JSON; checks size limits. `state_sha256`
+  is the normalized configuration state used to store only changed agent
+  states; `retention_until` remains for schema compatibility but snapshot
+  history is never time-pruned.
 - `observations(id, org_id, agent_id, snapshot_id, entity_kind, facts jsonb,
   match_state 'unmatched|matched|ambiguous|conflict|ignored', first_seen_at,
   last_seen_at, last_snapshot_id, version)`; normalized facts only, no
@@ -971,7 +1013,8 @@ Core tables and invariants:
   resolved_by)`. Neither table has cascading deletes into Inventory.
 - `agent_policies(org_id PRIMARY KEY, auto_create_unrecorded boolean default
   false, retention_days integer default 365 check 1..3650, version,
-  updated_by/at)`.
+  updated_by/at)`; `retention_days` is retained for API compatibility but
+  no longer deletes snapshot history.
 - `artifact_releases(version, artifact, os, arch, sha256, size_bytes,
   min_version, key_id, signature, manifest_sha256, published_at, PRIMARY KEY
   (version, artifact))` loaded from verified embedded manifest; no private
@@ -1053,8 +1096,8 @@ Organization lifecycle:
 | Compromised update channel / malicious binary | all hosts running agent | Ed25519 manifest signature with built-in public key, sha256/size/version checks, immutable embedded artifacts, no private key on server/agent, atomic install + `.previous` rollback, privileged helper revalidates, key rotation/revocation; tests bad signature/hash/version/rollback. |
 | Cross-tenant or ACL bypass | other org data/assets/keys | Separate middleware prefixes, explicit org scope, composite integrity checks, RLS forced, SECURITY DEFINER fixed search_path, no direct runtime grants, live membership checks, MCP scope ∩ role, negative API/DB tests. |
 | Host privilege escalation / arbitrary execution | host, data | Fixed request set/no shell, bounded collectors/timeouts, daemon runs unprivileged except narrow update helper which verifies signature/manifest; no local listener; diagnostics fixed safe fields; no arbitrary paths. |
-| Sensitive data leakage in snapshots/logs | secrets, documents, license keys, PII | Allowlisted collectors, explicit exclusion list, redaction, strict schema/size limits, gzip retention, no license keys/process command lines/arbitrary files; logs/config never contain credential; snapshots not in MCP secret surfaces; backup access controlled. |
-| Availability abuse / queue flooding | server, agent disk, DB | Rate limits enroll/poll/snapshot/import, fixed payload/size limits, pending coalescing/cancel, active-request cap, scheduler advisory lock/idempotent unique keys, jitter, bounded backoff <= 5 min, retention cleanup. |
+| Sensitive data leakage in snapshots/logs | secrets, documents, license keys, PII | Allowlisted collectors, explicit exclusion list, redaction, strict schema/size limits, gzip storage, no license keys/process command lines/arbitrary files; logs/config never contain credential; snapshots not in MCP secret surfaces; backup access controlled. |
+| Availability abuse / queue flooding | server, agent disk, DB | Rate limits enroll/poll/snapshot/import, fixed payload/size limits, pending coalescing/cancel, active-request cap, scheduler advisory lock/idempotent unique keys, jitter, bounded backoff <= 5 min, request/rate-limit cleanup (snapshot history permanent). |
 | Compromised MIRV server | inventory metadata, integration keys | Agent has no Vault/Runbooks access and stores no update signing key; signed updates limit code injection; fixed requests limit host action; server DB secrets hashed; root/backups protected. Residual: server can read snapshots/requests for its org scope. |
 | MirvMon/namespace collision | joint host operation | Distinct names/paths/services/packages/ports/API/schema/keys; no runtime or remote activation; joint-install test required. |
 | Offline snapshot loss/corruption | current snapshot | The agent stores only the single actual snapshot (one snapshot envelope in `queue.json`), replaced atomically via rename (0600, fsync); the commit point is the atomic rename: pre-commit failures preserve the previous snapshot on disk and in memory, while post-commit directory-sync warnings are applied to memory and reported so Store/lastCollection/config/enroll/update/health/CLI never hide `CommittedError` or diverge from disk. Diagnostics are safe (redacted, no secrets) and never claim durability when post-rename sync failed. Legacy FIFO `queue.json` JSON arrays are migrated atomically to the newest valid snapshot (empty array to an empty store; corrupt/oversized input is rejected unchanged); no quantity limit and no quarantine. Pending delivery never blocks a due/forced collection: a new snapshot replaces the pending one and multi-day offline recovery delivers only the latest actual snapshot. Redelivery repeats the current snapshot while the server is unreachable and never creates duplicates by sample_id (idempotent update). Confirmed acceptance is persisted in `snapshot-delivery.json` keyed by sample_id and content digest, so a delivered snapshot is not uploaded again after restart while an undelivered one is redelivered with the same sample_id; a crash before the delivery record is written safely falls back to redelivery. Mandatory `Once(require_delivery)` succeeds only after a confirmed acceptance, not on permanent/local-limit rejection or failed inventory request. last collection time is persisted before memory updates in `last-collection.json`; negotiated snapshot/result limits are enforced locally; health file no secrets. |
@@ -1076,8 +1119,10 @@ it never calls the server or persists. It remains the approved visual/UX
 record and includes the #222 discovered-device/matching/stock design screens
 that are not implemented in the production UI yet. The production Agent
 workspace in `web/` (section 5.8) implements agents, registration keys,
-installation, agent card with raw snapshot viewer/download, schedules,
-addressed requests, retention and offline JSON import. Production feature
+installation, agent card with changed-state history/raw snapshot
+viewer/download, schedules, addressed requests and offline JSON import; the
+snapshot-retention control is removed per owner decision 25.12 (history is
+permanent). Production feature
 work follows the verified prototype rules:
 
 - Agents list with local organization filter defaulting to All accessible
@@ -1093,8 +1138,9 @@ work follows the verified prototype rules:
   override, simple interval/time and CRON, timezone, jitter, enabled),
   request queue (bulk run, cancel/status, history), discovered
   devices (candidate/ambiguous/manual match, create explicit asset, ignore,
-  discrepancies, stock suggestions, optional auto-create policy/retention),
-  offline JSON import (organization write scope, preview, validation
+  discrepancies, stock suggestions, optional auto-create policy; the old
+  prototype retention field is superseded by permanent changed-state
+  history), offline JSON import (organization write scope, preview, validation
   warnings/errors, duplicate detection, candidate matches, commit/idempotent
   result).
 - Desktop/mobile, light/dark, keyboard focus/Escape/modal semantics, WCAG AA
@@ -1135,7 +1181,9 @@ before an agent release.
   create/coalesce/cancel/result/dedup after restart; collectors on synthetic
   fixtures (SMBIOS/DIMM/disk/GPU/NIC/EDID/software/virtualization/placeholders/
   redaction) plus real timeout/cancellation/child-process/bounded-directory
-  tests; schema v1/golden/limits; offline collect/import;
+  tests; schema v1/golden/limits; snapshot state-hash normalization
+  (volatile fields/timestamps/uptime/ordered collections normalized, real changes
+  change hash, A-B-A); offline collect/import;
   Ed25519/sha256/size/rollback; worker-isolated real blocking/timeout and
   repeated-cancellation leak checks, output bounds, strict snapshot
   validation, degraded-state blocking and recovery; update awaiting_restart
@@ -1154,7 +1202,9 @@ before an agent release.
   10k-agent scheduler load regression within the worker timeout, effective
   schedule-change stale cancellation/events with unsafe-state blocking and
   manual preservation on a mixed moderate fleet with accumulated history,
-  snapshot compression/retention, matching strong/weak/conflict/reinstall/
+  snapshot compression/state-change history (first/unchanged with different
+  UUID/time/real change/return to previous/redelivery/archive/permanent
+  no-time-deletion/ACL), matching strong/weak/conflict/reinstall/
   duplicates/races, no automatic Inventory changes, backup/restore with
   non-empty agent data.
 - System/e2e: Linux DEB/RPM/shell install-upgrade-uninstall in isolated

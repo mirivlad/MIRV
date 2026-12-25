@@ -1,8 +1,8 @@
 import {useEffect,useRef,useState} from 'react';
 import type {FormEvent} from 'react';
 import type {Lang} from './i18n';
-import {downloadJSON,errCode,errText,fmtDate,isAdmin,isWriter,Modal,newKey,orgById,OrgFilter,Pill,scheduleSummary} from './agentCommon';
-import type {Agent,Api,CreatedKey,GroupRow,Org,Policy,RequestRow,SnapshotDetail,SnapshotSummary} from './agentCommon';
+import {downloadJSON,errCode,errText,fmtDate,isWriter,Modal,newKey,orgById,OrgFilter,Pill,scheduleSummary} from './agentCommon';
+import type {Agent,Api,CreatedKey,GroupRow,Org,RequestRow,SnapshotDetail,SnapshotSummary} from './agentCommon';
 import './agent.css';
 
 const labels={
@@ -10,16 +10,12 @@ const labels={
  all:'Все',online:'В сети',degraded:'Нестабильно',offline:'Не в сети',never_seen:'Не выходил на связь',
  host:'Хост',version:'Версия',lastSeen:'Последняя связь',lastInventory:'Последняя инвентаризация',requests:'Активные запросы',
  open:'Открыть',empty:'Агентов пока нет',emptyHint:'Установите агента с ключом регистрации или импортируйте offline JSON.',
- loading:'Загрузка…',retry:'Повторить',refresh:'Обновить',prev:'Назад',next:'Далее',orgFilter:'Все доступные организации',
- retention:'Хранение снимков',retentionHint:'Сервер хранит снимки и историю указанное число дней; последний снимок агента сохраняется всегда. По умолчанию 365 дней.',
- days:'Дней хранения',save:'Сохранить',saved:'Политика хранения сохранена',invalidRetention:'Укажите целое число от 1 до 3650',readonly:'Только чтение'},
+ loading:'Загрузка…',retry:'Повторить',refresh:'Обновить',prev:'Назад',next:'Далее',orgFilter:'Все доступные организации'},
  en:{title:'Agents',org:'Organization',status:'Connection status',os:'OS',group:'Group',search:'Search host, OS, version',
  all:'All',online:'Online',degraded:'Degraded',offline:'Offline',never_seen:'Never seen',
  host:'Host',version:'Version',lastSeen:'Last seen',lastInventory:'Last inventory',requests:'Active requests',
  open:'Open',empty:'No agents yet',emptyHint:'Install an agent with a registration key or import offline JSON.',
- loading:'Loading…',retry:'Retry',refresh:'Refresh',prev:'Previous',next:'Next',orgFilter:'All accessible organizations',
- retention:'Snapshot retention',retentionHint:'The server keeps snapshots and history for this many days; the latest agent snapshot is always kept. Default is 365 days.',
- days:'Retention days',save:'Save',saved:'Retention policy saved',invalidRetention:'Enter an integer from 1 to 3650',readonly:'Read-only'}
+ loading:'Loading…',retry:'Retry',refresh:'Refresh',prev:'Previous',next:'Next',orgFilter:'All accessible organizations'}
 };
 
 export function AgentsList({api,orgs,lang,onSessionLost,onOpenAgent}:{api:Api;orgs:Org[];lang:Lang;onSessionLost:()=>void;onOpenAgent:(id:string)=>void}){
@@ -77,46 +73,7 @@ export function AgentsList({api,orgs,lang,onSessionLost,onOpenAgent}:{api:Api;or
     </article>)}</div>
    </div>}
   <div className="agent-pager"><button disabled={!offset||loading} onClick={()=>setOffset(x=>Math.max(0,x-100))}>{t.prev}</button><button disabled={rows.length<100||loading} onClick={()=>setOffset(x=>x+100)}>{t.next}</button></div>
-  {orgs.length>0&&<RetentionPanel api={api} orgs={orgs} filterOrg={org} lang={lang} onSessionLost={onSessionLost}/>}
  </div>;
-}
-
-function RetentionPanel({api,orgs,filterOrg,lang,onSessionLost}:{api:Api;orgs:Org[];filterOrg:string;lang:Lang;onSessionLost:()=>void}){
- const ru=lang==='ru';const visible=filterOrg?orgs.filter(o=>o.id===filterOrg):orgs;
- const [policies,setPolicies]=useState<Record<string,Policy>>({}),[days,setDays]=useState<Record<string,string>>({});
- const [loading,setLoading]=useState(false),[error,setError]=useState<unknown>(null),[busy,setBusy]=useState(false),[notice,setNotice]=useState('');
- useEffect(()=>{
-  let alive=true;setLoading(true);setError(null);setNotice('');
-  Promise.all(visible.map(o=>api<Policy>('/agents/policies/'+o.id).then(p=>({org:o.id,p})))).then(list=>{
-   if(!alive)return;const next:Record<string,Policy>={},d:Record<string,string>={};
-   for(const {org,p} of list){next[org]=p;d[org]=String(p.retention_days)}
-   setPolicies(next);setDays(d);setLoading(false);
-  }).catch(e=>{if(!alive)return;if(errCode(e)==='unauthenticated'){onSessionLost();return}setError(e);setLoading(false)});
-  return()=>{alive=false};
- },[api,orgs,filterOrg,onSessionLost]);
- async function save(org:Org){
-  if(busy)return;const value=Number(days[org.id]),pol=policies[org.id];
-  if(!Number.isInteger(value)||value<1||value>3650){setError(new Error('invalid_input'));return}
-  setBusy(true);setError(null);setNotice('');
-  try{
-   const next=await api<Policy>('/agents/policies/'+org.id,{auto_create_unrecorded:pol.auto_create_unrecorded,retention_days:value,version:pol.version,request_key:newKey()});
-   setPolicies(x=>({...x,[org.id]:next}));setDays(x=>({...x,[org.id]:String(next.retention_days)}));setNotice(ru?'Политика хранения сохранена':'Retention policy saved');
-  }catch(e){if(errCode(e)==='unauthenticated'){onSessionLost();return}setError(e)}finally{setBusy(false)}
- }
- return <section className="panel padded agent-retention">
-  <h2>{ru?'Хранение снимков':'Snapshot retention'}</h2>
-  <p className="muted">{ru?'Сервер хранит снимки и историю указанное число дней; последний снимок агента сохраняется всегда. По умолчанию 365 дней.':'The server keeps snapshots and history for this many days; the latest agent snapshot is always kept. Default is 365 days.'}</p>
-  {!!error&&<p className="error" role="alert">{errCode(error)==='invalid_input'?ru?'Укажите целое число от 1 до 3650':'Enter an integer from 1 to 3650':errText(error,lang)}</p>}
-  {notice&&<p className="notice" role="status">{notice}</p>}
-  {loading?<p className="muted">{ru?'Загрузка…':'Loading…'}</p>:<div className="agent-policy-grid">{visible.map(org=>{
-   const editable=isAdmin(org);const pol=policies[org.id];
-   return <div key={org.id} className="agent-policy-card" data-policy-org={org.id}>
-    <strong>{org.name}</strong>
-    {editable&&pol?<div className="agent-inline-form"><label>{ru?'Дней хранения':'Retention days'}<input id={'retention-'+org.id} type="number" min={1} max={3650} step={1} value={days[org.id]??''} onChange={e=>setDays(x=>({...x,[org.id]:e.target.value}))}/></label><button id={'save-retention-'+org.id} className="primary" disabled={busy} onClick={()=>void save(org)}>{ru?'Сохранить':'Save'}</button></div>
-     :<p className="muted">{pol?pol.retention_days:365} {ru?'дней':'days'}{!editable&&<> · {ru?'только чтение':'read-only'}</>}</p>}
-   </div>;
-  })}</div>}
- </section>;
 }
 
 type HistoryItem={kind:string;id:string;action?:string;to_state?:string;occurred_at:string;details?:Record<string,unknown>;request_id?:string;from_state?:string|null;object_type?:string;object_id?:string};
@@ -139,7 +96,7 @@ const cardText={
  confirmCancel:'Отменить этот запрос? Агент не начнёт его выполнение.',
  schedule:'Эффективное расписание',noSchedule:'Расписание не задано',enabled:'Включено',disabled:'Отключено',inherited:'Источник',
  scope_global:'Глобальное',scope_org:'Организация',scope_group:'Группа',scope_agent:'Индивидуальное',
- snapshots:'Снимки агента',snapshotsHint:'Серверная история сырых снимков v1. Просмотр не зависит от сопоставления с Inventory и привязки к активу.',
+ snapshots:'Снимки агента',snapshotsHint:'История изменившихся состояний агента v1 за всё время его существования; просмотр не зависит от сопоставления с Inventory и привязки к активу.',
  noSnapshots:'Снимков нет',source:'Источник',source_agent:'Агент',source_offline:'Offline JSON',collected:'Собран',received:'Получен',
  bytes:'Байты',warnings:'Предупреждения',errors:'Ошибки',view:'Смотреть',download:'Скачать',sections:'Секции',json:'JSON',
  snapshotLoading:'Загрузка снимка…',snapshotDownloaded:'Снимок скачан',noData:'Нет данных',closeSnapshot:'Закрыть просмотр',
@@ -161,7 +118,7 @@ const cardText={
  confirmCancel:'Cancel this request? The agent will not start it.',
  schedule:'Effective schedule',noSchedule:'No schedule',enabled:'Enabled',disabled:'Disabled',inherited:'Source',
  scope_global:'Global',scope_org:'Organization',scope_group:'Group',scope_agent:'Individual',
- snapshots:'Agent snapshots',snapshotsHint:'Server-side history of raw v1 snapshots. Viewing does not depend on Inventory matching or asset binding.',
+ snapshots:'Agent snapshots',snapshotsHint:'History of changed agent states v1 for the lifetime of the record; viewing does not depend on Inventory matching or asset binding.',
  noSnapshots:'No snapshots',source:'Source',source_agent:'Agent',source_offline:'Offline JSON',collected:'Collected',received:'Received',
  bytes:'Bytes',warnings:'Warnings',errors:'Errors',view:'View',download:'Download',sections:'Sections',json:'JSON',
  snapshotLoading:'Loading snapshot…',snapshotDownloaded:'Snapshot downloaded',noData:'No data',closeSnapshot:'Close viewer',

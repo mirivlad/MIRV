@@ -39,7 +39,6 @@
 .agent-secret-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
 .agent-secret-row code{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:7px 9px;flex:1;min-width:min(100%,180px)}
 .agent-command{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:10px;margin:0;max-height:260px;overflow:auto}
-.agent-retention{display:grid;gap:8px}
 .agent-policy-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:10px}
 .agent-policy-card{border:1px solid var(--line);border-radius:8px;padding:12px;display:grid;gap:8px;min-width:0}
 .agent-inline-form{display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap}
@@ -77,11 +76,14 @@
 .agent-modal textarea{font-family:ui-monospace,monospace;resize:vertical}
 .agent-check{display:flex!important;align-items:flex-start;gap:8px;color:var(--ink)!important;font-weight:500!important}
 .agent-check input{width:auto!important;flex:0 0 auto;margin-top:3px}
-.agent-checks{border:1px solid var(--line);border-radius:8px;padding:10px;margin:0;display:grid;gap:6px;max-height:220px;overflow:auto}
+.agent-checks{border:1px solid var(--line);border-radius:8px;padding:10px;margin:0;display:grid;gap:6px;max-height:260px;overflow:auto}
 .agent-checks legend{font-weight:600;padding:0 4px}
+.agent-bulk-tools{display:flex;justify-content:flex-end;gap:6px;flex-wrap:wrap}
+.agent-target-pager{display:grid;gap:6px}
 .agent-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:end}
 .agent-form-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .agent-file-label{display:inline-flex!important;align-items:center;gap:6px;border:1px solid var(--line);border-radius:6px;padding:8px 11px;cursor:pointer;color:var(--ink)!important;background:var(--panel);font-size:14px!important;font-weight:500!important}
+.agent-file-label.agent-disabled{opacity:.6;cursor:default}
 .agent-file-label input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
 .agent-import textarea{width:100%;min-height:180px}
 .agent-import-result{display:grid;gap:10px}

@@ -8,7 +8,8 @@ Screens: agents, registration keys, installation, agent card, schedules,
 request queue, discovered devices/discrepancies/stock suggestions and offline
 JSON import. The stage 9 production admin UI in `web/` implements agents,
 registration keys, installation, scheduled/addressed request management,
-offline import, retention and independent raw snapshot viewing/download;
+offline import, changed-state history and independent raw snapshot
+viewing/download with no retention setting;
 discovered-device/matching/stock screens remain #222 design work. Local
 organization filters default to all accessible
 organizations in every module; there is no global organization selector.

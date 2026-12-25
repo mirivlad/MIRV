@@ -15,7 +15,7 @@ assert.ok(base,'MIRV_TEST_BASE is required');
 const errors=[];
 const suffix=randomUUID().slice(0,8);
 const slug=engine+'-'+suffix;
-const sample1=randomUUID(),sample2=randomUUID();
+const sample1=randomUUID(),sample2=randomUUID(),sample3=randomUUID();
 const host1='ui-agent-'+slug,host2='ui-agent2-'+slug;
 const orgAName='UI Agent A '+slug,orgBName='UI Agent B '+slug;
 const viewerName='ui-viewer-'+suffix;
@@ -64,6 +64,32 @@ try{
  const viewerAccount=await req('/accounts',{username:viewerName,display_name:'UI Viewer '+suffix,password,request_key:randomUUID()});
  await req('/organizations/'+orgA+'/members',{username:viewerName,role:'viewer',expected:'none'});
  await p.reload();await p.locator('#logout').waitFor();
+ const fakeAgents=(count,start)=>Array.from({length:count},(_,i)=>{
+  const n=start+i;return {id:randomUUID(),org_id:orgB,org_name:orgBName,hostname:'bulk-'+String(n).padStart(3,'0')+'-'+slug,
+   os:'linux',arch:'amd64',agent_version:'1.0.0',status:'never_seen',archived_at:null,revoked_at:null};
+ });
+ const fakeGroups=(count,start)=>Array.from({length:count},(_,i)=>{
+  const n=start+i;return {id:randomUUID(),org_id:orgB,name:'group-'+String(n).padStart(3,'0')+'-'+slug,description:'',
+   version:1,archived_at:null,members:[]};
+ });
+ const agentPageRoute=async route=>{
+  const u=new URL(route.request().url());
+  if(u.pathname==='/api/v1/agents'&&u.searchParams.get('org_id')===orgB){
+   const off=Number(u.searchParams.get('offset')||0);
+   const list=off===0?fakeAgents(100,0):off===100?fakeAgents(1,100):[];
+   await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(list)});return;
+  }
+  await route.continue();
+ };
+ const groupPageRoute=async route=>{
+  const u=new URL(route.request().url());
+  if(u.pathname==='/api/v1/agents/groups'&&u.searchParams.get('org_id')===orgB){
+   const off=Number(u.searchParams.get('offset')||0);
+   const list=off===0?fakeGroups(100,0):off===100?fakeGroups(1,100):[];
+   await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(list)});return;
+  }
+  await route.continue();
+ };
 
  // Registration keys: create through UI, capture one-time secret/commands.
  await nav(p,'nav-agent-keys');
@@ -91,16 +117,19 @@ try{
  const e1=await enroll(host1),e2=await enroll(host2);
  const agent1=e1.agent_id,agent2=e2.agent_id,cred1=e1.credential;
  const fixture=JSON.parse(readFileSync(resolve('tests/fixtures/mirv-agent/snapshot-linux-agent.json'),'utf8'));
- const upload=async sample=>{
+ const upload=async (sample,serial)=>{
   const snap=JSON.parse(JSON.stringify(fixture));
   snap.agent_id=agent1;snap.sample_id=sample;snap.collected_at='2026-12-19T09:30:00Z';
   snap.host.hostname=host1;snap.sections.system.hostname=host1;
-  snap.sections.smbios.serial_number='UI-SERIAL-'+slug;
+  snap.sections.smbios.serial_number=serial;
   snap.sections.system.password='TOPSECRET-UI-'+slug;
   return nodeAgent('/snapshots','POST',cred1,snap,201);
  };
- const up1=await upload(sample1),up2=await upload(sample2);
- assert.equal(up1.status,'accepted');assert.equal(up2.status,'accepted');
+ const up1=await upload(sample1,'UI-SERIAL-A-'+slug),up2=await upload(sample2,'UI-SERIAL-B-'+slug);
+ const up3=await upload(sample3,'UI-SERIAL-B-'+slug);
+ assert.equal(up1.status,'accepted');assert.equal(up1.changed,true);
+ assert.equal(up2.status,'accepted');assert.equal(up2.changed,true);
+ assert.equal(up3.status,'accepted');assert.equal(up3.changed,false,'unchanged snapshot not stored');
 
  // Install screen reuses the one-time key in generated commands and tabs.
  await p.locator('#agent-key-goto-install').click();
@@ -157,14 +186,9 @@ try{
  await p.waitForFunction(()=>document.querySelectorAll('main tbody tr').length===2);
  await p.locator('main tbody tr').filter({hasText:host1}).waitFor();
 
- // Retention default 365 is displayed and configurable for organization owner/admin.
- const retention=p.locator('#retention-'+orgA);
- await retention.waitFor();
- assert.equal(await retention.inputValue(),'365');
- await retention.fill('30');
- await p.locator('#save-retention-'+orgA).click();
- await p.locator('.agent-retention .notice').filter({hasText:'Политика хранения сохранена'}).waitFor();
- assert.equal((await req('/agents/policies/'+orgA)).retention_days,30);
+ // Snapshot retention is intentionally absent; history is retained for the record lifetime.
+ assert.equal(await p.locator('.agent-retention').count(),0,'snapshot retention UI removed');
+ assert.equal((await p.locator('main').innerText()).includes('Хранение снимков'),false,'no retention label');
 
  // Agent card: one heading, one back control, manual actions, raw snapshots view/download, history.
  await p.locator('main tbody tr').filter({hasText:host1}).locator('button.agent-link').click();
@@ -217,7 +241,7 @@ try{
  await p.locator('#agent-history .agent-list-item').first().waitFor();
 
  // History/versions/latest views stay loaded; status filters reflect active list.
- console.log('PASS '+engine+' agent keys/install, agents list/filter, retention, card actions and raw snapshot view/download');
+ console.log('PASS '+engine+' agent keys/install, agents list/filter, history UI, card actions and raw snapshot view/download');
 
  // Requests page: local filters, bulk launch, cancel selected/individual detail, events.
  await nav(p,'nav-agent-requests');
@@ -225,11 +249,27 @@ try{
  assert.equal(await p.locator('#agent-request-f-org').inputValue(),'');
  await p.locator('#agent-request-f-org').selectOption(orgA);
  await p.locator('main tbody tr').first().waitFor();
+ await p.route(/\/api\/v1\/agents\?/,agentPageRoute);
  await p.locator('#agent-request-bulk').click();
+ await p.locator('dialog[open] #agent-bulk-org').waitFor();
+ // Standard pagination reaches agents beyond the first 100 without losing selection across pages.
+ await p.locator('dialog[open] #agent-bulk-org').selectOption(orgB);
+ await p.waitForFunction(()=>document.querySelectorAll('dialog[open] input[name=bulk-agent]').length===100);
+ assert.equal(await p.locator('#agent-bulk-next').isDisabled(),false);
+ await p.locator('#agent-bulk-next').click();
+ await p.waitForFunction(()=>document.querySelectorAll('dialog[open] input[name=bulk-agent]').length===1);
+ await p.locator('dialog[open] input[name=bulk-agent]').first().check();
+ await p.locator('dialog[open] .agent-checks legend').filter({hasText:'1 / 100'}).waitFor();
+ await p.locator('#agent-bulk-prev').click();
+ await p.waitForFunction(()=>document.querySelectorAll('dialog[open] input[name=bulk-agent]').length===100);
  await p.locator('dialog[open] #agent-bulk-org').selectOption(orgA);
+ await p.waitForFunction(()=>document.querySelectorAll('dialog[open] input[name=bulk-agent]').length===2);
+ await p.unroute(/\/api\/v1\/agents\?/,agentPageRoute);
  await p.locator('dialog[open] input[name=bulk-agent]').first().waitFor();
  const agentChecks=p.locator('dialog[open] input[name=bulk-agent]');
  assert.equal(await agentChecks.count(),2);
+ assert.equal(await p.locator('#agent-bulk-prev').isDisabled(),true);
+ assert.equal(await p.locator('#agent-bulk-next').count(),1);
  await agentChecks.nth(0).check();
  await agentChecks.nth(1).check();
  await p.locator('#agent-bulk-kind').selectOption('diagnostics');
@@ -279,6 +319,44 @@ try{
  await p.locator('dialog[open] button[type=submit]').click();
  await p.locator('#agent-schedule-notice').filter({hasText:'Расписание удалено'}).waitFor();
  await p.waitForFunction(name=>!Array.from(document.querySelectorAll('main tbody tr')).some(r=>r.textContent?.includes(name)),orgAName);
+ // Global schedule validation still enforces common kind/timezone/jitter checks.
+ await p.locator('#agent-schedule-create').click();
+ await p.locator('dialog[open]').waitFor();
+ await p.locator('#agent-schedule-scope').selectOption('global');
+ await p.locator('#agent-schedule-kind').selectOption('cron');
+ await p.locator('#agent-schedule-cron').fill('bad');
+ await p.locator('#agent-schedule-timezone').fill('UTC');
+ await p.locator('#agent-schedule-jitter').fill('0');
+ await p.locator('dialog[open] button[type=submit]').click();
+ await p.locator('dialog[open] [role=alert]').filter({hasText:'CRON должен содержать 5 полей'}).waitFor();
+ await p.locator('dialog[open] button[type=button]').filter({hasText:'Отмена'}).click();
+ await p.locator('dialog[open]').waitFor({state:'detached'});
+ // Bulk and schedule target selectors expose standard pagination controls.
+ assert.equal(await p.locator('#agent-schedule-preview-prev').count(),1);
+ assert.equal(await p.locator('#agent-schedule-preview-next').count(),1);
+ // Schedule agent/group target pagination reaches rows beyond the first 100.
+ await p.route(/\/api\/v1\/agents\?/,agentPageRoute);
+ await p.locator('#agent-schedule-create').click();
+ await p.locator('dialog[open]').waitFor();
+ await p.locator('#agent-schedule-scope').selectOption('agent');
+ await p.locator('#agent-schedule-org').selectOption(orgB);
+ await p.waitForFunction(()=>document.querySelectorAll('#agent-schedule-target option').length===100&&!document.querySelector('#agent-schedule-target').disabled);
+ await p.locator('#agent-schedule-target-next').click();
+ await p.waitForFunction(()=>Array.from(document.querySelectorAll('#agent-schedule-target option')).some(o=>o.textContent.includes('bulk-100')));
+ await p.unroute(/\/api\/v1\/agents\?/,agentPageRoute);
+ await p.locator('dialog[open] button[type=button]').filter({hasText:'Отмена'}).click();
+ await p.locator('dialog[open]').waitFor({state:'detached'});
+ await p.route(/\/api\/v1\/agents\/groups\?/,groupPageRoute);
+ await p.locator('#agent-schedule-create').click();
+ await p.locator('dialog[open]').waitFor();
+ await p.locator('#agent-schedule-scope').selectOption('group');
+ await p.locator('#agent-schedule-org').selectOption(orgB);
+ await p.waitForFunction(()=>document.querySelectorAll('#agent-schedule-target option').length===100&&!document.querySelector('#agent-schedule-target').disabled);
+ await p.locator('#agent-schedule-target-next').click();
+ await p.waitForFunction(()=>Array.from(document.querySelectorAll('#agent-schedule-target option')).some(o=>o.textContent.includes('group-100')));
+ await p.unroute(/\/api\/v1\/agents\/groups\?/,groupPageRoute);
+ await p.locator('dialog[open] button[type=button]').filter({hasText:'Отмена'}).click();
+ await p.locator('dialog[open]').waitFor({state:'detached'});
 
  // Offline import: JSON validation, preview, commit and duplicate idempotency.
  await nav(p,'nav-agent-import');
@@ -291,13 +369,34 @@ try{
  off.sample_id=randomUUID();off.host.hostname='offline-ui-'+slug;
  off.sections.system.hostname='offline-ui-'+slug;off.sections.smbios.serial_number='OFF-UI-'+slug;
  await p.locator('#agent-import-json').fill(JSON.stringify(off,null,2));
+ // Preview/commit lock: organization, JSON, file and actions are blocked while a request is in flight.
+ let releasePreview;
+ const previewGate=new Promise(resolve=>{releasePreview=resolve});
+ let holdPreview=true;
+ await p.route(/\/api\/v1\/agents\/import\/preview$/,async route=>{
+  if(holdPreview){holdPreview=false;await previewGate}
+  await route.continue();
+ });
  await p.locator('#agent-import-preview').click();
+ await p.waitForFunction(()=>['agent-import-org','agent-import-json','agent-import-file','agent-import-sample','agent-import-preview','agent-import-clear'].every(id=>document.getElementById(id)?.disabled));
+ releasePreview();
  await p.locator('#agent-import-result').waitFor();
+ await p.unroute(/\/api\/v1\/agents\/import\/preview$/);
  assert.ok((await p.locator('#agent-import-result').innerText()).includes(off.sample_id));
  assert.ok((await p.locator('#agent-import-result').innerText()).includes('Валиден'));
  assert.equal(await p.locator('#agent-import-commit').isDisabled(),false);
+ let releaseCommit;
+ const commitGate=new Promise(resolve=>{releaseCommit=resolve});
+ let holdCommit=true;
+ await p.route(/\/api\/v1\/agents\/import$/,async route=>{
+  if(holdCommit){holdCommit=false;await commitGate}
+  await route.continue();
+ });
  await p.locator('#agent-import-commit').click();
+ await p.waitForFunction(()=>['agent-import-org','agent-import-json','agent-import-file','agent-import-sample','agent-import-preview','agent-import-clear','agent-import-commit'].every(id=>document.getElementById(id)?.disabled));
+ releaseCommit();
  await p.locator('#agent-import-notice').filter({hasText:'Импорт сохранён как обнаруженное устройство'}).waitFor();
+ await p.unroute(/\/api\/v1\/agents\/import$/);
  assert.equal(await p.locator('#agent-import-commit').isDisabled(),true);
  await p.locator('#agent-import-preview').click();
  await p.locator('#agent-import-result').filter({hasText:'Дубликат'}).waitFor();
@@ -325,9 +424,7 @@ try{
   await viewer.locator('main tbody tr').filter({hasText:host1}).waitFor();
   await viewer.locator('main tbody tr').filter({hasText:host2}).waitFor();
   await viewer.locator('#agent-f-org').selectOption(orgA);
-  const viewerPolicy=viewer.locator('.agent-policy-card[data-policy-org="'+orgA+'"]');
-  await viewerPolicy.filter({hasText:'30'}).waitFor();
-  assert.equal(await viewer.locator('#save-retention-'+orgA).count(),0,'viewer sees retention read-only');
+  assert.equal(await viewer.locator('.agent-retention').count(),0);
   await nav(viewer,'nav-agent-keys');
   await viewer.locator('main h1').filter({hasText:'Ключи регистрации'}).waitFor();
   assert.equal(await viewer.locator('#agent-key-create').count(),0,'viewer cannot create keys');

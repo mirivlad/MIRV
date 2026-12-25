@@ -42,9 +42,6 @@ export type SnapshotDetail=SnapshotSummary&{snapshot_id:string;payload:Record<st
 export type GroupRow={id:string;org_id:string;name:string;description:string;version:number;
  archived_at:string|null;members:{agent_id:string;hostname:string;os:string;arch:string;status:string}[]};
 
-export type Policy={org_id:string;auto_create_unrecorded:boolean;retention_days:number;version:number;
- updated_by:string|null;updated_at:string|null;role?:string};
-
 export const isWriter=(o:Org|undefined)=>!!o&&['owner','admin','editor'].includes(o.role);
 export const isAdmin=(o:Org|undefined)=>!!o&&['owner','admin'].includes(o.role);
 export const orgById=(orgs:Org[],id:string|null|undefined)=>orgs.find(o=>o.id===id);

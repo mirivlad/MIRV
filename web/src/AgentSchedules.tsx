@@ -1,7 +1,7 @@
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useState} from 'react';
 import type {FormEvent} from 'react';
 import type {Lang} from './i18n';
-import {errCode,errText,fmtDate,isAdmin,isWriter,newKey,orgById,OrgFilter,Pill,scheduleSummary} from './agentCommon';
+import {errCode,errText,isAdmin,isWriter,newKey,orgById,OrgFilter,Pill,scheduleSummary} from './agentCommon';
 import type {Agent,Api,GroupRow,Org,Schedule,User} from './agentCommon';
 import {Modal} from './agentCommon';
 import './agent.css';
@@ -12,6 +12,7 @@ const schedText={
  intervalSeconds:'Интервал, секунд',timeOfDay:'Время (ЧЧ:ММ)',cronExpr:'CRON (5 полей)',timezone:'Часовой пояс',jitter:'Jitter, секунд',enabled:'Включено',disabled:'Отключено',
  summary:'Расписание',empty:'Правил расписания нет',loading:'Загрузка…',retry:'Повторить',refresh:'Обновить',prev:'Назад',next:'Далее',target:'Цель',groupTarget:'Группа',agentTarget:'Агент',
  chooseTarget:'Выберите цель',chooseOrg:'Выберите организацию',invalidInterval:'Интервал должен быть целым числом от 60 секунд',invalidTime:'Время должно быть в формате ЧЧ:ММ',invalidCron:'CRON должен содержать 5 полей',invalidJitter:'Jitter должен быть от 0 до 3600',invalidTimezone:'Укажите часовой пояс',
+ search:'Поиск по имени',targetError:'Не удалось загрузить список целей',previewError:'Не удалось загрузить список агентов',page:'Страница',
  save:'Сохранить',cancel:'Отмена',confirmDelete:'Удалить правило расписания? Чтобы вернуть наследование более низкого уровня, удалите переопределение.',
  scheduleSaved:'Расписание сохранено',scheduleDeleted:'Расписание удалено',effective:'Эффективное расписание',effectiveFor:'Показать эффективное для',noAgents:'Нет доступных агентов',noSchedule:'Нет правила',inherited:'Источник',source:'Источник',
  confirmTitle:'Удалить расписание',createTitle:'Новое расписание',editTitle:'Изменить расписание',loadingGroups:'Загрузка…',precedence:'Приоритет: индивидуальное > группа > организация > глобальное. Отключённое правило — явный override; удалите правило, чтобы вернуть наследование.',version:'Версия'},
@@ -20,6 +21,7 @@ const schedText={
  intervalSeconds:'Interval, seconds',timeOfDay:'Time (HH:MM)',cronExpr:'CRON (5 fields)',timezone:'Timezone',jitter:'Jitter, seconds',enabled:'Enabled',disabled:'Disabled',
  summary:'Schedule',empty:'No schedule rules yet',loading:'Loading…',retry:'Retry',refresh:'Refresh',prev:'Previous',next:'Next',target:'Target',groupTarget:'Group',agentTarget:'Agent',
  chooseTarget:'Select a target',chooseOrg:'Select an organization',invalidInterval:'Interval must be an integer >= 60 seconds',invalidTime:'Time must be HH:MM',invalidCron:'CRON must contain 5 fields',invalidJitter:'Jitter must be 0..3600',invalidTimezone:'Enter a timezone',
+ search:'Search by name',targetError:'Could not load targets',previewError:'Could not load agents',page:'Page',
  save:'Save',cancel:'Cancel',confirmDelete:'Delete this schedule rule? Delete the override to restore lower-level inheritance.',
  scheduleSaved:'Schedule saved',scheduleDeleted:'Schedule deleted',effective:'Effective schedule',effectiveFor:'Show effective for',noAgents:'No accessible agents',noSchedule:'No rule',inherited:'Source',source:'Source',
  confirmTitle:'Delete schedule',createTitle:'New schedule',editTitle:'Edit schedule',loadingGroups:'Loading…',precedence:'Priority: individual > group > organization > global. A disabled rule is an explicit override; delete it to restore inheritance.',version:'Version'}
@@ -31,16 +33,19 @@ export function AgentSchedules({api,orgs,user,lang,onSessionLost}:{api:Api;orgs:
  const adminOrgs=orgs.filter(isAdmin),writerOrgs=orgs.filter(isWriter);
  const [org,setOrg]=useState(''),[scopeFilter,setScopeFilter]=useState(''),[offset,setOffset]=useState(0);
  const [rows,setRows]=useState<Schedule[]>([]),[groups,setGroups]=useState<GroupRow[]>([]),[agents,setAgents]=useState<Agent[]>([]);
+ const [knownNames,setKnownNames]=useState<Record<string,string>>({});
  const [loading,setLoading]=useState(false),[error,setError]=useState<unknown>(null),[refresh,setRefresh]=useState(0),[notice,setNotice]=useState('');
  const [previewId,setPreviewId]=useState(''),[preview,setPreview]=useState<Agent|null>(null),[previewError,setPreviewError]=useState<unknown>(null);
+ const [previewAgents,setPreviewAgents]=useState<Agent[]>([]),[previewOffset,setPreviewOffset]=useState(0),[previewLoading,setPreviewLoading]=useState(false),[previewListError,setPreviewListError]=useState<unknown>(null);
+ const [targetRows,setTargetRows]=useState<{id:string;label:string}[]>([]),[targetOffset,setTargetOffset]=useState(0),[targetQuery,setTargetQuery]=useState(''),[targetLoading,setTargetLoading]=useState(false),[targetError,setTargetError]=useState<unknown>(null);
  const [modal,setModal]=useState<{mode:'create'|'update';target?:Schedule}|null>(null),[form,setForm]=useState<FormState>({scopeType:'org',orgId:'',scopeId:'',kind:'time',intervalSeconds:'3600',timeOfDay:'03:00',cronExpr:'0 3 * * *',timezone:'UTC',jitter:'300',enabled:true});
  const [formError,setFormError]=useState(''),[busy,setBusy]=useState(false),[reqKey,setReqKey]=useState('');
  const [deleteTarget,setDeleteTarget]=useState<Schedule|null>(null),[deleteBusy,setDeleteBusy]=useState(false),[deleteError,setDeleteError]=useState<unknown>(null);
  const canCreate=user.instance_admin||writerOrgs.length>0;
  useEffect(()=>{
-  let alive=true;const p=new URLSearchParams();
-  api<GroupRow[]>('/agents/groups?offset=0').then(g=>{if(alive)setGroups(g)}).catch(()=>{});
-  api<Agent[]>('/agents?offset=0').then(a=>{if(alive){setAgents(a);setPreviewId(old=>old&&a.some(x=>x.id===old)?old:(a[0]?.id||''))}}).catch(()=>{});
+  let alive=true;
+  api<GroupRow[]>('/agents/groups?offset=0').then(g=>{if(alive){setGroups(g)}}).catch(()=>{});
+  api<Agent[]>('/agents?offset=0').then(a=>{if(alive){setAgents(a)}}).catch(()=>{});
   return()=>{alive=false};
  },[api,refresh]);
  useEffect(()=>{
@@ -49,16 +54,38 @@ export function AgentSchedules({api,orgs,user,lang,onSessionLost}:{api:Api;orgs:
   api<Schedule[]>('/agents/schedules?'+p.toString()).then(x=>{if(alive){setRows(x);setLoading(false)}}).catch(e=>{if(!alive)return;if(errCode(e)==='unauthenticated'){onSessionLost();return}setError(e);setLoading(false)});
   return()=>{alive=false};
  },[api,org,scopeFilter,offset,refresh,onSessionLost]);
- const visiblePreviewAgents=agents.filter(a=>!org||a.org_id===org);
+ useEffect(()=>{setPreviewOffset(0);setPreviewId('')},[org]);
  useEffect(()=>{
-  if(!visiblePreviewAgents.some(a=>a.id===previewId))setPreviewId(visiblePreviewAgents[0]?.id||'');
- },[org,agents,previewId]);
+  let alive=true;setPreviewLoading(true);setPreviewListError(null);
+  const p=new URLSearchParams({offset:String(previewOffset)});if(org)p.set('org_id',org);
+  api<Agent[]>('/agents?'+p.toString()).then(list=>{
+   if(!alive)return;setPreviewAgents(list);setPreviewLoading(false);
+   setKnownNames(n=>{const next={...n};for(const a of list)next[a.id]=a.hostname;return next});
+   setPreviewId(old=>old||(list[0]?.id||''));
+  }).catch(e=>{if(!alive)return;if(errCode(e)==='unauthenticated'){onSessionLost();return}setPreviewListError(e);setPreviewAgents([]);setPreviewLoading(false)});
+  return()=>{alive=false};
+ },[api,org,previewOffset,refresh,onSessionLost]);
  useEffect(()=>{
   let alive=true;setPreview(null);setPreviewError(null);
   if(!previewId)return;
   api<Agent>('/agents/'+previewId).then(a=>{if(alive)setPreview(a)}).catch(e=>{if(alive)setPreviewError(e)});
   return()=>{alive=false};
  },[api,previewId,refresh]);
+ useEffect(()=>{
+  if(!modal||(form.scopeType!=='group'&&form.scopeType!=='agent')||!form.orgId){setTargetRows([]);setTargetLoading(false);setTargetError(null);return}
+  let alive=true;setTargetLoading(true);setTargetError(null);
+  const p=new URLSearchParams({org_id:form.orgId,offset:String(targetOffset)});
+  if(form.scopeType==='agent'&&targetQuery.trim())p.set('q',targetQuery.trim());
+  const path=form.scopeType==='group'?'/agents/groups?'+p.toString():'/agents?'+p.toString();
+  api<(GroupRow|Agent)[]>(path).then(list=>{
+   if(!alive)return;
+   const options=list.map(item=>form.scopeType==='group'?{id:item.id,label:(item as GroupRow).name}:{id:item.id,label:(item as Agent).hostname});
+   setTargetRows(options);setTargetLoading(false);
+   setKnownNames(n=>{const next={...n};for(const item of list)if(form.scopeType==='group')next[item.id]=(item as GroupRow).name;else next[item.id]=(item as Agent).hostname;return next});
+   setForm(f=>f.scopeId?f:{...f,scopeId:options[0]?.id||''});
+  }).catch(e=>{if(!alive)return;if(errCode(e)==='unauthenticated'){onSessionLost();return}setTargetError(e);setTargetRows([]);setTargetLoading(false)});
+  return()=>{alive=false};
+ },[api,modal,form.scopeType,form.orgId,targetOffset,targetQuery,onSessionLost]);
  function canWrite(s:Schedule){
   if(s.scope_type==='global')return user.instance_admin;
   const o=orgById(orgs,s.org_id||'');
@@ -68,8 +95,8 @@ export function AgentSchedules({api,orgs,user,lang,onSessionLost}:{api:Api;orgs:
   if(s.scope_type==='global')return t.global;
   const orgName=orgById(orgs,s.org_id||'')?.name||s.org_id||'—';
   if(s.scope_type==='org')return t.orgScope+': '+orgName;
-  if(s.scope_type==='group')return t.groupScope+': '+(groups.find(g=>g.id===s.scope_id)?.name||s.scope_id||'—');
-  return t.agentScope+': '+(agents.find(a=>a.id===s.scope_id)?.hostname||s.scope_id||'—');
+  if(s.scope_type==='group')return t.groupScope+': '+(knownNames[s.scope_id||'']||groups.find(g=>g.id===s.scope_id)?.name||s.scope_id||'—');
+  return t.agentScope+': '+(knownNames[s.scope_id||'']||agents.find(a=>a.id===s.scope_id)?.hostname||s.scope_id||'—');
  }
  function defaultForm(scope:FormState['scopeType'],orgId:string,groupsList:GroupRow[],agentsList:Agent[]):FormState{
   const orgFor=orgId||adminOrgs[0]?.id||writerOrgs[0]?.id||'';
@@ -79,11 +106,11 @@ export function AgentSchedules({api,orgs,user,lang,onSessionLost}:{api:Api;orgs:
  }
  function openCreate(){
   const scope:FormState['scopeType']=adminOrgs.length?'org':user.instance_admin?'global':writerOrgs.length?'agent':'org';
-  setForm(defaultForm(scope,adminOrgs[0]?.id||writerOrgs[0]?.id||'',groups,agents));setFormError('');setReqKey(newKey());setModal({mode:'create'});
+  setForm(defaultForm(scope,adminOrgs[0]?.id||writerOrgs[0]?.id||'',groups,agents));setTargetOffset(0);setTargetQuery('');setFormError('');setReqKey(newKey());setModal({mode:'create'});
  }
  function openEdit(s:Schedule){
   setForm({scopeType:s.scope_type,orgId:s.org_id||'',scopeId:s.scope_id||'',kind:s.kind,intervalSeconds:String(s.interval_seconds??3600),timeOfDay:s.time_of_day||'03:00',cronExpr:s.cron||'0 3 * * *',timezone:s.timezone,jitter:String(s.jitter_seconds),enabled:s.enabled});
-  setFormError('');setReqKey(newKey());setModal({mode:'update',target:s});
+  setTargetOffset(0);setTargetQuery('');setFormError('');setReqKey(newKey());setModal({mode:'update',target:s});
  }
  function allowedScopes():{value:FormState['scopeType'];label:string}[]{
   const out:{value:FormState['scopeType'];label:string}[]=[];
@@ -94,15 +121,18 @@ export function AgentSchedules({api,orgs,user,lang,onSessionLost}:{api:Api;orgs:
  }
  function changeScope(scope:FormState['scopeType']){
   const scopes=allowedScopes();if(!scopes.some(x=>x.value===scope))return;
+  setTargetOffset(0);setTargetQuery('');
   setForm(f=>defaultForm(scope,f.orgId,groups,agents));
  }
  function changeFormOrg(orgId:string){
+  setTargetOffset(0);setTargetQuery('');
   setForm(f=>{const gl=groups.filter(g=>g.org_id===orgId),al=agents.filter(a=>a.org_id===orgId);return {...f,orgId,scopeId:f.scopeType==='group'?(gl[0]?.id||''):f.scopeType==='agent'?(al[0]?.id||''):''}});
  }
  function validateForm():string{
-  if(form.scopeType==='global')return '';
-  if(!form.orgId)return t.chooseOrg;
-  if((form.scopeType==='group'||form.scopeType==='agent')&&!form.scopeId)return t.chooseTarget;
+  if(form.scopeType!=='global'){
+   if(!form.orgId)return t.chooseOrg;
+   if((form.scopeType==='group'||form.scopeType==='agent')&&!form.scopeId)return t.chooseTarget;
+  }
   if(form.kind==='interval'){const n=Number(form.intervalSeconds);if(!Number.isInteger(n)||n<60||n>31536000)return t.invalidInterval}
   if(form.kind==='time'&&!/^([01]\d|2[0-3]):[0-5]\d$/.test(form.timeOfDay.trim()))return t.invalidTime;
   if(form.kind==='cron'&&form.cronExpr.trim().split(/\s+/).length!==5)return t.invalidCron;
@@ -134,16 +164,18 @@ export function AgentSchedules({api,orgs,user,lang,onSessionLost}:{api:Api;orgs:
   try{await api('/agents/schedules/'+deleteTarget.id+'/write',{action:'delete',version:deleteTarget.version,fields:{},request_key:newKey()});setDeleteTarget(null);setNotice(t.scheduleDeleted);setRefresh(x=>x+1)}
   catch(err){if(errCode(err)==='unauthenticated'){onSessionLost();return}setDeleteError(err)}finally{setDeleteBusy(false)}
  }
- const formGroups=groups.filter(g=>g.org_id===form.orgId),formAgents=agents.filter(a=>a.org_id===form.orgId);
  const scopes=allowedScopes();
+ const previewOption=previewId&&!previewAgents.some(a=>a.id===previewId)?{id:previewId,label:knownNames[previewId]||previewId}:null;
  return <div className="agents-page">
   <div className="agent-page-head"><h1>{t.title}</h1>{canCreate&&<button id="agent-schedule-create" className="primary" onClick={openCreate}>{t.create}</button>}</div>
   <div className="agent-filters" role="search" aria-label={t.title}>
    <OrgFilter id="agent-schedule-f-org" orgs={orgs} value={org} lang={lang} onChange={v=>{setOrg(v);setOffset(0)}}/>
    <label className="agent-field"><span>{t.scope}</span><select id="agent-schedule-f-scope" value={scopeFilter} onChange={e=>{setScopeFilter(e.target.value);setOffset(0)}}>
     <option value="">{t.all}</option><option value="global">{t.global}</option><option value="org">{t.orgScope}</option><option value="group">{t.groupScope}</option><option value="agent">{t.agentScope}</option></select></label>
-   <label className="agent-field agent-query"><span>{t.effectiveFor}</span><select id="agent-schedule-preview" value={previewId} onChange={e=>setPreviewId(e.target.value)}>
-    {!visiblePreviewAgents.length&&<option value="">{t.noAgents}</option>}{visiblePreviewAgents.map(a=><option key={a.id} value={a.id}>{a.hostname} · {a.org_name}</option>)}</select></label>
+   <label className="agent-field agent-query"><span>{t.effectiveFor}</span><select id="agent-schedule-preview" value={previewId} onChange={e=>setPreviewId(e.target.value)} disabled={previewLoading}>
+    {previewOption&&<option value={previewOption.id}>{previewOption.label}</option>}
+    {!previewAgents.length&&!previewOption&&<option value="">{t.noAgents}</option>}{previewAgents.map(a=><option key={a.id} value={a.id}>{a.hostname} · {a.org_name}</option>)}</select></label>
+   <div className="agent-field"><span>{t.page}</span><div className="agent-pager"><button type="button" id="agent-schedule-preview-prev" disabled={!previewOffset||previewLoading} onClick={()=>setPreviewOffset(x=>Math.max(0,x-100))}>{t.prev}</button><button type="button" id="agent-schedule-preview-next" disabled={previewLoading||previewAgents.length<100} onClick={()=>setPreviewOffset(x=>x+100)}>{t.next}</button></div></div>
   </div>
   <p className="agent-hint">{t.precedence}</p>
   {notice&&<p className="notice" role="status" id="agent-schedule-notice">{notice}</p>}
@@ -160,7 +192,7 @@ export function AgentSchedules({api,orgs,user,lang,onSessionLost}:{api:Api;orgs:
   <div className="agent-pager"><button disabled={!offset||loading} onClick={()=>setOffset(x=>Math.max(0,x-100))}>{t.prev}</button><button disabled={rows.length<100||loading} onClick={()=>setOffset(x=>x+100)}>{t.next}</button></div>
   <section className="panel padded">
    <h2>{t.effective}{preview?': '+preview.hostname:''}</h2>
-   {previewError?<p className="error" role="alert">{errText(previewError,lang)}</p>:!previewId?<p className="muted">{t.noAgents}</p>:!preview?<p className="muted" role="status">{t.loading}</p>:preview.effective_schedule?<><p><strong>{scopeName({...preview.effective_schedule,org_id:preview.effective_schedule.org_id||preview.org_id} as Schedule)}</strong> · <Pill state={preview.effective_schedule.enabled?'online':'offline'} label={preview.effective_schedule.enabled?t.enabled:t.disabled}/></p><p>{scheduleSummary(preview.effective_schedule,lang)}</p></>:<p className="muted">{t.noSchedule}</p>}
+   {previewListError?<p className="error" role="alert">{t.previewError}</p>:previewError?<p className="error" role="alert">{errText(previewError,lang)}</p>:!previewId?<p className="muted">{t.noAgents}</p>:!preview?<p className="muted" role="status">{t.loading}</p>:preview.effective_schedule?<><p><strong>{scopeName({...preview.effective_schedule,org_id:preview.effective_schedule.org_id||preview.org_id} as Schedule)}</strong> · <Pill state={preview.effective_schedule.enabled?'online':'offline'} label={preview.effective_schedule.enabled?t.enabled:t.disabled}/></p><p>{scheduleSummary(preview.effective_schedule,lang)}</p></>:<p className="muted">{t.noSchedule}</p>}
   </section>
   <Modal open={!!modal} title={modal?.mode==='update'?t.editTitle:t.createTitle} onClose={()=>{if(!busy)setModal(null)}} busy={busy}>
    {modal&&<form onSubmit={submitForm}>
@@ -168,10 +200,17 @@ export function AgentSchedules({api,orgs,user,lang,onSessionLost}:{api:Api;orgs:
      {scopes.map(s=><option key={s.value} value={s.value}>{s.label}</option>)}</select></label>
     {form.scopeType!=='global'&&<label>{t.org}<select id="agent-schedule-org" required disabled={modal.mode==='update'} value={form.orgId} onChange={e=>changeFormOrg(e.target.value)}>
      {!form.orgId&&<option value="">{t.chooseOrg}</option>}{(form.scopeType==='org'?adminOrgs:writerOrgs).map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select></label>}
-    {form.scopeType==='group'&&<label>{t.groupTarget}<select id="agent-schedule-target" value={form.scopeId} onChange={e=>setForm(f=>({...f,scopeId:e.target.value}))}>
-     {!formGroups.length&&<option value="">{t.chooseTarget}</option>}{formGroups.map(g=><option key={g.id} value={g.id}>{g.name}</option>)}</select></label>}
-    {form.scopeType==='agent'&&<label>{t.agentTarget}<select id="agent-schedule-target" value={form.scopeId} onChange={e=>setForm(f=>({...f,scopeId:e.target.value}))}>
-     {!formAgents.length&&<option value="">{t.chooseTarget}</option>}{formAgents.map(a=><option key={a.id} value={a.id}>{a.hostname}</option>)}</select></label>}
+    {form.scopeType==='group'&&<label>{t.groupTarget}<select id="agent-schedule-target" value={form.scopeId} disabled={targetLoading} onChange={e=>setForm(f=>({...f,scopeId:e.target.value}))}>
+     {form.scopeId&&!targetRows.some(x=>x.id===form.scopeId)&&<option value={form.scopeId}>{knownNames[form.scopeId]||form.scopeId}</option>}
+     {!targetRows.length&&!form.scopeId&&<option value="">{t.chooseTarget}</option>}{targetRows.map(g=><option key={g.id} value={g.id}>{g.label}</option>)}</select></label>}
+    {form.scopeType==='agent'&&<label>{t.agentTarget}<select id="agent-schedule-target" value={form.scopeId} disabled={targetLoading} onChange={e=>setForm(f=>({...f,scopeId:e.target.value}))}>
+     {form.scopeId&&!targetRows.some(x=>x.id===form.scopeId)&&<option value={form.scopeId}>{knownNames[form.scopeId]||form.scopeId}</option>}
+     {!targetRows.length&&!form.scopeId&&<option value="">{t.chooseTarget}</option>}{targetRows.map(a=><option key={a.id} value={a.id}>{a.label}</option>)}</select></label>}
+    {(form.scopeType==='group'||form.scopeType==='agent')&&<div className="agent-target-pager">
+     {form.scopeType==='agent'&&<label>{t.search}<input id="agent-schedule-target-q" type="search" maxLength={255} value={targetQuery} disabled={targetLoading} onChange={e=>{setTargetQuery(e.target.value);setTargetOffset(0)}}/></label>}
+     <div className="agent-pager"><button type="button" id="agent-schedule-target-prev" disabled={!targetOffset||targetLoading} onClick={()=>setTargetOffset(x=>Math.max(0,x-100))}>{t.prev}</button><button type="button" id="agent-schedule-target-next" disabled={targetLoading||targetRows.length<100} onClick={()=>setTargetOffset(x=>x+100)}>{t.next}</button></div>
+     {!!targetError&&<p className="error" role="alert">{t.targetError}</p>}
+    </div>}
     <label>{t.kind}<select id="agent-schedule-kind" value={form.kind} onChange={e=>setForm(f=>({...f,kind:e.target.value as FormState['kind']}))}>
      <option value="interval">{t.interval}</option><option value="time">{t.time}</option><option value="cron">{t.cron}</option></select></label>
     {form.kind==='interval'&&<label>{t.intervalSeconds}<input id="agent-schedule-interval" type="number" min={60} max={31536000} step={1} required value={form.intervalSeconds} onChange={e=>setForm(f=>({...f,intervalSeconds:e.target.value}))}/></label>}

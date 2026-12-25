@@ -19,7 +19,9 @@ activation and MirvMon integration direction. Related tasks: #213, #215, #216.
 3. Newly discovered devices are candidates by default. Auto-create is an
    explicit optional organization policy only.
 4. Scheduling supports a simple form (interval or time of day) plus CRON.
-   Retention defaults to 365 days and is configurable.
+   Snapshot history records only changed inventory states for the full
+   lifetime of the PC agent record with no time-based snapshot retention
+   (owner decision 25.12; other data retention is unchanged).
 5. Registration keys exist at instance and organization scope. Agent
    credentials are individual.
 6. MCP agent management is part of v1 with ACL and audit, and never exposes
@@ -109,8 +111,13 @@ The complete endpoint, payload and error contract is in
   `sample_id`, `source` (`agent` or `offline`), timestamps, collector/agent
   versions, sections, warnings and errors. Unknown facts are null or absent,
   never zero or false. Unknown future fields do not break v1; known fields
-  are strictly validated. Server limits, redaction, gzip compression and
-  configurable retention (default 365 days) apply.
+  are strictly validated. Server limits, redaction and gzip compression apply.
+  Per owner decision 25.12 the first agent snapshot is stored, later
+  successful inventories are compared after normalizing volatile fields and
+  unordered collections, and only material hardware/software changes create
+  a new historical snapshot; unchanged inventories update the last inventory
+  time. History is permanent for the lifetime of the agent record (including
+  archive); no time-based snapshot retention applies.
 - Offline collection uses the same binary and collectors, requires no
   server URL, key, service, configuration or queue, and produces the same v1
   JSON with `source: offline`. Import validates and previews the file and
@@ -198,8 +205,9 @@ update source.
   installation, agent card, schedules, addressed requests, offline JSON import
   and the #222 discovered-device/matching/stock design. The stage 9 production
   admin UI in `web/` implements agents, registration keys, installation,
-  schedules, addressed requests, offline JSON import, retention and raw
-  snapshot list/section/JSON/download independently of Inventory matching;
+  schedules, addressed requests, offline JSON import and changed-state raw
+  snapshot list/section/JSON/download independently of Inventory matching
+  (the snapshot-retention setting is removed per owner decision 25.12);
   matching/discovered/stock screens are deferred to #222. Both follow
   desktop/mobile, light/dark, keyboard/a11y, empty/loading/error states,
   RU/EN, local per-module organization filters defaulting to all accessible
@@ -212,7 +220,7 @@ The full model is in [docs/agent.md](../agent.md). Primary mitigations:
 individual least-privilege credentials and hashed storage; separate agent
 API middleware; TLS with verified same-origin redirect limits; signed
 Ed25519 updates with rollback; bounded fixed collectors and redaction; size,
-rate, queue and retention limits; explicit org scope plus RLS/SECURITY DEFINER;
+rate and request/rate-limit limits; explicit org scope plus RLS/SECURITY DEFINER;
 append-only audit; no secrets in snapshots, logs, diagnostics, MCP or offline
 JSON; no arbitrary execution or host listeners. Residual risks include
 a compromised server reading inventory metadata (not Vault secrets), a

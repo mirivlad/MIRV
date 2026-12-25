@@ -223,24 +223,17 @@ try {
     await page.locator('main #f-org').inputValue() === '' &&
     await page.locator('main tbody tr').count() === 4 &&
     await page.locator('main #p-auto-a').isChecked() === false &&
-    await page.locator('main #p-days-a').inputValue() === '365' &&
+    await page.locator('main #p-days-a').count() === 0 &&
     (await mainText()).includes('Кандидат'));
   await page.locator('main #f-org').selectOption('a');
   await check('discovered organization filter', async () => await page.locator('main tbody tr').count() === 3);
   await page.locator('main #f-match').selectOption('ambiguous');
   await check('discovered match-state filter', async () => await page.locator('main tbody tr').count() === 1);
-  await page.locator('main #p-days-a').fill('0');
-  await page.locator('main [data-action=save-policy][data-org=a]').click();
-  await check('retention validation does not use alert', async () => {
-    const msg = page.locator('#policy-msg');
-    return await msg.isVisible() && (await msg.innerText()).includes('1 до 3650');
-  });
-  await page.locator('main #p-days-a').fill('730');
   await page.locator('main #p-auto-a').check();
   await page.locator('main [data-action=save-policy][data-org=a]').click();
-  await check('organization policy persists in memory', async () =>
+  await check('organization policy persists in memory without retention setting', async () =>
     await page.locator('main #p-auto-a').isChecked() &&
-    await page.locator('main #p-days-a').inputValue() === '730');
+    await page.locator('main #p-days-a').count() === 0);
   await page.locator('main #f-org').selectOption('');
   await page.locator('main #f-match').selectOption('');
   await check('discovered filters return to all organizations', async () => await page.locator('main tbody tr').count() === 4);

@@ -13,6 +13,7 @@ import (
 	"math"
 	"net/http"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -71,6 +72,7 @@ type parsedAgentSnapshot struct {
 	CollectorVer  string
 	Canonical     []byte
 	ContentSHA256 []byte
+	StateSHA256   []byte
 	PayloadGzip   []byte
 	PayloadBytes  int
 	Uncompressed  int
@@ -234,6 +236,10 @@ func parseAgentSnapshotLimit(body []byte, expectedSource, expectedAgentID string
 		return nil, snapshotErr(413, "payload_too_large")
 	}
 	digest := sha256.Sum256(canonicalBytes)
+	stateDigest, err := snapshotStateHash(data)
+	if err != nil {
+		return nil, snapshotErr(422, "invalid_snapshot")
+	}
 	summary, err := snapshotSummary(data, len(canonicalBytes))
 	if err != nil {
 		return nil, snapshotErr(422, "invalid_snapshot")
@@ -245,10 +251,80 @@ func parseAgentSnapshotLimit(body []byte, expectedSource, expectedAgentID string
 	return &parsedAgentSnapshot{
 		SampleID: sampleID, Source: source, AgentID: agentID, CollectedAt: collected,
 		AgentVersion: agentVersion, CollectorVer: collectorVer,
-		Canonical: canonicalBytes, ContentSHA256: digest[:], PayloadGzip: payload,
+		Canonical: canonicalBytes, ContentSHA256: digest[:], StateSHA256: stateDigest,
+		PayloadGzip:  payload,
 		PayloadBytes: len(payload), Uncompressed: len(canonicalBytes),
 		Summary: summary, Observations: observations, Strong: strong, Data: data,
 	}, nil
+}
+
+// snapshotStateHash canonicalizes only the inventory configuration state:
+// delivery metadata, timestamps, uptime and volatile service observations are
+// ignored, unordered collections are sorted, and null/absent values are
+// normalized. Real hardware/software field changes still alter the digest.
+func snapshotStateHash(data map[string]any) ([]byte, error) {
+	normalized := normalizeSnapshotStateValue(data)
+	encoded, err := json.Marshal(normalized)
+	if err != nil {
+		return nil, err
+	}
+	digest := sha256.Sum256(encoded)
+	return digest[:], nil
+}
+
+var snapshotStateVolatileKeys = map[string]bool{
+	"schema_version":    true,
+	"sample_id":         true,
+	"source":            true,
+	"agent_id":          true,
+	"collected_at":      true,
+	"agent_version":     true,
+	"collector_version": true,
+	"warnings":          true,
+	"errors":            true,
+	"boot_time":         true,
+	"observed_at":       true,
+	"occurred_at":       true,
+	"installed_at":      true,
+	"ips":               true,
+	"connected":         true,
+}
+
+type snapshotStateArrayItem struct {
+	key   string
+	value any
+}
+
+func normalizeSnapshotStateValue(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			if snapshotStateVolatileKeys[k] || val == nil {
+				continue
+			}
+			out[k] = normalizeSnapshotStateValue(val)
+		}
+		return out
+	case []any:
+		items := make([]snapshotStateArrayItem, 0, len(x))
+		for _, val := range x {
+			if val == nil {
+				continue
+			}
+			normalized := normalizeSnapshotStateValue(val)
+			encoded, _ := json.Marshal(normalized)
+			items = append(items, snapshotStateArrayItem{key: string(encoded), value: normalized})
+		}
+		sort.SliceStable(items, func(i, j int) bool { return items[i].key < items[j].key })
+		out := make([]any, len(items))
+		for i := range items {
+			out[i] = items[i].value
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 func validateSnapshotTimes(v any, key string, depth int) error {

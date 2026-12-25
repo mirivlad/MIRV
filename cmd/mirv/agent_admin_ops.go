@@ -453,9 +453,9 @@ func (s *identity) agentImport(w http.ResponseWriter, r *http.Request) {
 	}
 	var raw json.RawMessage
 	if err = s.pool.QueryRow(r.Context(),
-		"SELECT mirv_agent.import_snapshot($1,$2::uuid,$3,$4::uuid,$5,$6,$7,$8,$9::bytea,$10::bytea,$11,$12,$13::jsonb,$14::jsonb)",
+		"SELECT mirv_agent.import_snapshot($1,$2::uuid,$3,$4::uuid,$5,$6,$7,$8,$9::bytea,$10::bytea,$11::bytea,$12,$13,$14::jsonb,$15::jsonb)",
 		digest, in.OrgID, in.RequestKey, snap.SampleID, snap.CollectedAt, snap.AgentVersion, snap.CollectorVer,
-		snap.ContentSHA256, expected, snap.PayloadGzip, snap.PayloadBytes, snap.Uncompressed, snap.Summary, snap.Observations).Scan(&raw); err != nil {
+		snap.ContentSHA256, snap.StateSHA256, expected, snap.PayloadGzip, snap.PayloadBytes, snap.Uncompressed, snap.Summary, snap.Observations).Scan(&raw); err != nil {
 		kbError(w, err)
 		return
 	}

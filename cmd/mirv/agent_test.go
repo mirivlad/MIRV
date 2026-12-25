@@ -164,6 +164,125 @@ func TestAgentSnapshotParseAndRedaction(t *testing.T) {
 	}
 }
 
+func TestAgentSnapshotStateHashIgnoresVolatileFieldsAndOrder(t *testing.T) {
+	base := agentFixture(t, "snapshot-linux-agent.json")
+	agentID := base["agent_id"].(string)
+	baseParsed, err := parseAgentSnapshot(marshalFixture(t, base), "agent", agentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(baseParsed.StateSHA256) != 32 || bytes.Equal(baseParsed.StateSHA256, baseParsed.ContentSHA256) {
+		t.Fatalf("state hash missing or identical to content hash")
+	}
+	baseHash := append([]byte(nil), baseParsed.StateSHA256...)
+
+	// Same configuration with new delivery metadata, timestamps, uptime,
+	// volatile IP/connection data, diagnostics and installation dates.
+	unchanged := agentFixture(t, "snapshot-linux-agent.json")
+	unchanged["sample_id"] = "7f3c2b1a-9d4e-4a6b-8c2d-1e5f7a9b0c3d"
+	unchanged["collected_at"] = "2026-12-20T11:22:33Z"
+	unchanged["agent_version"] = "1.2.3"
+	unchanged["collector_version"] = "9.9.9"
+	sections := unchanged["sections"].(map[string]any)
+	sections["system"].(map[string]any)["boot_time"] = "2026-12-20T10:00:00Z"
+	sections["os"].(map[string]any)["installed_at"] = "2027-01-01"
+	nics := sections["nics"].([]any)
+	nics[0].(map[string]any)["ips"] = []any{map[string]any{"address": "192.0.2.99", "observed_at": "2026-12-20T11:22:00Z"}}
+	nics[0].(map[string]any)["name"] = "eth0"
+	sections["software"].(map[string]any)["packages"].([]any)[0].(map[string]any)["installed_at"] = "2027-02-02"
+	unchanged["warnings"] = []any{map[string]any{"code": "collector.limited", "message": "temporary warning", "occurred_at": "2026-12-20T11:22:00Z"}}
+	unchanged["errors"] = []any{map[string]any{"code": "collector.failed", "message": "temporary error", "occurred_at": "2026-12-20T11:22:00Z"}}
+	unchangedParsed, err := parseAgentSnapshot(marshalFixture(t, unchanged), "agent", agentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(unchangedParsed.StateSHA256, baseHash) {
+		t.Fatalf("volatile fields changed state hash")
+	}
+
+	// Unordered collections are normalized by sorting array elements.
+	reordered := agentFixture(t, "snapshot-linux-agent.json")
+	packages := reordered["sections"].(map[string]any)["software"].(map[string]any)["packages"].([]any)
+	packages[0], packages[1] = packages[1], packages[0]
+	reorderedParsed, err := parseAgentSnapshot(marshalFixture(t, reordered), "agent", agentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(reorderedParsed.StateSHA256, baseHash) {
+		t.Fatalf("reordered packages changed state hash")
+	}
+	// Reordering disks/nics/memory modules also has no effect.
+	withComponents := func(reverse bool) map[string]any {
+		data := agentFixture(t, "snapshot-linux-agent.json")
+		sec := data["sections"].(map[string]any)
+		disks := sec["disks"].([]any)
+		second := map[string]any{"model": "Second disk", "serial_number": "SECOND-DISK", "size_bytes": 1024, "media_type": "ssd", "interface": "SATA"}
+		sec["disks"] = []any{disks[0], second}
+		if reverse {
+			sec["disks"] = []any{second, disks[0]}
+		}
+		nic2 := map[string]any{"name": "eth1", "mac": "02:00:00:00:00:33", "type": "ethernet", "virtual": false}
+		sec["nics"] = []any{sec["nics"].([]any)[0], nic2}
+		if reverse {
+			sec["nics"] = []any{nic2, sec["nics"].([]any)[0]}
+		}
+		return data
+	}
+	left, err := parseAgentSnapshot(marshalFixture(t, withComponents(false)), "agent", agentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	right, err := parseAgentSnapshot(marshalFixture(t, withComponents(true)), "agent", agentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(left.StateSHA256, right.StateSHA256) {
+		t.Fatalf("reordered disks/nics changed state hash")
+	}
+
+	// Real hardware/software changes alter the state; A -> B -> A is distinct.
+	for name, mutate := range map[string]func(map[string]any){
+		"serial": func(d map[string]any) {
+			d["sections"].(map[string]any)["smbios"].(map[string]any)["serial_number"] = "CHANGED-SERIAL"
+		},
+		"package_version": func(d map[string]any) {
+			d["sections"].(map[string]any)["software"].(map[string]any)["packages"].([]any)[0].(map[string]any)["version"] = "999"
+		},
+		"disk_size": func(d map[string]any) {
+			d["sections"].(map[string]any)["disks"].([]any)[0].(map[string]any)["size_bytes"] = 123456789
+		},
+		"hostname": func(d map[string]any) {
+			d["host"].(map[string]any)["hostname"] = "renamed-host"
+		},
+	} {
+		changed := agentFixture(t, "snapshot-linux-agent.json")
+		mutate(changed)
+		changedParsed, err := parseAgentSnapshot(marshalFixture(t, changed), "agent", agentID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Equal(changedParsed.StateSHA256, baseHash) {
+			t.Fatalf("%s change ignored by state hash", name)
+		}
+	}
+	bState := agentFixture(t, "snapshot-linux-agent.json")
+	bState["sections"].(map[string]any)["smbios"].(map[string]any)["serial_number"] = "STATE-B"
+	bParsed, err := parseAgentSnapshot(marshalFixture(t, bState), "agent", agentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cState := agentFixture(t, "snapshot-linux-agent.json")
+	cState["sample_id"] = "8f3c2b1a-9d4e-4a6b-8c2d-1e5f7a9b0c3d"
+	cState["collected_at"] = "2026-12-21T00:00:00Z"
+	cParsed, err := parseAgentSnapshot(marshalFixture(t, cState), "agent", agentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(bParsed.StateSHA256, baseHash) || !bytes.Equal(cParsed.StateSHA256, baseHash) {
+		t.Fatalf("A-B-A state hashes not as expected")
+	}
+}
+
 func TestAgentSnapshotObservationLimit(t *testing.T) {
 	linux := agentFixture(t, "snapshot-linux-agent.json")
 	agentID := linux["agent_id"].(string)

@@ -415,8 +415,8 @@ func (s *identity) agentSnapshotUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var out json.RawMessage
-	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.snapshot_store($1,$2::uuid,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb)",
-		p.digest, snap.SampleID, snap.CollectedAt, snap.AgentVersion, snap.CollectorVer, snap.ContentSHA256, snap.PayloadGzip, snap.PayloadBytes, snap.Uncompressed, snap.Summary, snap.Observations).Scan(&out); err != nil {
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.snapshot_store($1,$2::uuid,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::jsonb)",
+		p.digest, snap.SampleID, snap.CollectedAt, snap.AgentVersion, snap.CollectorVer, snap.ContentSHA256, snap.StateSHA256, snap.PayloadGzip, snap.PayloadBytes, snap.Uncompressed, snap.Summary, snap.Observations).Scan(&out); err != nil {
 		kbError(w, err)
 		return
 	}

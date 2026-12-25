@@ -1,4 +1,5 @@
 import json, os, sys, urllib.request, urllib.error, http.cookiejar, copy, uuid, base64, gzip, time
+from datetime import datetime
 
 BASE=os.environ["MIRV_TEST_BASE"]
 ORIGIN=os.environ["MIRV_PUBLIC_ORIGIN"]
@@ -56,6 +57,9 @@ def expect(path, expected, method=None, payload=None, headers=None, opener=None,
 
 def rkey(prefix):
     return prefix+"-"+uuid.uuid4().hex[:12]
+
+def iso_ts(value):
+    return datetime.fromisoformat(value.replace("Z","+00:00"))
 
 def admin(path, expected=200, method=None, payload=None, **kw):
     # browser admin mutations include Origin/CSRF; GET doesn't need but harmless
@@ -210,10 +214,10 @@ print("cancel late result ok")
 snap=json.load(open("tests/fixtures/mirv-agent/snapshot-linux-agent.json"))
 snap["agent_id"]=agent1; snap["sample_id"]=str(uuid.uuid4())
 up=expect(ap+"/snapshots",201,"POST",snap,headers={**auth1,"Content-Type":"application/json"},opener=agentop)
-assert up["status"]=="accepted" and up["sample_id"]==snap["sample_id"]
-# duplicate identical
+assert up["status"]=="accepted" and up["sample_id"]==snap["sample_id"] and up.get("changed") is True
+# duplicate identical delivery by sample_id
 upd=expect(ap+"/snapshots",200,"POST",snap,headers={**auth1,"Content-Type":"application/json"},opener=agentop)
-assert upd["status"]=="duplicate"
+assert upd["status"]=="duplicate" and upd.get("changed") is False
 # same sample different content -> 409
 snap_changed=copy.deepcopy(snap); snap_changed["host"]["hostname"]="changed"
 expect(ap+"/snapshots",409,"POST",snap_changed,headers={**auth1,"Content-Type":"application/json"},opener=agentop,error="snapshot_conflict")
@@ -223,14 +227,36 @@ expect(ap+"/snapshots",422,"POST",snap_bad,headers={**auth1,"Content-Type":"appl
 # offline source on agent api -> 422
 snap_off=json.load(open("tests/fixtures/mirv-agent/snapshot-offline-partial.json"))
 expect(ap+"/snapshots",422,"POST",snap_off,headers={**auth1,"Content-Type":"application/json"},opener=agentop,error="invalid_snapshot")
+# unchanged configuration with a different UUID/time/uptime/IP/diagnostic data and reordered packages:
+# accepted for delivery, updates last_inventory_at, but creates no historical snapshot row.
+ad_before=admin("/agents/"+agent1)
+assert len(admin("/agents/"+agent1+"/snapshots"))==1
+snap_same=copy.deepcopy(snap)
+snap_same["sample_id"]=str(uuid.uuid4()); snap_same["collected_at"]="2026-12-20T12:34:56Z"
+sec_same=snap_same["sections"]
+sec_same["system"]["boot_time"]="2026-12-20T11:00:00Z"
+sec_same["os"]["installed_at"]="2027-01-01"
+sec_same["nics"][0]["ips"]=[{"address":"192.0.2.99","observed_at":"2026-12-20T12:34:00Z"}]
+pkgs=sec_same["software"]["packages"]
+pkgs[:] = list(reversed(pkgs))
+pkgs[0]["installed_at"]="2027-02-02"
+snap_same["warnings"]=[{"code":"collector.limited","message":"temporary warning","occurred_at":"2026-12-20T12:34:00Z"}]
+snap_same["errors"]=[{"code":"collector.failed","message":"temporary error","occurred_at":"2026-12-20T12:34:00Z"}]
+up_same=expect(ap+"/snapshots",201,"POST",snap_same,headers={**auth1,"Content-Type":"application/json"},opener=agentop)
+assert up_same["status"]=="accepted" and up_same.get("changed") is False and up_same["sample_id"]==snap_same["sample_id"]
+ad_after=admin("/agents/"+agent1)
+assert iso_ts(ad_after["last_inventory_at"]) > iso_ts(ad_before["last_inventory_at"])
+assert len(admin("/agents/"+agent1+"/snapshots"))==1
 # redaction: sensitive field removed before validation (unknown tolerated) - add password field nested
 snap_red=copy.deepcopy(snap); snap_red["sample_id"]=str(uuid.uuid4()); snap_red["sections"]["system"]["password"]="TOPSECRET-PASSWORD"
 up_red=expect(ap+"/snapshots",201,"POST",snap_red,headers={**auth1,"Content-Type":"application/json"},opener=agentop)
-# gzip upload
-snap_gz=copy.deepcopy(snap); snap_gz["sample_id"]=str(uuid.uuid4())
+assert up_red.get("changed") is False
+# gzip upload of unchanged state
+snap_gz=copy.deepcopy(snap); snap_gz["sample_id"]=str(uuid.uuid4()); snap_gz["collected_at"]="2026-12-21T00:00:00Z"
 raw=json.dumps(snap_gz,separators=(",",":")).encode()
 gz=gzip.compress(raw)
-expect(ap+"/snapshots",201,"POST",raw_body=gz,headers={**auth1,"Content-Type":"application/json","Content-Encoding":"gzip"},opener=agentop)
+up_gz=expect(ap+"/snapshots",201,"POST",raw_body=gz,headers={**auth1,"Content-Type":"application/json","Content-Encoding":"gzip"},opener=agentop)
+assert up_gz.get("changed") is False
 # non-json content type
 expect(ap+"/snapshots",400,"POST",raw_body=b"{}",headers={**auth1,"Content-Type":"text/plain"},opener=agentop,error="invalid_input")
 # receipt own vs foreign
@@ -238,13 +264,14 @@ rec1=expect(ap+"/snapshots/"+snap["sample_id"],200,headers=auth1,opener=agentop)
 assert rec1["sample_id"]==snap["sample_id"] and rec1["status"]=="accepted"
 assert "payload" not in rec1
 expect(ap+"/snapshots/"+snap["sample_id"],404,"GET",headers=auth2,opener=agentop,error="not_found")
-# admin snapshot list/detail
+# admin snapshot list/detail: only the first material state is historical
 sl=admin("/agents/"+agent1+"/snapshots")
-assert len(sl)>=3
+assert len(sl)==1 and sl[0]["sample_id"]==snap["sample_id"],sl
 sd=admin("/agents/"+agent1+"/snapshots/"+snap["sample_id"])
 assert "payload_gzip_base64" not in sd and sd["payload"]["sample_id"]==snap["sample_id"]
 assert "password" not in json.dumps(sd["payload"])
-# cross-org admin detail -> 404
+# cross-org admin list access -> 404; agent bearer on admin route rejected
+expect("/api/v1/agents/"+agentB+"/snapshots",404,"GET",opener=oc,error="not_found")
 expect("/api/v1/agents/"+agent1+"/snapshots",401,"GET",opener=agentop,headers={"Authorization":"Bearer "+credB},error="unauthenticated")
 print("snapshots ok")
 
@@ -419,7 +446,11 @@ inv_write=admin("/inventory/write",200,"POST",{"org_id":orgA,"action":"create","
 inv_asset=inv_write["id"]
 snap_disc=json.load(open("tests/fixtures/mirv-agent/snapshot-linux-agent.json"))
 snap_disc["agent_id"]=agent1; snap_disc["sample_id"]=str(uuid.uuid4())
-expect(ap+"/snapshots",201,"POST",snap_disc,headers={**auth1,"Content-Type":"application/json"},opener=agentop)
+snap_disc["collected_at"]="2026-12-22T10:00:00Z"
+snap_disc["host"]["hostname"]="renamed-"+SUF
+snap_disc["sections"]["smbios"]["serial_number"]="ARM-LAB-0001"
+up_disc=expect(ap+"/snapshots",201,"POST",snap_disc,headers={**auth1,"Content-Type":"application/json"},opener=agentop)
+assert up_disc.get("changed") is True
 discrep=admin("/agents/discrepancies?org_id="+orgA)
 assert len(discrep)>=1
 dr=admin("/agents/discrepancies/"+discrep[0]["id"]+"/resolve",200,"POST",{"action":"acknowledge","version":discrep[0]["version"],"request_key":rkey("discresp")})
@@ -630,19 +661,55 @@ for mode,label in (("detach","PDet"),("delete","PDel")):
     state["purge_"+mode]={"org":orgP,"asset":a["id"],"agent":eP["agent_id"],"key_secret":secP}
 print("purge detach/delete ok")
 
-orgR=make_org("Agent retention")
-eR,secR=enroll_for(orgR,"retention")
+orgR=make_org("Agent history")
+eR,secR=enroll_for(orgR,"history")
 authR={"Authorization":"Bearer "+eR["credential"]}
 polR=admin("/agents/policies/"+orgR,200,"PUT",{"auto_create_unrecorded":False,"retention_days":30,"version":0,"request_key":rkey("polr")})
-old_snap=json.load(open("tests/fixtures/mirv-agent/snapshot-linux-agent.json"))
-old_snap["agent_id"]=eR["agent_id"]; old_snap["sample_id"]=str(uuid.uuid4()); old_snap["collected_at"]="2024-01-01T00:00:00Z"
-keep_snap=copy.deepcopy(old_snap); keep_snap["sample_id"]=str(uuid.uuid4()); keep_snap["collected_at"]="2024-06-01T00:00:00Z"
-expect(ap+"/snapshots",201,"POST",old_snap,headers={**authR,"Content-Type":"application/json"},opener=agentop)
-expect(ap+"/snapshots",201,"POST",keep_snap,headers={**authR,"Content-Type":"application/json"},opener=agentop)
-state["retention"]={"org":orgR,"agent":eR["agent_id"],"old":old_snap["sample_id"],"keep":keep_snap["sample_id"]}
+base_snap=json.load(open("tests/fixtures/mirv-agent/snapshot-linux-agent.json"))
+base_snap["agent_id"]=eR["agent_id"]; base_snap["sample_id"]=str(uuid.uuid4()); base_snap["collected_at"]="2024-01-01T00:00:00Z"
+base_snap["host"]["hostname"]="history-"+SUF; base_snap["sections"]["system"]["hostname"]="history-"+SUF
+upA=expect(ap+"/snapshots",201,"POST",base_snap,headers={**authR,"Content-Type":"application/json"},opener=agentop)
+assert upA.get("changed") is True
+hist1=admin("/agents/"+eR["agent_id"]+"/snapshots"); assert len(hist1)==1
+# unchanged state (new UUID/time/volatile) -> no historical row, last inventory updated
+unchanged_snap=copy.deepcopy(base_snap); unchanged_snap["sample_id"]=str(uuid.uuid4()); unchanged_snap["collected_at"]="2024-02-01T00:00:00Z"
+unchanged_snap["sections"]["system"]["boot_time"]="2024-01-31T12:00:00Z"
+unchanged_snap["sections"]["nics"][0]["ips"]=[{"address":"198.51.100.7","observed_at":"2024-02-01T00:00:00Z"}]
+unchanged_snap["warnings"]=[{"code":"collector.limited","message":"temporary warning","occurred_at":"2024-02-01T00:00:00Z"}]
+unchanged_snap["sections"]["software"]["packages"][:] = list(reversed(unchanged_snap["sections"]["software"]["packages"]))
+ad_hist_before=admin("/agents/"+eR["agent_id"])
+up_same_hist=expect(ap+"/snapshots",201,"POST",unchanged_snap,headers={**authR,"Content-Type":"application/json"},opener=agentop)
+assert up_same_hist.get("changed") is False and up_same_hist["status"]=="accepted"
+ad_hist_after=admin("/agents/"+eR["agent_id"])
+assert iso_ts(ad_hist_after["last_inventory_at"]) > iso_ts(ad_hist_before["last_inventory_at"])
+assert len(admin("/agents/"+eR["agent_id"]+"/snapshots"))==1
+# B: real configuration change
+state_b=copy.deepcopy(base_snap); state_b["sample_id"]=str(uuid.uuid4()); state_b["collected_at"]="2024-03-01T00:00:00Z"
+state_b["sections"]["smbios"]["serial_number"]="HIST-B-"+SUF
+upB=expect(ap+"/snapshots",201,"POST",state_b,headers={**authR,"Content-Type":"application/json"},opener=agentop)
+assert upB.get("changed") is True
+assert len(admin("/agents/"+eR["agent_id"]+"/snapshots"))==2
+# A -> B -> A keeps three distinct historical states
+state_a2=copy.deepcopy(base_snap); state_a2["sample_id"]=str(uuid.uuid4()); state_a2["collected_at"]="2024-04-01T00:00:00Z"
+upA2=expect(ap+"/snapshots",201,"POST",state_a2,headers={**authR,"Content-Type":"application/json"},opener=agentop)
+assert upA2.get("changed") is True
+hist_final=admin("/agents/"+eR["agent_id"]+"/snapshots")
+assert len(hist_final)==3
+assert {x["sample_id"] for x in hist_final}=={base_snap["sample_id"],state_b["sample_id"],state_a2["sample_id"]}
+assert unchanged_snap["sample_id"] not in {x["sample_id"] for x in hist_final}
+# redelivery of the same stored sample is idempotent
+replayB=expect(ap+"/snapshots",200,"POST",state_b,headers={**authR,"Content-Type":"application/json"},opener=agentop)
+assert replayB["status"]=="duplicate" and replayB.get("changed") is False
+assert len(admin("/agents/"+eR["agent_id"]+"/snapshots"))==3
+# archiving preserves snapshot history and access
+admin("/agents/"+eR["agent_id"]+"/archive",200,"POST",{"request_key":rkey("archhist")})
+assert len(admin("/agents/"+eR["agent_id"]+"/snapshots"))==3
+assert admin("/agents/"+eR["agent_id"])["latest_snapshot"]["sample_id"]==state_a2["sample_id"]
+admin("/agents/"+eR["agent_id"]+"/restore",200,"POST",{"request_key":rkey("resthist")})
+state["retention"]={"org":orgR,"agent":eR["agent_id"],"old":base_snap["sample_id"],"keep":state_a2["sample_id"],"all":[base_snap["sample_id"],state_b["sample_id"],state_a2["sample_id"]]}
 state_file=os.environ.get("MIRV_AGENT_SMOKE_STATE","")
 if state_file:
     with open(state_file,"w") as f: json.dump(state,f)
     os.chmod(state_file,0o600)
-print("retention fixture ok")
+print("snapshot history fixture ok")
 

@@ -51,6 +51,10 @@ Linux DEB/RPM packages and the universal `install.sh` (also served from `/api/v1
 
 Windows packages are built by `agent/packaging/windows/build-packages.sh`: a silent `/S` NSIS EXE containing modern and legacy x64 binaries, plus modern/legacy MSI packages for `/qn`. MSI/EXE accept `URL`, `KEY`, `ORG`, `DEPARTMENT`, `LOCATION`, `BOOTSTRAP` and uninstall `REVOKE=1`/`CREDENTIALS=revoke` (local data only); MSI secures/hides properties and passes deferred-action parameters through `CustomActionData`, and uninstall failures propagate as errors. The PowerShell mass-deployment script `install.ps1` downloads, verifies the signed manifest and artifact, writes a protected bootstrap and invokes the installer. The Windows service `MirvAgent` currently runs as SCM LocalSystem because the accepted #221 update helper inherits the service token and ACLs remain SYSTEM/Administrators; an unprivileged service split needs an approved ACL/privileged-helper design and remains a Windows VM acceptance gate. No release or production signing is added here (#225).
 
+## MIRV Agent admin UI (stage 9, TMS #224)
+
+The embedded React web application includes the authenticated MIRV Agent workspace: agents list and card, registration keys, installation commands, schedules, addressed requests, offline JSON import, snapshot retention policy and the independent raw snapshot viewer/download. It uses the existing session, Origin/CSRF, organization role checks and agent admin/public artifact APIs; there is no additional container, service, port or volume. Inventory matching/discovered-device/stock screens remain #222 and are not exposed in this stage; raw snapshot viewing requires no asset/candidate binding. Browser smoke coverage is `web/agents-smoke.mjs` (invoked by `tests/compose-smoke.sh`, Chromium and Firefox when `MIRV_FIREFOX_SMOKE=1`). No agent release is published by this change.
+
 ## Reverse proxy for Runbooks and MCP
 
 Keep the original public HTTPS origin and forward the /mcp, /oauth/ and

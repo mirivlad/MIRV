@@ -6,7 +6,11 @@ never contacts the application, changes real records or persists state.
 
 Screens: agents, registration keys, installation, agent card, schedules,
 request queue, discovered devices/discrepancies/stock suggestions and offline
-JSON import. Local organization filters default to all accessible
+JSON import. The stage 9 production admin UI in `web/` implements agents,
+registration keys, installation, scheduled/addressed request management,
+offline import, retention and independent raw snapshot viewing/download;
+discovered-device/matching/stock screens remain #222 design work. Local
+organization filters default to all accessible
 organizations in every module; there is no global organization selector.
 The header data-state selector demonstrates loaded, loading, empty and error
 states for every screen. RU/EN, light/dark, keyboard focus, native dialogs,

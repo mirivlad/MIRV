@@ -2,9 +2,12 @@
 
 Status: stage 1 design approved in TMS #216; server foundation, simplified
 request control plane through migration 042 (revised TMS #230), agent
-collectors/control plane, signed self-update/rollback (stage 6) and universal
-Linux/Windows installer packaging (stage 8, TMS #223) are present in the
-working branch. Production signing/release automation remains #225; host/VM
+collectors/control plane, signed self-update/rollback (stage 6), universal
+Linux/Windows installer packaging (stage 8, TMS #223) and the authenticated
+admin browser UI (stage 9, TMS #224) are present in the working branch.
+Production signing/release automation remains #225; Inventory matching,
+candidate and stock suggestion screens remain #222 and are not implemented
+ahead of that stage (raw snapshot viewing is independent of matching); host/VM
 system tests, owner acceptance and release remain future gates; no release is
 published by this stage. The decision record is [ADR 0021](adr/0021-mirv-agent.md); TMS
 #213 is the parent task and #215 is the technical project.
@@ -346,7 +349,10 @@ organization filter default all accessible organizations.
 - `GET /api/v1/agents/{id}/snapshots?offset=` and
   `GET /api/v1/agents/{id}/snapshots/{sample_id}` — authorized summaries and
   schema-validated payload view (compressed storage is decompressed on read;
-  ACL enforced server-side).
+  ACL enforced server-side). Raw snapshot list, section/JSON viewing and JSON
+  download are available independently of Inventory matching, candidates or
+  asset binding; warnings/errors and redaction come from the validated v1
+  payload.
 - `POST /api/v1/agents/{id}/requests` — create one fixed request
   (`inventory|config|diagnostics|update`) with `request_key`; `update`
   requires a signed release for the agent's os/arch and active capability
@@ -454,7 +460,7 @@ organization filter default all accessible organizations.
   snapshot for each agent and removes older snapshots beyond the configured
   days.
 
-### 5.4 Request queue
+### 5.4 Addressed requests
 
 Requests are server-addressed rows; there is no lease, expiry or retry
 attempt state. Admin/MCP lists and detail include `id`/`request_id`, org_id,
@@ -463,7 +469,7 @@ requested_by, batch_id, schedule_id, scheduled_for, result, error_code,
 error_message, timestamps and version.
 
 - `GET /api/v1/agents/requests?org_id=&agent_id=&state=&kind=&offset=` —
-  ACL-filtered queue/history with result and transition metadata.
+  ACL-filtered request history with result and transition metadata.
 - `POST /api/v1/agents/{id}/requests` or
   `POST /api/v1/agents/requests` (`agent_id` in body) — one request for an
   agent with `{kind, reason?: manual|bulk, payload?, request_key}`. A newer
@@ -616,6 +622,46 @@ are metadata/redacted), reading Vault/Runbooks or any other module's secrets.
 Every tool checks live ACL and writes audit; a credential cannot become a
 browser session or agent credential. OAuth scope naming for agent tools is
 added explicitly before implementation and tested for existing tokens.
+
+### 5.8 Production admin UI (stage 9)
+
+The React/TypeScript/Vite application in `web/` implements the stage 9 Agent
+workspace against the authorized `/api/v1/agents/*` and public artifact
+endpoints in `web/src/Agents.tsx`, `AgentKeys.tsx`, `AgentSchedules.tsx`,
+`AgentRequests.tsx`, `AgentImport.tsx`, `agentCommon.tsx` and `agent.css`:
+
+- Agents list with local per-module organization filter defaulting to all
+  accessible organizations, status/OS/group/search filters, paging, and a
+  local snapshot-retention panel showing/configuring `retention_days`
+  (default 365) only where the current role is owner/admin.
+- Registration keys (org/instance scopes, optional directory bindings,
+  expiry/use limits), one-time secret + server-generated Linux/Windows install
+  commands, copy/dismiss and confirmed revocation; installation screen with
+  shell/DEB/RPM/EXE/MSI/PowerShell tabs and signed artifact manifest status.
+- Agent card with status, effective schedule, active requests, version
+  history, audit/request history and confirmed server-side actions (manual
+  inventory/config/diagnostics request, credential rotation with one-time
+  secret, revocation, archive/restore). Raw v1 snapshots are listed and viewed
+  by section or JSON and downloaded without requiring Inventory matching,
+  candidate selection or asset binding.
+- Schedules (global/org/group/agent; interval/time/CRON; timezone, jitter,
+  enabled override) with role-gated create/edit/delete and effective-schedule
+  preview.
+- Addressed requests list with bulk launch (inventory/config/diagnostics,
+  bounded jitter), confirmed individual/bulk cancel and request detail with
+  transition history; no lease, universal command or new queue exists.
+- Offline JSON import with explicit organization write scope, file/text input,
+  preview validation summary, idempotent commit/duplicate/conflict feedback;
+  no automatic agent/asset creation and no #222 matching UI.
+
+All screens provide RU/EN, light/dark, keyboard focus and native dialogs,
+loading/empty/error states, one heading per page and at most one back control
+on the agent card; no global organization selector is introduced. Write
+actions are hidden for viewers and instance administration grants no implicit
+organization access. Inventory matching, discovered-device resolution,
+discrepancies and stock suggestions belong to #222 and are intentionally not
+implemented in this stage. Browser coverage lives in `web/agents-smoke.mjs`
+and runs in `tests/compose-smoke.sh` (Chromium and, when enabled, Firefox).
 
 ## 6. Artifacts and signed updates
 
@@ -1023,10 +1069,16 @@ offline validation of revoked credentials is not possible, so revoked
 credentials fail on next server contact. No claim of zero-knowledge or
 hardware attestation.
 
-## 11. UX prototype gate
+## 11. UX gate and production screens
 
-`prototype/agent/` is a standalone synthetic-data prototype opened locally;
-it never calls the server or persists. It covers:
+`prototype/agent/` is the standalone synthetic-data prototype opened locally;
+it never calls the server or persists. It remains the approved visual/UX
+record and includes the #222 discovered-device/matching/stock design screens
+that are not implemented in the production UI yet. The production Agent
+workspace in `web/` (section 5.8) implements agents, registration keys,
+installation, agent card with raw snapshot viewer/download, schedules,
+addressed requests, retention and offline JSON import. Production feature
+work follows the verified prototype rules:
 
 - Agents list with local organization filter defaulting to All accessible
   organizations, status/OS/group/search filters, empty/loading/error states,
@@ -1115,8 +1167,9 @@ before an agent release.
   server outage redelivery of the current snapshot without duplicates; first
   snapshot after enroll; bulk request/cancel; rotate/revoke; signed
   update good/bad; rollback; offline JSON import; matching/manual resolve/
-  stock suggestions; browser prototype checks in both themes/locales/
-  mobile/keyboard.
+  stock suggestions (#222); browser checks in both themes/locales/
+  mobile/keyboard (`web/agents-smoke.mjs` in `tests/compose-smoke.sh`,
+  Chromium and Firefox when `MIRV_FIREFOX_SMOKE=1`).
 - Documentation/release: install/operations/restore docs, examples, threat
   model review, explicit owner approval; no release or production change
   without owner permission; preview release workflow is manual

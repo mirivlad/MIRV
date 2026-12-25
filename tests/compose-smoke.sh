@@ -190,6 +190,12 @@ test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.observations WHERE org_id=
 echo 'PASS: configurable retention cleanup deletes expired snapshots while keeping the latest accepted snapshot per agent'
 rm -f "$MIRV_AGENT_SMOKE_STATE"
 unset MIRV_AGENT_SMOKE_STATE
+owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
+node web/agents-smoke.mjs
+if [[ "${MIRV_FIREFOX_SMOKE:-0}" = 1 ]]; then
+  owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
+  MIRV_AGENT_ENGINE=firefox node web/agents-smoke.mjs
+fi
 source tests/restore-smoke.sh
 "${dc[@]}" stop db
 test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$base/readyz")" = 503

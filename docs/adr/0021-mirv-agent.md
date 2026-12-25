@@ -195,12 +195,16 @@ update source.
   registration secrets, individual credentials or secret values. Creation or
   rotation of a secret through MCP is not allowed.
 - The UX prototype in `prototype/agent/` covers agents, registration keys,
-  installation, agent card, schedules, request queue, discovered devices and
-  offline JSON import. It is verified before feature implementation on
+  installation, agent card, schedules, addressed requests, offline JSON import
+  and the #222 discovered-device/matching/stock design. The stage 9 production
+  admin UI in `web/` implements agents, registration keys, installation,
+  schedules, addressed requests, offline JSON import, retention and raw
+  snapshot list/section/JSON/download independently of Inventory matching;
+  matching/discovered/stock screens are deferred to #222. Both follow
   desktop/mobile, light/dark, keyboard/a11y, empty/loading/error states,
   RU/EN, local per-module organization filters defaulting to all accessible
   organizations, no global organization selector and no duplicate
-  breadcrumbs.
+  breadcrumbs; `web/agents-smoke.mjs` covers the production flows.
 
 ## Threat model summary
 

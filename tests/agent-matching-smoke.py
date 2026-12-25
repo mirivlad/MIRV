@@ -522,7 +522,7 @@ for i in range(1, 6):
     snap["sections"]["smbios"]["uuid"] = str(uuid.uuid4())
     snap["sections"]["baseboard"]["serial_number"] = "FS-BB-%d-%s" % (i, SUF)
     snap["sections"]["chassis"]["serial_number"] = "FS-CH-%d-%s" % (i, SUF)
-    snap["sections"]["cpu"]["sockets"][0]["serial_number"] = "FS-CPU-SHARED-" + SUF
+    snap["sections"]["cpu"]["sockets"][0]["serial_number"] = "FS-CPU-%d-%s" % (i, SUF)
     snap["sections"]["memory"]["modules"][0]["serial_number"] = "FS-RAM-%d-%s" % (i, SUF)
     snap["sections"]["disks"][0]["serial_number"] = "FS-DISK-%d-%s" % (i, SUF)
     snap["sections"]["nics"][0]["permanent_mac"] = "02:00:00:00:0%d:01" % i
@@ -745,6 +745,248 @@ rej_q = admin(root, "/agents/stock-suggestions/" + sug_q[0]["id"] + "/resolve", 
 assert rej_q["status"] == "rejected"
 assert Decimal(admin(root, "/inventory/stock/" + q_stock)["quantity"]) == Decimal("1")
 print("PASS: rejected stock suggestion leaves stock untouched")
+
+# 7h. Identical components without unique IDs preserve multiplicity and order stability.
+orgT = new_org("Twin Components")
+agentT, authT = enroll(root, orgT, "twin-a-" + SUF)
+host_t = "twin-" + SUF
+snapT = copy.deepcopy(linux)
+snapT["host"]["hostname"] = host_t
+snapT["sections"]["system"]["hostname"] = host_t
+snapT["sections"]["smbios"]["serial_number"] = "TWIN-PC-" + SUF
+disk_t_base = {"model": "TwinDisk-" + SUF, "size_bytes": 1000000000000, "media_type": "nvme", "interface": "NVMe"}
+snapT["sections"]["disks"] = [{**disk_t_base, "firmware": "FWA"}, {**disk_t_base, "firmware": "FWB"}]
+upload_agent(agentT, authT, snapT)
+twins = [r for r in discovered(root, orgT) if r["entity_kind"] == "component"
+         and r["facts"].get("component") == "disk" and r["facts"].get("model") == disk_t_base["model"]]
+assert len(twins) == 2, twins
+twin_ids = {r["facts"].get("firmware"): r["id"] for r in twins}
+assert set(twin_ids) == {"FWA", "FWB"}
+# Changed snapshot with permuted component order keeps the same two observations.
+snapT2 = copy.deepcopy(snapT)
+snapT2["sections"]["disks"] = list(reversed(snapT["sections"]["disks"]))
+snapT2["sections"]["os"]["version"] = "12.3"
+upload_agent(agentT, authT, snapT2)
+twins2 = [r for r in discovered(root, orgT) if r["entity_kind"] == "component"
+          and r["facts"].get("component") == "disk" and r["facts"].get("model") == disk_t_base["model"]]
+assert len(twins2) == 2 and {r["facts"].get("firmware"): r["id"] for r in twins2} == twin_ids, twins2
+assert not [d for d in admin(root, "/agents/discrepancies?org_id=" + orgT)
+            if d["details"].get("component") == "disk" and d["kind"] in ("added", "missing")]
+print("PASS: identical components without unique IDs preserve multiplicity and stable order")
+
+# 7i. Different device types never match; org-wide component duplicates conflict without moving property.
+orgY = new_org("Kind Isolation")
+agentY, authY = enroll(root, orgY, "kind-a-" + SUF)
+host_y = "kind-" + SUF
+snapY = copy.deepcopy(linux)
+snapY["host"]["hostname"] = host_y
+snapY["sections"]["system"]["hostname"] = host_y
+snapY["sections"]["smbios"]["serial_number"] = "KIND-PC-" + SUF
+snapY["sections"]["disks"][0]["serial_number"] = "KIND-DISK-" + SUF
+wrong_system_kind = asset_create(root, orgY, {"name": "Wrong system kind " + SUF, "kind": "component",
+                                               "serial_number": "KIND-PC-" + SUF})["id"]
+wrong_disk_kind = asset_create(root, orgY, {"name": "Wrong disk kind " + SUF, "kind": "server",
+                                             "serial_number": "KIND-DISK-" + SUF})["id"]
+upload_agent(agentY, authY, snapY)
+sysY = system_detail(root, orgY, host_y)
+assert sysY["match_state"] == "unmatched" and not sysY["matches"]
+assert all(c["asset_id"] != wrong_system_kind for c in sysY["candidates"])
+diskY = next(r for r in discovered(root, orgY) if r["entity_kind"] == "component"
+             and r["facts"].get("component") == "disk" and r["facts"].get("serial_number") == "KIND-DISK-" + SUF)
+assert diskY["match_state"] == "unmatched" and not diskY["matches"]
+assert all(c["asset_id"] != wrong_disk_kind for c in admin(root, "/agents/discovered/" + diskY["id"])["candidates"])
+expect(AP + "/agents/discovered/" + sysY["id"] + "/match", 409, "POST", {
+    "action": "link_existing", "asset_id": wrong_system_kind, "version": sysY["version"],
+    "request_key": rkey("wrongkind")}, opener=root, csrf=True, error="lifecycle_conflict")
+print("PASS: different device kinds are not matched or linked")
+
+orgZ = new_org("Component Conflicts")
+agentZ, authZ = enroll(root, orgZ, "compc-a-" + SUF)
+standalone_id = asset_create(root, orgZ, {"name": "Standalone disk " + SUF, "kind": "component",
+                                           "serial_number": "CONF-STANDALONE-" + SUF})["id"]
+old_host_id = asset_create(root, orgZ, {"name": "Old host " + SUF, "kind": "pc",
+                                         "serial_number": "CONF-OLD-" + SUF})["id"]
+old_child_id = asset_create(root, orgZ, {"name": "Old host disk " + SUF, "kind": "component",
+                                          "serial_number": "CONF-OTHER-" + SUF})["id"]
+old_host = asset_get(root, old_host_id)
+old_child = asset_get(root, old_child_id)
+admin(root, "/inventory/lifecycle", 200, "POST", {
+    "org_id": orgZ, "id": old_child_id, "action": "move", "version": old_child["version"],
+    "request_key": rkey("oldinstall"), "fields": {
+    "target_id": old_host_id, "target_version": old_host["version"]}})
+host_z = "compc-" + SUF
+snapZ = copy.deepcopy(linux)
+snapZ["host"]["hostname"] = host_z
+snapZ["sections"]["system"]["hostname"] = host_z
+snapZ["sections"]["smbios"]["serial_number"] = "CONF-PC-" + SUF
+snapZ["sections"]["disks"] = [
+    {"model": "Conflict disk A", "serial_number": "CONF-STANDALONE-" + SUF, "size_bytes": 1000, "media_type": "nvme", "interface": "NVMe"},
+    {"model": "Conflict disk B", "serial_number": "CONF-OTHER-" + SUF, "size_bytes": 2000, "media_type": "nvme", "interface": "NVMe"}]
+upload_agent(agentZ, authZ, snapZ)
+obs_standalone = next(r for r in discovered(root, orgZ) if r["entity_kind"] == "component"
+                      and r["facts"].get("serial_number") == "CONF-STANDALONE-" + SUF)
+assert obs_standalone["match_state"] == "matched" and obs_standalone["matches"][0]["asset_id"] == standalone_id
+obs_other = next(r for r in discovered(root, orgZ) if r["entity_kind"] == "component"
+                 and r["facts"].get("serial_number") == "CONF-OTHER-" + SUF)
+assert obs_other["match_state"] == "unmatched"
+sysZ = system_detail(root, orgZ, host_z)
+acceptedZ = admin(root, "/agents/discovered/" + sysZ["id"] + "/match", 200, "POST", {
+    "action": "create_asset", "version": sysZ["version"], "request_key": rkey("compc")})
+host_z_id = acceptedZ["matches"][0]["asset_id"]
+assert asset_get(root, standalone_id)["parent_id"] is None
+assert asset_get(root, old_child_id)["parent_id"] == old_host_id
+orgz_assets = asset_list(root, orgZ)
+assert len([a for a in orgz_assets if a["serial_number"].upper() == ("CONF-STANDALONE-" + SUF).upper()]) == 1
+assert len([a for a in orgz_assets if a["serial_number"].upper() == ("CONF-OTHER-" + SUF).upper()]) == 1
+standalone_after = admin(root, "/agents/discovered/" + obs_standalone["id"])
+other_after = admin(root, "/agents/discovered/" + obs_other["id"])
+assert standalone_after["match_state"] == "conflict" and not standalone_after["matches"]
+assert any(c["asset_id"] == standalone_id for c in standalone_after["candidates"])
+assert other_after["match_state"] == "conflict" and not other_after["matches"]
+assert any(c["asset_id"] == old_child_id for c in other_after["candidates"])
+assert asset_get(root, host_z_id)["component_count"] == 5
+assert not [a for a in asset_list(root, orgZ) if a.get("parent_id") == host_z_id
+            and a["serial_number"].upper() in (("CONF-STANDALONE-" + SUF).upper(), ("CONF-OTHER-" + SUF).upper())]
+print("PASS: organization-wide accounted components conflict without duplicates or automatic moves")
+
+orgA2 = new_org("Ambiguous Child")
+agentA2, authA2 = enroll(root, orgA2, "ambchild-a-" + SUF)
+amb_host_id = asset_create(root, orgA2, {"name": "Ambiguous host " + SUF, "kind": "pc",
+                                          "serial_number": "AMB-PC-" + SUF})["id"]
+amb_child_ids = []
+for n in (1, 2):
+    child_id = asset_create(root, orgA2, {"name": "Ambiguous child %d %s" % (n, SUF), "kind": "component",
+                                           "serial_number": "AMB-DISK-" + SUF})["id"]
+    amb_child_ids.append(child_id)
+    child = asset_get(root, child_id)
+    host_now = asset_get(root, amb_host_id)
+    admin(root, "/inventory/lifecycle", 200, "POST", {
+        "org_id": orgA2, "id": child_id, "action": "move", "version": child["version"],
+        "request_key": rkey("ambinstall"), "fields": {
+        "target_id": amb_host_id, "target_version": host_now["version"]}})
+host_a2 = "ambchild-" + SUF
+snapA2 = copy.deepcopy(linux)
+snapA2["host"]["hostname"] = host_a2
+snapA2["sections"]["system"]["hostname"] = host_a2
+snapA2["sections"]["smbios"]["serial_number"] = "AMB-PC-" + SUF
+snapA2["sections"]["disks"][0]["serial_number"] = "AMB-DISK-" + SUF
+upload_agent(agentA2, authA2, snapA2)
+sysA2 = system_detail(root, orgA2, host_a2)
+assert sysA2["match_state"] == "matched" and sysA2["matches"][0]["asset_id"] == amb_host_id
+linkedA2 = admin(root, "/agents/discovered/" + sysA2["id"] + "/match", 200, "POST", {
+    "action": "link_existing", "asset_id": amb_host_id, "version": sysA2["version"],
+    "request_key": rkey("amblink")})
+amb_obs = next(r for r in discovered(root, orgA2) if r["entity_kind"] == "component"
+               and r["facts"].get("serial_number") == "AMB-DISK-" + SUF)
+amb_detail = admin(root, "/agents/discovered/" + amb_obs["id"])
+assert amb_detail["match_state"] == "ambiguous" and not amb_detail["matches"]
+assert {c["asset_id"] for c in amb_detail["candidates"]} == set(amb_child_ids)
+amb_children_after = admin(root, "/inventory/assets/" + amb_host_id + "/components?offset=0")
+amb_matching = [c for c in amb_children_after if c["serial_number"].upper() == ("AMB-DISK-" + SUF).upper()]
+assert {c["id"] for c in amb_matching} == set(amb_child_ids), amb_children_after
+assert all(asset_get(root, cid)["parent_id"] == amb_host_id for cid in amb_child_ids)
+print("PASS: ambiguous child assets are not chosen arbitrarily")
+
+# 7j. Stock suggestion confirmation rechecks the system observation -> target PC binding.
+orgSB = new_org("Stock Binding")
+agentSB, authSB = enroll(root, orgSB, "stockbind-a-" + SUF)
+host_sb = "stockbind-" + SUF
+host_sb_a = asset_create(root, orgSB, {"name": "Stock bind host A " + SUF, "kind": "pc",
+                                        "serial_number": "SB-PC-" + SUF})["id"]
+host_sb_b = asset_create(root, orgSB, {"name": "Stock bind host B " + SUF, "kind": "pc",
+                                        "serial_number": "SB-PC-B-" + SUF})["id"]
+snapSB = copy.deepcopy(linux)
+snapSB["host"]["hostname"] = host_sb
+snapSB["sections"]["system"]["hostname"] = host_sb
+snapSB["sections"]["smbios"]["serial_number"] = "SB-PC-" + SUF
+snapSB["sections"]["disks"] = []
+upload_agent(agentSB, authSB, snapSB)
+sysSB = system_detail(root, orgSB, host_sb)
+assert sysSB["match_state"] == "matched" and sysSB["matches"][0]["asset_id"] == host_sb_a
+admin(root, "/agents/discovered/" + sysSB["id"] + "/match", 200, "POST", {
+    "action": "link_existing", "asset_id": host_sb_a, "version": sysSB["version"],
+    "request_key": rkey("sbattach")})
+stock_sb = admin(root, "/inventory/stock/write", 200, "POST", {
+    "org_id": orgSB, "id": "", "action": "create", "version": 0, "request_key": rkey("sbstock"),
+    "fields": {"name": "StockBindDisk-" + SUF, "unit": "piece"}})["id"]
+admin(root, "/inventory/stock/write", 200, "POST", {
+    "org_id": orgSB, "id": stock_sb, "action": "receive", "version": 1,
+    "request_key": rkey("sbstockrecv"), "fields": {"quantity": "2", "date": "2026-12-01"}})
+snapSB2 = copy.deepcopy(snapSB)
+snapSB2["sections"]["os"]["version"] = "12.5"
+snapSB2["sections"]["disks"] = [{"model": "StockBindDisk-" + SUF, "serial_number": "SB-DISK-" + SUF,
+                                 "size_bytes": 1000, "media_type": "nvme", "interface": "NVMe"}]
+upload_agent(agentSB, authSB, snapSB2)
+suggestionsSB = admin(root, "/agents/stock-suggestions?org_id=" + orgSB + "&status=suggested")
+sug_sb = next(g for g in suggestionsSB if g["serial_normalized"] == canon_serial("SB-DISK-" + SUF))
+assert sug_sb["candidate_asset_id"] == host_sb_a
+sysSB2 = system_detail(root, orgSB, host_sb)
+admin(root, "/agents/discovered/" + sysSB2["id"] + "/match", 200, "POST", {
+    "action": "link_existing", "asset_id": host_sb_b, "version": sysSB2["version"],
+    "request_key": rkey("sbrebind")})
+expect(AP + "/agents/stock-suggestions/" + sug_sb["id"] + "/resolve", 409, "POST", {
+    "action": "confirm", "version": sug_sb["version"], "request_key": rkey("sbconfirm1")},
+    opener=root, csrf=True, error="lifecycle_conflict")
+sug_sb_row = next(g for g in admin(root, "/agents/stock-suggestions?org_id=" + orgSB) if g["id"] == sug_sb["id"])
+assert sug_sb_row["status"] == "stale" and sug_sb_row["details"].get("stale_reason") == "host_binding_changed"
+assert Decimal(admin(root, "/inventory/stock/" + stock_sb)["quantity"]) == Decimal("2")
+assert not any(h["action"] == "extract" for h in admin(root, "/inventory/stock/" + stock_sb + "/history"))
+snapSB3 = copy.deepcopy(snapSB2)
+snapSB3["sections"]["os"]["version"] = "12.6"
+upload_agent(agentSB, authSB, snapSB3)
+sug_sb2 = next(g for g in admin(root, "/agents/stock-suggestions?org_id=" + orgSB + "&status=suggested")
+               if g["serial_normalized"] == canon_serial("SB-DISK-" + SUF))
+assert sug_sb2["candidate_asset_id"] == host_sb_b
+sysSB3 = system_detail(root, orgSB, host_sb)
+admin(root, "/agents/discovered/" + sysSB3["id"] + "/match", 200, "POST", {
+    "action": "unlink", "version": sysSB3["version"], "request_key": rkey("sbunlink")})
+expect(AP + "/agents/stock-suggestions/" + sug_sb2["id"] + "/resolve", 409, "POST", {
+    "action": "confirm", "version": sug_sb2["version"], "request_key": rkey("sbconfirm2")},
+    opener=root, csrf=True, error="lifecycle_conflict")
+sug_sb2_row = next(g for g in admin(root, "/agents/stock-suggestions?org_id=" + orgSB) if g["id"] == sug_sb2["id"])
+assert sug_sb2_row["status"] == "stale" and sug_sb2_row["details"].get("stale_reason") == "host_binding_changed"
+assert Decimal(admin(root, "/inventory/stock/" + stock_sb)["quantity"]) == Decimal("2")
+assert not any(h["action"] == "extract" for h in admin(root, "/inventory/stock/" + stock_sb + "/history"))
+print("PASS: stock suggestion confirmation rechecks target PC binding on rebind and unlink")
+
+# 7k. Manual host rebind detects component bindings left on the previous PC without moving property.
+orgRB = new_org("Manual Rebind")
+agentRB, authRB = enroll(root, orgRB, "rebind-a-" + SUF)
+host_rb = "rebind-" + SUF
+snapRB = copy.deepcopy(linux)
+snapRB["host"]["hostname"] = host_rb
+snapRB["sections"]["system"]["hostname"] = host_rb
+snapRB["sections"]["smbios"]["serial_number"] = "RB-PC-" + SUF
+snapRB["sections"]["disks"][0]["serial_number"] = "RB-DISK-" + SUF
+upload_agent(agentRB, authRB, snapRB)
+sysRB = system_detail(root, orgRB, host_rb)
+acceptedRB = admin(root, "/agents/discovered/" + sysRB["id"] + "/match", 200, "POST", {
+    "action": "create_asset", "version": sysRB["version"], "request_key": rkey("rbcreate")})
+host_rb_a = acceptedRB["matches"][0]["asset_id"]
+host_rb_b = asset_create(root, orgRB, {"name": "Rebind target B " + SUF, "kind": "pc",
+                                        "serial_number": "RB-PC-B-" + SUF})["id"]
+host_before = asset_get(root, host_rb_a)
+comps_before = admin(root, "/inventory/assets/" + host_rb_a + "/components?offset=0")
+disk_rb_obs = next(r for r in discovered(root, orgRB) if r["entity_kind"] == "component"
+                   and r["facts"].get("serial_number") == "RB-DISK-" + SUF)
+disk_rb_asset = next(a for a in comps_before if a["serial_number"].upper() == ("RB-DISK-" + SUF).upper())
+disk_asset_before = asset_get(root, disk_rb_asset["id"])
+sysRB_cur = system_detail(root, orgRB, host_rb)
+rebound = admin(root, "/agents/discovered/" + sysRB_cur["id"] + "/match", 200, "POST", {
+    "action": "link_existing", "asset_id": host_rb_b, "version": sysRB_cur["version"],
+    "request_key": rkey("rbrebind")})
+assert rebound["match_state"] == "matched" and rebound["matches"][0]["asset_id"] == host_rb_b
+assert any(d["kind"] == "accounting" and d["details"].get("reason") == "component_host_mismatch"
+           and d["details"].get("previous_host_id") == host_rb_a and d["details"].get("new_host_id") == host_rb_b
+           and disk_rb_asset["id"] in d["details"].get("component_asset_ids", []) for d in rebound["discrepancies"]), rebound["discrepancies"]
+host_after = asset_get(root, host_rb_a)
+assert host_after["version"] == host_before["version"] and host_after["component_count"] == 6
+assert asset_get(root, disk_rb_asset["id"])["parent_id"] == host_rb_a
+assert asset_get(root, disk_rb_asset["id"])["version"] == disk_asset_before["version"]
+assert asset_get(root, host_rb_b)["component_count"] == 0
+disk_rb_after = next(r for r in discovered(root, orgRB) if r["id"] == disk_rb_obs["id"])
+assert disk_rb_after["match_state"] == "conflict"
+print("PASS: manual host rebind flags previous-PC component bindings without moving property")
 
 # 8. Cross-tenant ACL, Inventory transfer/purge isolation and cleanup.
 orgB = new_org("Match Tenant B")

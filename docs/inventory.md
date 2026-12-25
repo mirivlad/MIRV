@@ -287,3 +287,14 @@ lifecycle writes. Manual acceptance history/audit uses the real user; automatic
 policy acceptance uses `actor_type='system'` with null actor id (never a
 fabricated user session). Inventory history rows expose `actor_type` and
 nullable `actor_id`; `mirv.audit_events` likewise supports system actors.
+
+Migration 046 preserves identical observed components without unique IDs as
+separate observations, limits matching to compatible device kinds, and checks
+organization-wide active component identifiers before primary intake. A
+standalone component or a child of another PC is never moved or duplicated
+automatically: the observation becomes `conflict` (or `ambiguous` when several
+children match) with candidate cards for manual resolution. Manual PC rebinding
+leaves Inventory cards on the previous host and records an open `accounting`
+discrepancy plus component conflict markers; stock confirmation rechecks the
+system observation's active target-PC binding and stales without stock movement
+when it changed or was unlinked.

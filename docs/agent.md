@@ -6,7 +6,7 @@ collectors/control plane, signed self-update/rollback (stage 6), universal
 Linux/Windows installer packaging (stage 8, TMS #223), the authenticated
 admin browser UI (stage 9, TMS #224) and Inventory matching/manual resolution/
 primary inventory/discrepancy history/stock suggestions (stage 7, TMS #222,
-migrations 044–045) are present in the working branch. Production signing/release automation remains
+migrations 044–046) are present in the working branch. Production signing/release automation remains
 #225; host/VM system tests, owner acceptance and release remain future gates;
 no release is published by this stage. The decision record is
 [ADR 0021](adr/0021-mirv-agent.md); TMS #213 is the parent task and #215 is
@@ -336,6 +336,22 @@ merges. Component appearance/disappearance and material fact changes create
 discrepancy history without touching Inventory; partial collection (errors/
 collector warnings) is not treated as deletion. Manual `ignore` and `unlink`
 decisions persist across later changed snapshots until explicitly changed.
+Identical components without unique identifiers retain multiplicity as distinct
+observations (stable across repeated delivery and reordered input), rather than
+collapsing two disks/modules/sticks into one. Matching is type-compatible:
+system observations match only host cards (`server`/`pc`/`network`/`peripheral`)
+and component observations match component cards. Automatic matching stays on
+standalone active cards; existing standalone component cards or children of
+another PC are never moved automatically. Accepting a PC reuses only a unique
+active component already attached to that target host; an existing standalone
+component, a component of another PC or multiple matching children produces an
+explicit `conflict`/`ambiguous` observation with candidates for manual decision
+and no duplicate or moved Inventory card. Manual host rebinding keeps existing
+Inventory property in place, flags affected component observations as conflict
+and records an open accounting discrepancy with the previous/new host IDs.
+Confirming a stock suggestion also verifies that the system observation is
+still actively bound to the suggested target PC at the component observation's
+snapshot; rebinding or unlinking makes it stale without stock movement.
 
 Policy auto-create is off by default and applies only to unmatched system
 observations with non-placeholder strong identifiers; it rechecks strong
@@ -1134,6 +1150,14 @@ Core tables and invariants:
   movement, and tightens stock suggestions to unique reasoned matches with
   stale invalidation and confirm-time recheck. Replaces affected discovery/
   match/suggestion functions and Inventory detail to expose `actor_type`.
+- **046 `agent_identity_duplicates_conflicts`**: second owner review 25.12.
+  Adds `asset_type_matches` and updates matching/candidates for compatible
+  device kinds, multiplicity-aware component observation keys in
+  `process_observations`, organization-wide component duplicate/ambiguity
+  detection in `primary_inventory` with conflict/ambiguous candidate results
+  (no automatic movement/duplicates), target-PC binding recheck in
+  `stock_suggestion_resolve`, and manual host rebind mismatch detection
+  (`accounting` discrepancy and component conflict; Inventory unchanged).
 - `observations(id, org_id, agent_id, snapshot_id, last_snapshot_id,
   identity_key, entity_kind, facts jsonb,
   match_state 'unmatched|matched|ambiguous|conflict|ignored', manual_action

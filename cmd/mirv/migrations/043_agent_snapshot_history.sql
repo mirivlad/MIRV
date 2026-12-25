@@ -1,8 +1,11 @@
 -- TMS #224 owner decision: snapshot history contains only material hardware or
 -- software configuration changes for the full lifetime of the PC agent record.
 -- The first snapshot is stored; unchanged successful inventories only update
--- the agent's last_inventory_at and never create a historical row. Snapshot
--- retention is removed; other cleanup (requests/rate limits) is unchanged.
+-- the agent's last_inventory_at and never create a historical row. Accepted
+-- unchanged deliveries are recorded as compact receipts in the existing
+-- agent_requests ledger (no payload) so replays stay idempotent and detect
+-- same-sample conflicts even after a later changed state. Snapshot retention
+-- is removed; unrelated request/rate-limit cleanup is unchanged.
 ALTER TABLE mirv_agent.agents ADD COLUMN last_inventory_at timestamptz;
 UPDATE mirv_agent.agents a
  SET last_inventory_at=(SELECT max(s.received_at) FROM mirv_agent.snapshots s
@@ -10,8 +13,14 @@ UPDATE mirv_agent.agents a
  WHERE last_inventory_at IS NULL;
 ALTER TABLE mirv_agent.snapshots ADD COLUMN state_sha256 bytea
  CHECK(state_sha256 IS NULL OR octet_length(state_sha256)=32);
+-- Existing rows keep a deterministic state hash without re-parsing payloads.
+-- Pre-release upgrade databases may therefore store one extra snapshot on the
+-- first post-upgrade collection; later comparisons use the normalized hash.
 UPDATE mirv_agent.snapshots SET state_sha256=content_sha256 WHERE state_sha256 IS NULL;
 CREATE INDEX agent_snapshots_latest ON mirv_agent.snapshots(org_id,agent_id,received_at DESC,id DESC);
+ALTER TABLE mirv_agent.agent_requests DROP CONSTRAINT agent_requests_actor_type_check;
+ALTER TABLE mirv_agent.agent_requests ADD CONSTRAINT agent_requests_actor_type_check
+ CHECK(actor_type IN ('user','mcp','agent'));
 
 DROP FUNCTION IF EXISTS mirv_agent.store_snapshot(uuid,uuid,uuid,text,uuid,timestamptz,text,text,bytea,bytea,integer,integer,jsonb,jsonb);
 DROP FUNCTION IF EXISTS mirv_agent.snapshot_store(bytea,uuid,timestamptz,text,text,bytea,bytea,integer,integer,jsonb,jsonb);
@@ -19,7 +28,8 @@ DROP FUNCTION IF EXISTS mirv_agent.import_snapshot(bytea,uuid,text,uuid,timestam
 
 CREATE FUNCTION mirv_agent.store_snapshot(p_org uuid,p_agent uuid,p_imported uuid,p_source text,p_sample uuid,p_collected timestamptz,p_agent_version text,p_collector_version text,p_content bytea,p_state_sha256 bytea,p_payload bytea,p_payload_bytes integer,p_uncompressed integer,p_summary jsonb,p_observations jsonb)
  RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
- DECLARE existing mirv_agent.snapshots%ROWTYPE; latest mirv_agent.snapshots%ROWTYPE; sid uuid; days integer; result jsonb;
+ DECLARE existing mirv_agent.snapshots%ROWTYPE; latest mirv_agent.snapshots%ROWTYPE; receipt mirv_agent.agent_requests%ROWTYPE;
+  sid uuid; days integer; result jsonb; now_ts timestamptz:=clock_timestamp();
  BEGIN
  IF p_org IS NULL OR p_source IS NULL OR p_source NOT IN ('agent','offline') OR p_sample IS NULL
   OR p_collected IS NULL OR p_agent_version IS NULL OR length(p_agent_version) NOT BETWEEN 1 AND 64
@@ -39,12 +49,23 @@ CREATE FUNCTION mirv_agent.store_snapshot(p_org uuid,p_agent uuid,p_imported uui
   RETURN jsonb_build_object('sample_id',p_sample,'status','duplicate','snapshot_id',existing.id,'received_at',existing.received_at,'changed',false);
  END IF;
  IF p_source='agent' THEN
+  SELECT * INTO receipt FROM mirv_agent.agent_requests q
+   WHERE q.actor_type='agent' AND q.org_id=p_org AND q.operation='agent.snapshot' AND q.request_key=p_sample::text
+   ORDER BY q.created_at,q.actor_id LIMIT 1;
+  IF FOUND THEN
+   IF receipt.fingerprint<>p_content THEN RAISE EXCEPTION 'snapshot conflict' USING ERRCODE='M0034'; END IF;
+   RETURN jsonb_build_object('sample_id',p_sample,'status','duplicate','snapshot_id',receipt.result->'snapshot_id',
+    'received_at',receipt.result->'received_at','changed',false);
+  END IF;
   SELECT * INTO latest FROM mirv_agent.snapshots
    WHERE org_id=p_org AND agent_id=p_agent
    ORDER BY received_at DESC,id DESC LIMIT 1;
   IF FOUND AND latest.state_sha256=p_state_sha256 THEN
-   UPDATE mirv_agent.agents SET last_inventory_at=clock_timestamp() WHERE org_id=p_org AND id=p_agent;
-   RETURN jsonb_build_object('sample_id',p_sample,'status','accepted','snapshot_id',latest.id,'received_at',clock_timestamp(),'changed',false);
+   UPDATE mirv_agent.agents SET last_inventory_at=now_ts WHERE org_id=p_org AND id=p_agent;
+   INSERT INTO mirv_agent.agent_requests(actor_type,actor_id,org_id,operation,request_key,fingerprint,result)
+   VALUES('agent',p_agent,p_org,'agent.snapshot',p_sample::text,p_content,
+    jsonb_build_object('snapshot_id',latest.id,'received_at',now_ts,'collected_at',p_collected,'bytes',p_uncompressed));
+   RETURN jsonb_build_object('sample_id',p_sample,'status','accepted','snapshot_id',latest.id,'received_at',now_ts,'changed',false);
   END IF;
  END IF;
  SELECT retention_days INTO days FROM mirv_agent.agent_policies WHERE org_id=p_org;
@@ -83,6 +104,29 @@ CREATE FUNCTION mirv_agent.snapshot_store(p_digest bytea,p_sample uuid,p_collect
  END
 $$;
 
+CREATE OR REPLACE FUNCTION mirv_agent.snapshot_receipt(p_digest bytea,p_sample uuid) RETURNS jsonb
+ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+ DECLARE a record; s mirv_agent.snapshots%ROWTYPE; q mirv_agent.agent_requests%ROWTYPE;
+ BEGIN
+ SELECT * INTO a FROM mirv_agent.agent_auth(p_digest);
+ IF NOT FOUND THEN RAISE EXCEPTION 'invalid credential' USING ERRCODE='M0031'; END IF;
+ IF a.org_archived THEN RAISE EXCEPTION 'organization archived' USING ERRCODE='M0030'; END IF;
+ SELECT * INTO s FROM mirv_agent.snapshots WHERE org_id=a.org_id AND agent_id=a.agent_id AND sample_id=p_sample;
+ IF FOUND THEN
+  PERFORM mirv_agent.agent_touch(p_digest);
+  RETURN jsonb_build_object('sample_id',s.sample_id,'status','accepted','snapshot_id',s.id,'received_at',s.received_at,
+   'collected_at',s.collected_at,'content_sha256',encode(s.content_sha256,'hex'),'bytes',s.uncompressed_bytes);
+ END IF;
+ SELECT * INTO q FROM mirv_agent.agent_requests r
+  WHERE r.actor_type='agent' AND r.actor_id=a.agent_id AND r.org_id=a.org_id
+   AND r.operation='agent.snapshot' AND r.request_key=p_sample::text;
+ IF NOT FOUND THEN RAISE EXCEPTION 'not found' USING ERRCODE='M0010'; END IF;
+ PERFORM mirv_agent.agent_touch(p_digest);
+ RETURN jsonb_build_object('sample_id',p_sample,'status','accepted','snapshot_id',q.result->'snapshot_id',
+  'received_at',q.result->'received_at','collected_at',q.result->'collected_at',
+  'content_sha256',encode(q.fingerprint,'hex'),'bytes',q.result->'bytes');
+ END
+$$;
 CREATE FUNCTION mirv_agent.import_snapshot(p_token bytea,p_org uuid,p_key text,p_sample uuid,p_collected timestamptz,p_agent_version text,p_collector_version text,p_content bytea,p_state_sha256 bytea,p_expected bytea,p_payload bytea,p_payload_bytes integer,p_uncompressed integer,p_summary jsonb,p_observations jsonb)
  RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
  DECLARE actor uuid; role_name text; archived timestamptz; fp bytea; prior mirv_agent.agent_requests%ROWTYPE; result jsonb; sid uuid; obs record; serial text; hostname text; fields jsonb; created jsonb; asset uuid; auto_create boolean; idx integer:=0;
@@ -166,11 +210,14 @@ CREATE OR REPLACE FUNCTION mirv_agent.retention_cleanup(p_now timestamptz DEFAUL
  -- former time-based snapshot deletion is intentionally removed. Unrelated
  -- request/rate-limit cleanup stays unchanged.
  DELETE FROM mirv_agent.agent_rate_limits WHERE window_start < p_now - interval '2 days';
- WITH gone AS (DELETE FROM mirv_agent.agent_requests q WHERE q.created_at < p_now - interval '30 days' RETURNING 1)
+ WITH gone AS (DELETE FROM mirv_agent.agent_requests q
+  WHERE q.created_at < p_now - interval '30 days'
+   AND NOT (q.actor_type='agent' AND q.operation='agent.snapshot')
+  RETURNING 1)
   SELECT count(*) INTO requests_deleted FROM gone;
  RETURN jsonb_build_object('snapshots_deleted',0,'observations_deleted',0,'requests_deleted',requests_deleted);
  END
 $$;
 
-REVOKE ALL ON FUNCTION mirv_agent.store_snapshot(uuid,uuid,uuid,text,uuid,timestamptz,text,text,bytea,bytea,bytea,integer,integer,jsonb,jsonb),mirv_agent.snapshot_store(bytea,uuid,timestamptz,text,text,bytea,bytea,bytea,integer,integer,jsonb,jsonb),mirv_agent.import_snapshot(bytea,uuid,text,uuid,timestamptz,text,text,bytea,bytea,bytea,bytea,integer,integer,jsonb,jsonb),mirv_agent.retention_cleanup(timestamptz) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION mirv_agent.snapshot_store(bytea,uuid,timestamptz,text,text,bytea,bytea,bytea,integer,integer,jsonb,jsonb),mirv_agent.import_snapshot(bytea,uuid,text,uuid,timestamptz,text,text,bytea,bytea,bytea,bytea,integer,integer,jsonb,jsonb),mirv_agent.retention_cleanup(timestamptz) TO mirv_runtime;
+REVOKE ALL ON FUNCTION mirv_agent.store_snapshot(uuid,uuid,uuid,text,uuid,timestamptz,text,text,bytea,bytea,bytea,integer,integer,jsonb,jsonb),mirv_agent.snapshot_store(bytea,uuid,timestamptz,text,text,bytea,bytea,bytea,integer,integer,jsonb,jsonb),mirv_agent.snapshot_receipt(bytea,uuid),mirv_agent.import_snapshot(bytea,uuid,text,uuid,timestamptz,text,text,bytea,bytea,bytea,bytea,integer,integer,jsonb,jsonb),mirv_agent.retention_cleanup(timestamptz) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION mirv_agent.snapshot_store(bytea,uuid,timestamptz,text,text,bytea,bytea,bytea,integer,integer,jsonb,jsonb),mirv_agent.snapshot_receipt(bytea,uuid),mirv_agent.import_snapshot(bytea,uuid,text,uuid,timestamptz,text,text,bytea,bytea,bytea,bytea,integer,integer,jsonb,jsonb),mirv_agent.retention_cleanup(timestamptz) TO mirv_runtime;

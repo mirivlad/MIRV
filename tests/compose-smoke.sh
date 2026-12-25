@@ -180,14 +180,18 @@ echo 'PASS: agent purge detach/delete removes operational rows, preserves minima
 r_org="$(state_get retention.org)"
 r_keep="$(state_get retention.keep)"
 r_old="$(state_get retention.old)"
+r_receipt="$(state_get retention.receipt)"
 owner_sql -c "UPDATE mirv_agent.snapshots SET received_at=clock_timestamp()-interval '500 days' WHERE org_id='$r_org'"
+owner_sql -c "UPDATE mirv_agent.agent_requests SET created_at=clock_timestamp()-interval '500 days' WHERE org_id='$r_org' AND actor_type='agent' AND operation='agent.snapshot' AND request_key='$r_receipt'"
 test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.snapshots WHERE org_id='$r_org'")" = 3
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.agent_requests WHERE org_id='$r_org' AND actor_type='agent' AND operation='agent.snapshot' AND request_key='$r_receipt' AND NOT (result ? 'payload') AND result ? 'snapshot_id'")" = 1
 test "$(owner_sql -c "SELECT (mirv_agent.retention_cleanup(clock_timestamp())->>'snapshots_deleted')::int")" = 0
 test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.snapshots WHERE org_id='$r_org'")" = 3
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.agent_requests WHERE org_id='$r_org' AND actor_type='agent' AND operation='agent.snapshot' AND request_key='$r_receipt'")" = 1
 test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.snapshots WHERE org_id='$r_org' AND sample_id='$r_old'")" = 1
 test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.snapshots WHERE org_id='$r_org' AND sample_id='$r_keep'")" = 1
 test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.observations WHERE org_id='$r_org'")" -gt 0
-echo 'PASS: snapshot history is retained for the agent lifetime despite age and retention_days'
+echo 'PASS: snapshot history and compact delivery receipts are retained for the agent lifetime despite age and retention_days'
 rm -f "$MIRV_AGENT_SMOKE_STATE"
 unset MIRV_AGENT_SMOKE_STATE
 owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"

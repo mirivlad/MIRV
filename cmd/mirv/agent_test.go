@@ -176,8 +176,9 @@ func TestAgentSnapshotStateHashIgnoresVolatileFieldsAndOrder(t *testing.T) {
 	}
 	baseHash := append([]byte(nil), baseParsed.StateSHA256...)
 
-	// Same configuration with new delivery metadata, timestamps, uptime,
-	// volatile IP/connection data, diagnostics and installation dates.
+	// Same configuration with new delivery metadata, collection/boot time,
+	// observed IP addresses and diagnostics. Significant OS/software install
+	// dates are intentionally not changed here and are covered below.
 	unchanged := agentFixture(t, "snapshot-linux-agent.json")
 	unchanged["sample_id"] = "7f3c2b1a-9d4e-4a6b-8c2d-1e5f7a9b0c3d"
 	unchanged["collected_at"] = "2026-12-20T11:22:33Z"
@@ -185,11 +186,9 @@ func TestAgentSnapshotStateHashIgnoresVolatileFieldsAndOrder(t *testing.T) {
 	unchanged["collector_version"] = "9.9.9"
 	sections := unchanged["sections"].(map[string]any)
 	sections["system"].(map[string]any)["boot_time"] = "2026-12-20T10:00:00Z"
-	sections["os"].(map[string]any)["installed_at"] = "2027-01-01"
 	nics := sections["nics"].([]any)
 	nics[0].(map[string]any)["ips"] = []any{map[string]any{"address": "192.0.2.99", "observed_at": "2026-12-20T11:22:00Z"}}
 	nics[0].(map[string]any)["name"] = "eth0"
-	sections["software"].(map[string]any)["packages"].([]any)[0].(map[string]any)["installed_at"] = "2027-02-02"
 	unchanged["warnings"] = []any{map[string]any{"code": "collector.limited", "message": "temporary warning", "occurred_at": "2026-12-20T11:22:00Z"}}
 	unchanged["errors"] = []any{map[string]any{"code": "collector.failed", "message": "temporary error", "occurred_at": "2026-12-20T11:22:00Z"}}
 	unchangedParsed, err := parseAgentSnapshot(marshalFixture(t, unchanged), "agent", agentID)
@@ -239,9 +238,41 @@ func TestAgentSnapshotStateHashIgnoresVolatileFieldsAndOrder(t *testing.T) {
 	if !bytes.Equal(left.StateSHA256, right.StateSHA256) {
 		t.Fatalf("reordered disks/nics changed state hash")
 	}
+	// Peripheral connection state is service-level volatility; the device
+	// facts themselves remain in the state hash.
+	withPeripheral := func(connected bool) map[string]any {
+		data := agentFixture(t, "snapshot-linux-agent.json")
+		sec := data["sections"].(map[string]any)
+		sec["peripherals"] = []any{map[string]any{"kind": "usb", "name": "Keyboard", "serial_number": "KB-1", "connected": connected}}
+		return data
+	}
+	peripheralOn, err := parseAgentSnapshot(marshalFixture(t, withPeripheral(true)), "agent", agentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peripheralOff, err := parseAgentSnapshot(marshalFixture(t, withPeripheral(false)), "agent", agentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(peripheralOn.StateSHA256, peripheralOff.StateSHA256) {
+		t.Fatalf("peripheral connected state changed state hash")
+	}
 
-	// Real hardware/software changes alter the state; A -> B -> A is distinct.
+	// Real hardware/software changes, including OS/package installation
+	// dates, alter the state; A -> B -> A is distinct.
 	for name, mutate := range map[string]func(map[string]any){
+		"os_installed_at": func(d map[string]any) {
+			d["sections"].(map[string]any)["os"].(map[string]any)["installed_at"] = "2027-01-01"
+		},
+		"package_installed_at": func(d map[string]any) {
+			d["sections"].(map[string]any)["software"].(map[string]any)["packages"].([]any)[0].(map[string]any)["installed_at"] = "2027-02-02"
+		},
+		"nested_boot_time": func(d map[string]any) {
+			d["sections"].(map[string]any)["os"].(map[string]any)["boot_time"] = "2026-12-21T00:00:00Z"
+		},
+		"nic_ip_mac": func(d map[string]any) {
+			d["sections"].(map[string]any)["nics"].([]any)[0].(map[string]any)["permanent_mac"] = "02:00:00:00:00:99"
+		},
 		"serial": func(d map[string]any) {
 			d["sections"].(map[string]any)["smbios"].(map[string]any)["serial_number"] = "CHANGED-SERIAL"
 		},

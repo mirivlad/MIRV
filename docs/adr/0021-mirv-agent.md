@@ -113,11 +113,18 @@ The complete endpoint, payload and error contract is in
   never zero or false. Unknown future fields do not break v1; known fields
   are strictly validated. Server limits, redaction and gzip compression apply.
   Per owner decision 25.12 the first agent snapshot is stored, later
-  successful inventories are compared after normalizing volatile fields and
-  unordered collections, and only material hardware/software changes create
-  a new historical snapshot; unchanged inventories update the last inventory
-  time. History is permanent for the lifetime of the agent record (including
-  archive); no time-based snapshot retention applies.
+  successful inventories are compared after path-scoped normalization of
+  delivery metadata and known service-level volatile fields (boot time,
+  observed IP addresses, peripheral connection state, diagnostics) and
+  unordered collections; significant fields such as OS/software installation
+  dates remain in the state. Only material hardware/software changes create a
+  new historical snapshot; unchanged inventories update the last inventory
+  time and keep a compact receipt in `agent_requests` so replay stays
+  idempotent and same-sample conflicts are detected without storing full
+  unchanged payloads. History and receipts are permanent for the lifetime of
+  the agent record (including archive); no time-based snapshot retention
+  applies. Migration 043's content-hash backfill may add one extra snapshot
+  on the first collection after upgrading a pre-release database.
 - Offline collection uses the same binary and collectors, requires no
   server URL, key, service, configuration or queue, and produces the same v1
   JSON with `source: offline`. Import validates and previews the file and

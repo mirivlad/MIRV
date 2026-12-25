@@ -284,34 +284,58 @@ transaction.
 
 Snapshot history contains only changed inventory states (owner decision
 25.12). The first snapshot is always stored. Each subsequent successful agent
-inventory is compared with the latest stored state after normalizing away
-delivery metadata, timestamps, uptime and truly volatile service fields
-(`sample_id`, `collected_at`, agent/collector service versions, warnings/
-errors and occurred/observed/installed timestamps, observed NIC addresses,
-peripheral `connected` state) and sorting unordered component/package
-collections. Real hardware/software changes alter the canonical state hash
-and store a new snapshot; A -> B -> A stores three states. An unchanged
-snapshot updates the agent's `last_inventory_at`, returns accepted delivery
-(`changed:false`) and creates no historical snapshot row; observations are
-not reprocessed. Delivery redelivery of the same stored `sample_id` remains
-idempotent (`duplicate`); offline imports keep their explicit import
-semantics.
+inventory is compared with the latest stored state after path-scoped
+normalization of delivery metadata and truly service-level volatile fields:
+root `schema_version`, `sample_id`, `source`, `agent_id`, `collected_at`,
+`agent_version`, `collector_version`, `warnings` and `errors`;
+`sections.system.boot_time`; `sections.nics[].ips` (observed IP addresses,
+per the owner decision; a separate current-IP request remains deferred); and
+`sections.peripherals[].connected`. Unordered component/package collections
+are sorted and null/absent values are normalized. Exclusions are limited to
+those schema paths: significant OS/software installation dates
+(`installed_at`) and other hardware/software facts and unknown fields remain
+part of the state. Real changes alter the canonical state hash and store a
+new snapshot; A -> B -> A stores three states.
+
+An unchanged snapshot updates the agent's `last_inventory_at`, returns
+accepted delivery (`changed:false`) and creates no historical snapshot row or
+observations; observations are not reprocessed. To keep delivery idempotent
+and detect conflicts without storing full unchanged snapshots, the server
+records a compact receipt in the existing `agent_requests` ledger
+(`actor_type='agent'`, `operation='agent.snapshot'`, `request_key` equal to
+the sample UUID, `fingerprint` equal to `content_sha256`, and small receipt
+metadata without payload). Replaying an accepted unchanged `sample_id` after
+later configuration changes returns `duplicate` and never creates a
+historical row; replaying any accepted `sample_id` with different content
+returns `409 snapshot_conflict`. Compact receipts are permanent for the agent
+record lifetime (the 30-day request-ledger cleanup skips them; organization
+purge tombstones them like other request tombstones), and the receipt endpoint
+finds them after checking stored snapshots. Offline imports keep their
+explicit import semantics.
+
+Migration 043 backfills existing pre-release `snapshots.state_sha256` with
+`content_sha256` instead of reparsing stored payloads. An upgraded
+pre-release database may therefore store one extra snapshot on its first
+post-upgrade collection; subsequent comparisons use the normalized state
+hash. Fresh databases and normal post-upgrade comparisons are unaffected.
 
 Responses:
 - `201 {"sample_id":"uuid","status":"accepted","changed":true|false,"received_at":"..."}`
-  for a new material state (`changed:true`) or an unchanged accepted state
-  (`changed:false`, `snapshot_id` points to the latest stored snapshot); both
-  confirm delivery with the matching `sample_id`;
+  for a new material state (`changed:true`) or the first unchanged accepted
+  state (`changed:false`, `snapshot_id` points to the latest stored snapshot);
+  both confirm delivery with the matching `sample_id`;
 - `200 {"sample_id":"uuid","status":"duplicate","changed":false,"received_at":"..."}`
-  for the same agent/org/sample_id with identical `content_sha256`;
+  for replay of the same agent/org/sample_id with identical `content_sha256`,
+  whether the original acceptance was stored as a changed snapshot or as a
+  compact unchanged receipt;
 - `409` for the same sample_id with different content hash;
 - `413` for size limits, `422` for schema/redaction/limit errors, `403/401`
   for archived org or invalid credential.
 
-Snapshot history is permanent for the lifetime of the agent record, including
-after archiving; there is no time-based snapshot retention or cleanup.
-Organizations remain deletable only through the explicit archive/purge flow
-in ADR 0014.
+Snapshot history and compact delivery receipts are permanent for the lifetime
+of the agent record, including after archiving; there is no time-based
+snapshot retention or cleanup. Organizations remain deletable only through
+the explicit archive/purge flow in ADR 0014.
 
 The upload receipt confirms delivery only when its `sample_id` equals the
 sample metadata parsed from the request body (case-insensitive UUID match).
@@ -322,9 +346,9 @@ snapshot as delivered. `accepted` and `duplicate` with the matching UUID both
 confirm delivery.
 
 `GET /api/v1/mirv-agent/snapshots/{sample_id}` returns only this agent's
-receipt/status metadata, never another agent's snapshot or observation. The
-receipt exists for stored snapshots; unchanged non-historical samples are not
-listed.
+receipt/status metadata, never another agent's snapshot or observation. It
+serves stored snapshots and compact unchanged-delivery receipts; the latter
+confirm `accepted` delivery metadata without a stored payload.
 
 ### 4.5 Updates download
 
@@ -930,10 +954,16 @@ details may refine column names without changing contracts):
 - **043 `agent_snapshot_history`**: owner decision 25.12. Adds
   `agents.last_inventory_at` and `snapshots.state_sha256`; only material
   changed agent states create historical rows, unchanged accepted snapshots
-  update `last_inventory_at` without a row. Replaces snapshot functions with
-  state-hash comparison, updates `agent_list_json`, and removes time-based
-  snapshot deletion from `retention_cleanup` (request/rate-limit cleanup
-  unchanged; snapshot history is permanent for the agent record).
+  update `last_inventory_at` without a row and store a compact receipt in
+  `agent_requests` (`actor_type='agent'`, operation `agent.snapshot`, content
+  hash plus receipt metadata, no payload) so replay/conflict checks work after
+  later changes. Existing rows backfill `state_sha256=content_sha256`; one
+  extra snapshot is acceptable on the first post-upgrade collection from a
+  pre-release database. Replaces snapshot/receipt/import functions and
+  `agent_list_json`, and removes time-based snapshot deletion from
+  `retention_cleanup` (the 30-day request cleanup skips snapshot receipts;
+  other request/rate-limit cleanup unchanged; snapshot history and receipts
+  are permanent for the agent record).
 
 Core tables and invariants:
 
@@ -961,8 +991,13 @@ Core tables and invariants:
   grant on audit/history tables.
 - `agent_requests(actor_type, actor_id, org_id, operation, request_key,
   fingerprint bytea, result jsonb, created_at, PRIMARY KEY(actor_type,
-  actor_id, request_key))`; fingerprint includes operation/tenant/payload;
-  replay with same key returns original result, mismatch 409.
+  actor_id, request_key))`; actor types `user|mcp|agent`; fingerprint includes
+  operation/tenant/payload; replay with same key returns original result,
+  mismatch 409. Agent unchanged-snapshot deliveries use
+  `actor_type='agent'`, `operation='agent.snapshot'`, `request_key=sample_id`,
+  `fingerprint=content_sha256` and compact receipt metadata in `result`
+  (never payload); snapshot receipts are skipped by 30-day request cleanup and
+  tombstoned with other request rows on organization purge.
 - `groups(id, org_id, name, description, version, archived_at, timestamps,
   UNIQUE(org_id,name))`; `group_members(org_id, group_id, agent_id PRIMARY
   KEY, UNIQUE(agent_id))` enforces one group per agent in v1 and same-org
@@ -992,9 +1027,10 @@ Core tables and invariants:
   imported_by, retention_until, UNIQUE(org_id, sample_id))`; composite
   org/agent integrity; `source=agent` requires agent_id, offline requires
   imported_by; payload gzip/canonical JSON; checks size limits. `state_sha256`
-  is the normalized configuration state used to store only changed agent
-  states; `retention_until` remains for schema compatibility but snapshot
-  history is never time-pruned.
+  is the path-scoped normalized configuration state used to store only changed
+  agent states; `retention_until` remains for schema compatibility but snapshot
+  history is never time-pruned. Unchanged accepted deliveries leave no row
+  here and are tracked by compact `agent_requests` receipts.
 - `observations(id, org_id, agent_id, snapshot_id, entity_kind, facts jsonb,
   match_state 'unmatched|matched|ambiguous|conflict|ignored', first_seen_at,
   last_seen_at, last_snapshot_id, version)`; normalized facts only, no
@@ -1182,8 +1218,9 @@ before an agent release.
   fixtures (SMBIOS/DIMM/disk/GPU/NIC/EDID/software/virtualization/placeholders/
   redaction) plus real timeout/cancellation/child-process/bounded-directory
   tests; schema v1/golden/limits; snapshot state-hash normalization
-  (volatile fields/timestamps/uptime/ordered collections normalized, real changes
-  change hash, A-B-A); offline collect/import;
+  (path-scoped service fields, observed IPs, boot time, diagnostics and
+  unordered collections normalized; OS/package install dates, hardware/software
+  changes and unknown fields change hash; A-B-A); offline collect/import;
   Ed25519/sha256/size/rollback; worker-isolated real blocking/timeout and
   repeated-cancellation leak checks, output bounds, strict snapshot
   validation, degraded-state blocking and recovery; update awaiting_restart
@@ -1203,7 +1240,9 @@ before an agent release.
   schedule-change stale cancellation/events with unsafe-state blocking and
   manual preservation on a mixed moderate fleet with accumulated history,
   snapshot compression/state-change history (first/unchanged with different
-  UUID/time/real change/return to previous/redelivery/archive/permanent
+  UUID/time/service fields/real change/return to previous/unchanged replay
+  before and after a changed state/same-sample conflict/compact receipt
+  lookup/cleanup preservation/purge tombstone/archive/permanent
   no-time-deletion/ACL), matching strong/weak/conflict/reinstall/
   duplicates/races, no automatic Inventory changes, backup/restore with
   non-empty agent data.

@@ -259,11 +259,13 @@ func parseAgentSnapshotLimit(body []byte, expectedSource, expectedAgentID string
 }
 
 // snapshotStateHash canonicalizes only the inventory configuration state:
-// delivery metadata, timestamps, uptime and volatile service observations are
-// ignored, unordered collections are sorted, and null/absent values are
-// normalized. Real hardware/software field changes still alter the digest.
+// delivery metadata, diagnostics, uptime and known service-level observations
+// (observed IP addresses and peripheral connection state) are ignored by their
+// schema path; unordered collections are sorted and null/absent values are
+// normalized. Significant fields such as OS/software install dates and all
+// hardware/software configuration changes still alter the digest.
 func snapshotStateHash(data map[string]any) ([]byte, error) {
-	normalized := normalizeSnapshotStateValue(data)
+	normalized := normalizeSnapshotStateValue(data, nil)
 	encoded, err := json.Marshal(normalized)
 	if err != nil {
 		return nil, err
@@ -272,22 +274,28 @@ func snapshotStateHash(data map[string]any) ([]byte, error) {
 	return digest[:], nil
 }
 
-var snapshotStateVolatileKeys = map[string]bool{
-	"schema_version":    true,
-	"sample_id":         true,
-	"source":            true,
-	"agent_id":          true,
-	"collected_at":      true,
-	"agent_version":     true,
-	"collector_version": true,
-	"warnings":          true,
-	"errors":            true,
-	"boot_time":         true,
-	"observed_at":       true,
-	"occurred_at":       true,
-	"installed_at":      true,
-	"ips":               true,
-	"connected":         true,
+// snapshotStateIgnored scopes exclusions to their schema location. In
+// particular installed_at dates for the OS and software packages remain part
+// of the state, as do all unknown/additional properties.
+func snapshotStateIgnored(path []string, key string) bool {
+	if len(path) == 0 {
+		switch key {
+		case "schema_version", "sample_id", "source", "agent_id", "collected_at",
+			"agent_version", "collector_version", "warnings", "errors":
+			return true
+		}
+		return false
+	}
+	if len(path) == 2 && path[0] == "sections" && path[1] == "system" && key == "boot_time" {
+		return true
+	}
+	if len(path) == 3 && path[0] == "sections" && path[1] == "nics" && path[2] == "[]" && key == "ips" {
+		return true
+	}
+	if len(path) == 3 && path[0] == "sections" && path[1] == "peripherals" && path[2] == "[]" && key == "connected" {
+		return true
+	}
+	return false
 }
 
 type snapshotStateArrayItem struct {
@@ -295,24 +303,32 @@ type snapshotStateArrayItem struct {
 	value any
 }
 
-func normalizeSnapshotStateValue(v any) any {
+func extendSnapshotStatePath(path []string, key string) []string {
+	out := make([]string, len(path)+1)
+	copy(out, path)
+	out[len(path)] = key
+	return out
+}
+
+func normalizeSnapshotStateValue(v any, path []string) any {
 	switch x := v.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(x))
 		for k, val := range x {
-			if snapshotStateVolatileKeys[k] || val == nil {
+			if val == nil || snapshotStateIgnored(path, k) {
 				continue
 			}
-			out[k] = normalizeSnapshotStateValue(val)
+			out[k] = normalizeSnapshotStateValue(val, extendSnapshotStatePath(path, k))
 		}
 		return out
 	case []any:
+		itemPath := extendSnapshotStatePath(path, "[]")
 		items := make([]snapshotStateArrayItem, 0, len(x))
 		for _, val := range x {
 			if val == nil {
 				continue
 			}
-			normalized := normalizeSnapshotStateValue(val)
+			normalized := normalizeSnapshotStateValue(val, itemPath)
 			encoded, _ := json.Marshal(normalized)
 			items = append(items, snapshotStateArrayItem{key: string(encoded), value: normalized})
 		}

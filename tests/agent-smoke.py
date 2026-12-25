@@ -235,17 +235,21 @@ snap_same=copy.deepcopy(snap)
 snap_same["sample_id"]=str(uuid.uuid4()); snap_same["collected_at"]="2026-12-20T12:34:56Z"
 sec_same=snap_same["sections"]
 sec_same["system"]["boot_time"]="2026-12-20T11:00:00Z"
-sec_same["os"]["installed_at"]="2027-01-01"
 sec_same["nics"][0]["ips"]=[{"address":"192.0.2.99","observed_at":"2026-12-20T12:34:00Z"}]
 pkgs=sec_same["software"]["packages"]
 pkgs[:] = list(reversed(pkgs))
-pkgs[0]["installed_at"]="2027-02-02"
 snap_same["warnings"]=[{"code":"collector.limited","message":"temporary warning","occurred_at":"2026-12-20T12:34:00Z"}]
 snap_same["errors"]=[{"code":"collector.failed","message":"temporary error","occurred_at":"2026-12-20T12:34:00Z"}]
 up_same=expect(ap+"/snapshots",201,"POST",snap_same,headers={**auth1,"Content-Type":"application/json"},opener=agentop)
 assert up_same["status"]=="accepted" and up_same.get("changed") is False and up_same["sample_id"]==snap_same["sample_id"]
 ad_after=admin("/agents/"+agent1)
 assert iso_ts(ad_after["last_inventory_at"]) > iso_ts(ad_before["last_inventory_at"])
+assert len(admin("/agents/"+agent1+"/snapshots"))==1
+# unchanged accepted delivery has a compact receipt and replay is idempotent
+rec_same=expect(ap+"/snapshots/"+snap_same["sample_id"],200,headers=auth1,opener=agentop)
+assert rec_same["sample_id"]==snap_same["sample_id"] and rec_same["status"]=="accepted" and rec_same["content_sha256"] and "payload" not in rec_same
+replay_same=expect(ap+"/snapshots",200,"POST",snap_same,headers={**auth1,"Content-Type":"application/json"},opener=agentop)
+assert replay_same["status"]=="duplicate" and replay_same.get("changed") is False
 assert len(admin("/agents/"+agent1+"/snapshots"))==1
 # redaction: sensitive field removed before validation (unknown tolerated) - add password field nested
 snap_red=copy.deepcopy(snap); snap_red["sample_id"]=str(uuid.uuid4()); snap_red["sections"]["system"]["password"]="TOPSECRET-PASSWORD"
@@ -683,11 +687,23 @@ assert up_same_hist.get("changed") is False and up_same_hist["status"]=="accepte
 ad_hist_after=admin("/agents/"+eR["agent_id"])
 assert iso_ts(ad_hist_after["last_inventory_at"]) > iso_ts(ad_hist_before["last_inventory_at"])
 assert len(admin("/agents/"+eR["agent_id"]+"/snapshots"))==1
+rec_unchanged=expect(ap+"/snapshots/"+unchanged_snap["sample_id"],200,headers=authR,opener=agentop)
+assert rec_unchanged["sample_id"]==unchanged_snap["sample_id"] and rec_unchanged["status"]=="accepted" and "payload" not in rec_unchanged
 # B: real configuration change
 state_b=copy.deepcopy(base_snap); state_b["sample_id"]=str(uuid.uuid4()); state_b["collected_at"]="2024-03-01T00:00:00Z"
 state_b["sections"]["smbios"]["serial_number"]="HIST-B-"+SUF
 upB=expect(ap+"/snapshots",201,"POST",state_b,headers={**authR,"Content-Type":"application/json"},opener=agentop)
 assert upB.get("changed") is True
+assert len(admin("/agents/"+eR["agent_id"]+"/snapshots"))==2
+# Replay of the previously accepted unchanged sample after a changed state
+# must remain idempotent and not create a historical A row; same sample_id
+# with different content must conflict.
+replay_same_hist=expect(ap+"/snapshots",200,"POST",unchanged_snap,headers={**authR,"Content-Type":"application/json"},opener=agentop)
+assert replay_same_hist["status"]=="duplicate" and replay_same_hist.get("changed") is False
+assert len(admin("/agents/"+eR["agent_id"]+"/snapshots"))==2
+unchanged_conflict=copy.deepcopy(unchanged_snap)
+unchanged_conflict["sections"]["smbios"]["serial_number"]="HIST-CONFLICT-"+SUF
+expect(ap+"/snapshots",409,"POST",unchanged_conflict,headers={**authR,"Content-Type":"application/json"},opener=agentop,error="snapshot_conflict")
 assert len(admin("/agents/"+eR["agent_id"]+"/snapshots"))==2
 # A -> B -> A keeps three distinct historical states
 state_a2=copy.deepcopy(base_snap); state_a2["sample_id"]=str(uuid.uuid4()); state_a2["collected_at"]="2024-04-01T00:00:00Z"
@@ -706,7 +722,7 @@ admin("/agents/"+eR["agent_id"]+"/archive",200,"POST",{"request_key":rkey("archh
 assert len(admin("/agents/"+eR["agent_id"]+"/snapshots"))==3
 assert admin("/agents/"+eR["agent_id"])["latest_snapshot"]["sample_id"]==state_a2["sample_id"]
 admin("/agents/"+eR["agent_id"]+"/restore",200,"POST",{"request_key":rkey("resthist")})
-state["retention"]={"org":orgR,"agent":eR["agent_id"],"old":base_snap["sample_id"],"keep":state_a2["sample_id"],"all":[base_snap["sample_id"],state_b["sample_id"],state_a2["sample_id"]]}
+state["retention"]={"org":orgR,"agent":eR["agent_id"],"old":base_snap["sample_id"],"keep":state_a2["sample_id"],"receipt":unchanged_snap["sample_id"],"all":[base_snap["sample_id"],state_b["sample_id"],state_a2["sample_id"]]}
 state_file=os.environ.get("MIRV_AGENT_SMOKE_STATE","")
 if state_file:
     with open(state_file,"w") as f: json.dump(state,f)

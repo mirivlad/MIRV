@@ -5,8 +5,8 @@ request control plane through migration 042 (revised TMS #230), agent
 collectors/control plane, signed self-update/rollback (stage 6), universal
 Linux/Windows installer packaging (stage 8, TMS #223), the authenticated
 admin browser UI (stage 9, TMS #224) and Inventory matching/manual resolution/
-discrepancy history/stock suggestions (stage 7, TMS #222, migration 044) are
-present in the working branch. Production signing/release automation remains
+primary inventory/discrepancy history/stock suggestions (stage 7, TMS #222,
+migrations 044–045) are present in the working branch. Production signing/release automation remains
 #225; host/VM system tests, owner acceptance and release remain future gates;
 no release is published by this stage. The decision record is
 [ADR 0021](adr/0021-mirv-agent.md); TMS #213 is the parent task and #215 is
@@ -315,26 +315,56 @@ explicit import semantics.
 
 Accepted changed snapshots run one observation/matching transaction after
 storage. System observations have a stable per-agent identity; component
-observations use a strong serial/asset-tag/UUID identity or a bounded natural
-key (component/locator/socket/connector/model/PCI/MAC/EDID facts). Reused
-observations update facts/identifiers/last-seen while preserving the first
-snapshot and manual links; identifiers are normalized and placeholder values
-(`To be filled by O.E.M.`, `Default string`, zero/F UUID/MAC, `None`, etc.)
-are dropped. Matching uses strong identifiers only (SMBIOS UUID, system/board/
-chassis/component serials and asset tags, disk/DIMM/GPU/monitor/EDID strong
-facts); MAC, machine-id, hostname and IP remain weak candidates that require a
-manual decision. One strong candidate links automatically; duplicate strong
-identifiers are `ambiguous`, different strong identifiers pointing to
-different cards are `conflict`; neither auto-links/merges. Component
-appearance/disappearance and material fact changes create discrepancy history
-without touching Inventory; partial collection (errors/collector warnings)
-is not treated as deletion. Policy auto-create is off by default and applies
-only to unmatched system observations with non-placeholder strong identifiers;
-it rechecks strong matches under the agent advisory lock and creates only an
-`unrecorded` card transactionally. Stock suggestions never move stock until an
-explicit confirm, which calls the existing Inventory lifecycle `extract`
-transaction (one piece FIFO/selected lot, optional host attach) with request
-key/version and idempotent replay.
+observations use a strong serial/UUID/EDID identity, a stable asset-tag
+identity, or a bounded natural key (component/locator/socket/connector/model/
+PCI/MAC/EDID facts). Reused observations update facts/identifiers/last-seen
+while preserving the first snapshot and manual decisions; type-specific
+normalization canonicalizes UUIDs (braces/case/hyphenless form), valid MACs
+(12/16 hex digits with `:`/`-`/`.` separators, lowercase canonical pairs;
+malformed values are rejected), EDID `sha256:` hashes, and serials (trim/case/whitespace,
+preserving punctuation to avoid false matches such as `AB-CD` vs `ABCD`).
+Placeholder values (`To be filled by O.E.M.`, `Default string`, zero/F
+UUID/MAC, `None`, etc.) are dropped. Matching uses strong identifiers only
+(SMBIOS UUID, system/board/chassis/component serials, disk/DIMM/GPU/monitor/
+EDID strong facts) against standalone active Inventory cards; components
+already installed in another host are not auto-reused, preventing cross-host
+false associations. MAC, machine-id, hostname, IP and asset tags remain weak
+candidates that require a manual decision. One strong candidate links
+automatically; duplicate strong identifiers are `ambiguous`, different strong
+identifiers pointing to different cards are `conflict`; neither auto-links or
+merges. Component appearance/disappearance and material fact changes create
+discrepancy history without touching Inventory; partial collection (errors/
+collector warnings) is not treated as deletion. Manual `ignore` and `unlink`
+decisions persist across later changed snapshots until explicitly changed.
+
+Policy auto-create is off by default and applies only to unmatched system
+observations with non-placeholder strong identifiers; it rechecks strong
+matches under the agent advisory lock and creates only `unrecorded` Inventory
+cards transactionally. Accepting a discovered PC into accounting (manual
+`create_asset`/`link_existing` or explicit auto-create policy) also creates
+its currently observed accounting components directly attached to that PC
+through the Inventory module's primary-inventory transaction. Host kind is
+`pc` by default (`server` only when the observed OS name indicates a server),
+not `server` for every PC. Components are Inventory `component` cards with
+`origin='primary_inventory'`, attached through the existing composition
+tables/triggers/history, with `origin='primary_inventory'` history events;
+no stock receipt/consumption, stock item/lot or warehouse balance is required
+or fabricated. Repeated inventory, unchanged delivery or OS reinstall with
+the same hardware identities reuses the host/components and creates no
+duplicates; later composition changes are discrepancies for review rather
+than automatic write-offs, moves or new/removed component cards. Automatic
+policy operations use a system actor (`actor_type='system'`, null actor id)
+in Inventory history, `mirv.audit_events`/agent audit and action events without
+fabricating a user session;
+manual acceptance attributes the real user. Stock suggestions are emitted only
+for unmatched components for which exactly one active positive-balance piece
+stock item matches the observed model/name/part number by normalized text (no
+arbitrary fallback, no system suggestions). Any new snapshot or manual match
+stales previous suggestions; confirmation rechecks observation/serial/facts,
+stock item state/balance/name match and host availability, marks stale and
+rejects with conflict if changed, otherwise calls the existing Inventory
+lifecycle `extract` transaction (FIFO/selected lot, optional host attach) with
+request key/version and idempotent replay.
 
 Migration 043 backfills existing pre-release `snapshots.state_sha256` with
 `content_sha256` instead of reparsing stored payloads. An upgraded
@@ -578,12 +608,15 @@ error_message, timestamps and version.
 - `POST /api/v1/agents/discovered/{id}/match` — `{action:
   "link_existing"|"create_asset"|"ignore"|"unlink", asset_id?,
   request_key, version}`. `link_existing` requires an accessible active asset
-  in the same organization; `create_asset` creates an `unrecorded` Inventory
-  asset only when explicitly requested and rejects if active strong candidates
-  already exist (or as the optional auto-create policy, in which case only an
-  `unrecorded` card is created transactionally with advisory lock and
-  strong-id recheck); `ignore` records manual decision; `unlink` never deletes
-  an asset. All decisions preserve history and audit; ambiguous/conflicting
+  in the same organization; `create_asset` creates an `unrecorded` PC/server
+  card (kind inferred, default `pc`) only when explicitly requested and rejects
+  if active strong candidates already exist; both perform primary-inventory
+  adoption of observed components (origin `primary_inventory`, directly
+  attached, no stock movements) when the system was not yet adopted; `ignore`
+  and `unlink` persist as manual decisions across changed snapshots and never
+  delete an asset. Policy auto-create does the same host+component primary
+  adoption transactionally under advisory lock with strong-id recheck and
+  system audit. All decisions preserve history and audit; ambiguous/conflicting
   strong identifiers are never auto-merged.
 - `GET /api/v1/agents/discrepancies?org_id=&status=&offset=` and
   `POST /api/v1/agents/discrepancies/{id}/resolve` (`request_key`, version,
@@ -592,12 +625,16 @@ error_message, timestamps and version.
   writes off Inventory.
 - `GET /api/v1/agents/stock-suggestions?org_id=&status=&offset=` and
   `POST /api/v1/agents/stock-suggestions/{id}/resolve` (`request_key`,
-  version, `action: confirm|reject`) — suggestions for matched/unmatched
-  components with a same-organization active piece stock item; confirm reuses
-  the existing Inventory lifecycle `extract` transaction with version/request
-  key, links the created component card to the observation (and host when a
-  matched device exists), and is idempotent on replay; no automatic stock
-  movement or allocation happens without confirmation.
+  version, `action: confirm|reject`) — suggestions only for unmatched
+  components with exactly one reasoned active positive piece stock match
+  (normalized observed model/name/part number equals stock item name), no
+  arbitrary fallback; old suggestions become `stale` on new snapshots/manual
+  decisions and confirmation rechecks observation/serial/facts/stock/host,
+  returning conflict for stale/changed ones without stock movement. Confirm
+  reuses the existing Inventory lifecycle `extract` transaction with
+  version/request key, links the created component card to the observation
+  (and host when a matched device exists), and is idempotent on replay; no
+  automatic stock movement or allocation happens without confirmation.
 - Inventory ACL/archive/transfer/purge is enforced live: matches to archived,
   transferred or deleted assets are removed by the Inventory asset trigger and
   hidden from observation responses; cross-tenant users never receive asset
@@ -1084,10 +1121,23 @@ Core tables and invariants:
   agent states; `retention_until` remains for schema compatibility but snapshot
   history is never time-pruned. Unchanged accepted deliveries leave no row
   here and are tracked by compact `agent_requests` receipts.
+- **045 `agent_primary_inventory`**: owner review 25.12. Adds
+  `assets.origin` (`primary_inventory` for discovered primary intake; default
+  empty), `observations.primary_adopted_at`, Inventory history `actor_type`
+  (`user|system`, nullable `actor_id` for system) and system actor support in
+  `mirv.audit_events` (`actor_type`, nullable `actor_id`, system insert policy
+  without impersonating a user session). Adds typed identifier normalization
+  and matching helpers, ignores asset tags as automatic strong match keys
+  (weak candidates), preserves manual ignore/unlink across snapshots, hardens
+  family-specific primary intake inside `mirv_inv.primary_inventory` using
+  existing Inventory tables/composition triggers/history with no stock
+  movement, and tightens stock suggestions to unique reasoned matches with
+  stale invalidation and confirm-time recheck. Replaces affected discovery/
+  match/suggestion functions and Inventory detail to expose `actor_type`.
 - `observations(id, org_id, agent_id, snapshot_id, last_snapshot_id,
   identity_key, entity_kind, facts jsonb,
   match_state 'unmatched|matched|ambiguous|conflict|ignored', manual_action
-  '',linked,created,ignored,unlinked, first_seen_at, last_seen_at, version)`;
+  '',linked,created,ignored,unlinked, primary_adopted_at, first_seen_at, last_seen_at, version)`;
   normalized facts only, no automatic Inventory writes. `snapshot_id` keeps
   the first snapshot, `last_snapshot_id` tracks the latest changed snapshot;
   agent observations reuse identity per system/component. `observation_identifiers(observation_id,
@@ -1303,9 +1353,11 @@ before an agent release.
   lookup/cleanup preservation/purge tombstone/archive/permanent
   no-time-deletion/ACL), matching strong/weak/conflict/reinstall/
   duplicates/races/manual resolution/disappearance history/stock confirm
-  lifecycle replay/ACL/transfer/purge (`tests/agent-matching-smoke.py` in
-  `tests/compose-smoke.sh`), no automatic Inventory changes, backup/restore
-  with non-empty agent data.
+  lifecycle replay/ACL/transfer/purge and five empty-organization PCs with
+  zero warehouse (primary host+component intake, replay/reinstall dedup, no
+  stock movements, later discrepancy and standard lifecycle disassembly)
+  (`tests/agent-matching-smoke.py` in `tests/compose-smoke.sh`), no automatic
+  Inventory changes, backup/restore with non-empty agent data.
 - System/e2e: Linux DEB/RPM/shell install-upgrade-uninstall in isolated
   VM/container (`tests/agent-installer-smoke.sh` covers binary/DEB/RPM with
   test-signed manifests, negative signature, preseed 0600, service user,

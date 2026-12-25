@@ -406,12 +406,11 @@ detail=admin("/agents/discovered/"+d0["id"])
 assert detail["id"]==d0["id"] and "identifiers" in detail
 assert any(i["kind"]=="serial" and i["strength"]=="strong" for i in detail["identifiers"])
 ss=admin("/agents/stock-suggestions?org_id="+orgA)
-assert len(ss)>=1
-sug=ss[0]
-sr=admin("/agents/stock-suggestions/"+sug["id"]+"/resolve",200,"POST",{"action":"reject","version":sug["version"],"request_key":rkey("ssr")})
-assert sr["status"]=="rejected"
-# match ignore then unlink? first ignore observation with no match
-ign=admin("/agents/discovered/"+d0["id"]+"/match",200,"POST",{"action":"ignore","version":detail["version"],"request_key":rkey("ign")})
+assert isinstance(ss,list)
+# match ignore keeps a component decision; system observations remain usable for discrepancy checks
+ign_src=next(x for x in disc if x["source"]=="agent" and x["entity_kind"]=="component")
+ign_detail=admin("/agents/discovered/"+ign_src["id"])
+ign=admin("/agents/discovered/"+ign_src["id"]+"/match",200,"POST",{"action":"ignore","version":ign_detail["version"],"request_key":rkey("ign")})
 assert ign["match_state"]=="ignored"
 # create_asset on another observation (a component or new system)
 # upload a fresh snapshot on agent2 with unique serial to create unmatched system observation
@@ -426,7 +425,7 @@ assert len(disc2)>=1
 obs_new=None
 for d in disc2:
     dd=admin("/agents/discovered/"+d["id"])
-    if any(i["kind"]=="serial" and i["value"]=="newserial"+SUF.replace("-","") for i in dd["identifiers"]):
+    if any(i["kind"]=="serial" and i["value"]==("NEW-SERIAL-"+SUF).upper() for i in dd["identifiers"]):
         obs_new=dd; break
 if obs_new is None:
     # fallback match any system obs with hostname newwin
@@ -497,7 +496,7 @@ assert st==201,(st,imp2)
 autos=admin("/agents/discovered?org_id="+orgA+"&q=AUTO-SERIAL-"+SUF)
 # search q searches facts not identifiers; use match_state matched and find hostname
 matched=admin("/agents/discovered?org_id="+orgA+"&match_state=matched")
-autoser="autoserial"+SUF
+autoser=("AUTO-SERIAL-"+SUF).upper()
 assert any(any(i["kind"]=="serial" and i["value"]==autoser for i in x.get("identifiers",[])) and x.get("matches") for x in matched),matched
 print("import + auto-create ok")
 

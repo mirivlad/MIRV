@@ -269,3 +269,21 @@ licensing policy and do not install software.
 MCP supports list_asset_links and write_asset_link for software and Runbooks,
 with both credential scope and live ACL required (outside scope for standalone
 Runbooks). Vault links are deliberately excluded entirely from MCP.
+
+## Primary inventory from MIRV Agent (045)
+
+`assets.origin` is additive metadata (`''` for ordinary cards,
+`primary_inventory` for host/components created or adopted from MIRV Agent
+discovery). Accepting a discovered PC allocates its host card and observed
+component cards directly attached to it in one Inventory-module transaction
+using existing composition tables/triggers and history/audit semantics; no
+stock item, lot, receipt, consumption or warehouse balance is read or written.
+Component cards use kind `component`, parent host, allocation `service`,
+accounting copied from the host, and history `create`/`component_added` events
+with snapshot/event origin `primary_inventory`. Repeated adoption/inventory
+reuses existing cards by serial/inventory/name and does not duplicate them;
+later observed composition changes become agent discrepancies, not automatic
+lifecycle writes. Manual acceptance history/audit uses the real user; automatic
+policy acceptance uses `actor_type='system'` with null actor id (never a
+fabricated user session). Inventory history rows expose `actor_type` and
+nullable `actor_id`; `mirv.audit_events` likewise supports system actors.

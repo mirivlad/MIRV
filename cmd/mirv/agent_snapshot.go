@@ -78,7 +78,7 @@ type parsedAgentSnapshot struct {
 	Uncompressed  int
 	Summary       json.RawMessage
 	Observations  json.RawMessage
-	Strong        []string
+	Strong        []snapshotIdentifier
 	Data          map[string]any
 }
 

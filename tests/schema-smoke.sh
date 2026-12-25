@@ -82,7 +82,7 @@ test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.schedules WHERE scope_type
 echo 'PASS: agent fail-closed RLS, no direct sequence grants, digest-only columns and default global schedule'
 
 "${dc[@]}" run --rm --no-deps migrate
-test "$(owner_sql -c 'SELECT count(*) FROM public.mirv_schema_migrations')" = 44
+test "$(owner_sql -c 'SELECT count(*) FROM public.mirv_schema_migrations')" = 45
 test "$(owner_sql -c 'SELECT count(*) FROM mirv.users')" = 4
 echo 'PASS: repeat migration preserved data'
 owner_sql -c 'ALTER ROLE mirv_runtime BYPASSRLS'
@@ -98,10 +98,10 @@ if "${dc[@]}" run --rm --no-deps migrate; then echo 'Modified migration accepted
 owner_sql -c "UPDATE public.mirv_schema_migrations SET checksum='$checksum' WHERE version=1"
 curl --fail --silent "$base/readyz" >/dev/null
 echo 'PASS: modified migration history rejected by migration and readiness'
-owner_sql -c "INSERT INTO public.mirv_schema_migrations(version,checksum) VALUES(45,'future')"
+owner_sql -c "INSERT INTO public.mirv_schema_migrations(version,checksum) VALUES(46,'future')"
 if "${dc[@]}" run --rm --no-deps migrate; then echo 'Future schema accepted' >&2; exit 1; fi
 test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$base/readyz")" = 503
-owner_sql -c "DELETE FROM public.mirv_schema_migrations WHERE version=45"
+owner_sql -c "DELETE FROM public.mirv_schema_migrations WHERE version=46"
 curl --fail --silent "$base/readyz" >/dev/null
 echo 'PASS: future schema refused by older binary'
 # Agent schedule hardening SQL checks (task 220)
@@ -140,6 +140,18 @@ ON CONFLICT DO NOTHING;
 SQL
 # a freshly enrolled agent is never_seen until its first authenticated poll
 test "$(owner_sql -c "SELECT (mirv_agent.core_json('$AS_A1')::jsonb->>'status')")" = never_seen
+# Type-specific canonical identifier normalization (migration 045).
+test "$(owner_sql -c "SELECT mirv_agent.normalize_identifier('uuid','{4F9D2A7C-3B1E-4D8A-A6C5-2E7B9D0F1A3C}')")" = 4f9d2a7c-3b1e-4d8a-a6c5-2e7b9d0f1a3c
+test "$(owner_sql -c "SELECT mirv_agent.normalize_identifier('uuid','4f9d2a7c3b1e4d8aa6c52e7b9d0f1a3c')")" = 4f9d2a7c-3b1e-4d8a-a6c5-2e7b9d0f1a3c
+test "$(owner_sql -c "SELECT mirv_agent.normalize_identifier('uuid','{not-a-uuid}')")" = ""
+test "$(owner_sql -c "SELECT mirv_agent.normalize_identifier('mac','AA-BB-CC-DD-EE-FF')")" = aa:bb:cc:dd:ee:ff
+test "$(owner_sql -c "SELECT mirv_agent.normalize_identifier('mac','aabb.ccdd.eeff')")" = aa:bb:cc:dd:ee:ff
+test "$(owner_sql -c "SELECT mirv_agent.normalize_identifier('mac','AA:BB:CC:DD:EE:ZZ')")" = ""
+test "$(owner_sql -c "SELECT mirv_agent.normalize_identifier('mac','00:00:00:00:00:00')")" = ""
+test "$(owner_sql -c "SELECT mirv_agent.normalize_identifier('serial',' ab-cd  1234 ')")" = "AB-CD 1234"
+test "$(owner_sql -c "SELECT mirv_agent.normalize_identifier('serial','To be filled by O.E.M.')")" = ""
+test "$(owner_sql -c "SELECT mirv_agent.normalize_identifier('edid_hash','SHA256:ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789')")" = sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789
+test "$(owner_sql -c "SELECT mirv_agent.normalize_identifier('edid_hash','sha256:bad')")" = ""
 # cron_valid matrix
 test "$(owner_sql -c "SELECT mirv_agent.cron_valid('0 3 * * *')")" = t
 test "$(owner_sql -c "SELECT mirv_agent.cron_valid('*/5 * * * *')")" = t

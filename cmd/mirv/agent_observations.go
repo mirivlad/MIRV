@@ -127,7 +127,7 @@ func factCopy(dst map[string]any, src map[string]any, keys ...string) {
 	}
 }
 
-func buildSnapshotObservations(data map[string]any) ([]snapshotObservation, []string, error) {
+func buildSnapshotObservations(data map[string]any) ([]snapshotObservation, []snapshotIdentifier, error) {
 	sections := snapshotMap(data["sections"])
 	host := snapshotMap(data["host"])
 	system := snapshotMap(sections["system"])
@@ -161,7 +161,7 @@ func buildSnapshotObservations(data map[string]any) ([]snapshotObservation, []st
 		ids = appendIdentifier(ids, "uuid", uuid, "strong", "sections.smbios.uuid")
 	}
 	if tag := snapshotString(smbios["asset_tag"]); tag != "" {
-		ids = appendIdentifier(ids, "asset_tag", tag, "strong", "sections.smbios.asset_tag")
+		ids = appendIdentifier(ids, "asset_tag", tag, "weak", "sections.smbios.asset_tag")
 	}
 	if hn := snapshotString(facts["hostname"]); hn != "" {
 		ids = appendIdentifier(ids, "hostname", hn, "weak", "host.hostname")
@@ -187,20 +187,20 @@ func buildSnapshotObservations(data map[string]any) ([]snapshotObservation, []st
 		}
 	}
 	obs := []snapshotObservation{{Kind: "system", Facts: facts, Identifiers: ids}}
-	var strong []string
-	addStrong := func(v string) {
-		if v = cleanIdentifier(v); v != "" && len(strong) < 256 {
+	var strong []snapshotIdentifier
+	addStrong := func(kind, value string) {
+		if value = cleanIdentifier(value); value != "" && kind != "" && len(strong) < 256 {
 			for _, old := range strong {
-				if old == v {
+				if old.Kind == kind && old.Value == value {
 					return
 				}
 			}
-			strong = append(strong, v)
+			strong = append(strong, snapshotIdentifier{Kind: kind, Value: value, Strength: "strong"})
 		}
 	}
 	for _, id := range ids {
 		if id.Strength == "strong" {
-			addStrong(id.Value)
+			addStrong(id.Kind, id.Value)
 		}
 	}
 	addComponent := func(name string, src map[string]any, factKeys []string, idDefs [][3]string) {
@@ -215,7 +215,7 @@ func buildSnapshotObservations(data map[string]any) ([]snapshotObservation, []st
 			if val != "" {
 				cids = appendIdentifier(cids, d[1], val, d[2], "sections."+name+"."+d[0])
 				if d[2] == "strong" {
-					addStrong(val)
+					addStrong(d[1], val)
 				}
 			}
 		}
@@ -233,18 +233,18 @@ func buildSnapshotObservations(data map[string]any) ([]snapshotObservation, []st
 	}
 	for _, raw := range snapshotList(sections["disks"]) {
 		addComponent("disk", snapshotMap(raw), []string{"model", "serial_number", "asset_tag", "size_bytes", "media_type", "interface", "firmware"},
-			[][3]string{{"serial_number", "serial", "strong"}, {"asset_tag", "asset_tag", "strong"}, {"model", "model", "weak"}})
+			[][3]string{{"serial_number", "serial", "strong"}, {"asset_tag", "asset_tag", "weak"}, {"model", "model", "weak"}})
 	}
 	if cpu := snapshotMap(sections["cpu"]); cpu != nil {
 		for _, raw := range snapshotList(cpu["sockets"]) {
 			addComponent("cpu", snapshotMap(raw), []string{"socket", "model", "vendor", "cores", "threads", "frequency_mhz", "serial_number", "asset_tag"},
-				[][3]string{{"serial_number", "serial", "strong"}, {"asset_tag", "asset_tag", "strong"}, {"model", "model", "weak"}})
+				[][3]string{{"serial_number", "serial", "strong"}, {"asset_tag", "asset_tag", "weak"}, {"model", "model", "weak"}})
 		}
 	}
 	if mem := snapshotMap(sections["memory"]); mem != nil {
 		for _, raw := range snapshotList(mem["modules"]) {
 			addComponent("memory_module", snapshotMap(raw), []string{"locator", "bank", "size_bytes", "type", "speed_mts", "manufacturer", "part_number", "serial_number", "asset_tag"},
-				[][3]string{{"serial_number", "serial", "strong"}, {"asset_tag", "asset_tag", "strong"}, {"part_number", "part_number", "weak"}})
+				[][3]string{{"serial_number", "serial", "strong"}, {"asset_tag", "asset_tag", "weak"}, {"part_number", "part_number", "weak"}})
 		}
 	}
 	for _, sec := range []string{"gpus", "monitors", "peripherals"} {
@@ -254,21 +254,21 @@ func buildSnapshotObservations(data map[string]any) ([]snapshotObservation, []st
 				name = "gpu"
 			}
 			addComponent(name, snapshotMap(raw), []string{"name", "kind", "model", "vendor", "manufacturer", "pci_id", "product_code", "serial_number", "asset_tag", "vbios_version", "edid_hash", "connector", "year", "week", "vid", "pid", "connected"},
-				[][3]string{{"serial_number", "serial", "strong"}, {"asset_tag", "asset_tag", "strong"}, {"edid_hash", "edid_hash", "strong"}, {"name", "name", "weak"}, {"model", "model", "weak"}})
+				[][3]string{{"serial_number", "serial", "strong"}, {"asset_tag", "asset_tag", "weak"}, {"edid_hash", "edid_hash", "strong"}, {"name", "name", "weak"}, {"model", "model", "weak"}})
 		}
 	}
 	for _, sec := range []string{"baseboard", "chassis"} {
 		addComponent(sec, snapshotMap(sections[sec]), []string{"manufacturer", "product", "type", "version", "serial_number", "asset_tag"},
-			[][3]string{{"serial_number", "serial", "strong"}, {"asset_tag", "asset_tag", "strong"}, {"product", "model", "weak"}})
+			[][3]string{{"serial_number", "serial", "strong"}, {"asset_tag", "asset_tag", "weak"}, {"product", "model", "weak"}})
 	}
 	return obs, strong, nil
 }
 
-func snapshotObservations(data map[string]any) (json.RawMessage, []string, error) {
+func snapshotObservations(data map[string]any) (json.RawMessage, []snapshotIdentifier, error) {
 	return snapshotObservationsLimit(data, snapshotObservationsMaxBytes)
 }
 
-func snapshotObservationsLimit(data map[string]any, limit int) (json.RawMessage, []string, error) {
+func snapshotObservationsLimit(data map[string]any, limit int) (json.RawMessage, []snapshotIdentifier, error) {
 	obs, strong, err := buildSnapshotObservations(data)
 	if err != nil {
 		return nil, nil, err

@@ -9,12 +9,12 @@ type Match={id:string;asset_id:string|null;asset_name?:string;match_type:string;
 type Candidate={asset_id:string;name:string;inventory_number?:string;serial_number?:string;accounting?:string};
 type Disc={id:string;org_id:string;observation_id:string;asset_id?:string|null;asset_name?:string|null;kind:string;severity:string;status:string;details:Record<string,unknown>;version:number;created_at:string;hostname?:string;component?:string};
 type Sugg={id:string;org_id:string;observation_id:string;serial_normalized:string;candidate_asset_id?:string|null;candidate_asset_name?:string|null;candidate_stock_item_id?:string|null;candidate_stock_item_name?:string|null;candidate_quantity?:string|null;status:string;version:number;details:Record<string,unknown>;hostname?:string;component?:string};
-type Row={id:string;org_id:string;entity_kind:string;source:string;agent_id:string|null;snapshot_id:string;hostname:string;facts:Record<string,unknown>;match_state:string;manual_action?:string;version:number;first_seen_at:string;last_seen_at:string;identifiers:Ident[];strong_identifiers:Ident[];candidate_asset_ids:string[];matches:Match[]};
+type Row={id:string;org_id:string;entity_kind:string;source:string;agent_id:string|null;snapshot_id:string;hostname:string;facts:Record<string,unknown>;match_state:string;manual_action?:string;primary_adopted_at?:string|null;primary_adopted?:boolean;version:number;first_seen_at:string;last_seen_at:string;identifiers:Ident[];strong_identifiers:Ident[];candidate_asset_ids:string[];matches:Match[]};
 type Detail=Row&{source:string;snapshot_collected_at?:string;snapshot_received_at?:string;snapshot_sample_id?:string;candidates:Candidate[];discrepancies:Disc[];stock_suggestions:Sugg[]};
 type Policy={org_id:string;auto_create_unrecorded:boolean;retention_days:number;version:number;role?:string};
 
 const labels={
- ru:{title:'Обнаруженные устройства',hint:'Обнаруженное агентом и учётные карточки Inventory разделены. Новые устройства остаются кандидатами; auto-create unrecorded выключен по умолчанию.',
+ ru:{title:'Обнаруженные устройства',hint:'Обнаруженное агентом и учётные карточки Inventory разделены. Новые устройства остаются кандидатами; принятие ПК на учёт создаёт и его комплектующие как первичную инвентаризацию без складских движений. Auto-create выключен по умолчанию.',
  org:'Организация',match:'Сопоставление',search:'Поиск по хосту, идентификатору или фактам',all:'Все',refresh:'Обновить',loading:'Загрузка…',retry:'Повторить',
  unmatched:'Кандидат',matched:'Сопоставлено',ambiguous:'Неоднозначно',conflict:'Конфликт',ignored:'Игнорируется',
  host:'Хост',source:'Источник',source_agent:'Агент',source_offline:'Offline JSON',kind:'Объект',system:'Система',component:'Компонент',
@@ -31,11 +31,11 @@ const labels={
  suggStatus:'Статус предложения',suggested:'Предложение',confirmed:'Подтверждено',rejected:'Отклонено',stale:'Устарело',
  confirmSugg:'Подтвердить',rejectSugg:'Отклонить',noSugg:'Предложений склада нет',suggResolved:'Предложение обновлено',noStockCandidate:'Нет подходящей складской позиции для подтверждения',
  policy:'Политика организации',autoCreate:'Автосоздание карточки unrecorded',savePolicy:'Сохранить политику',policySaved:'Политика сохранена',
- policyHint:'По умолчанию выключено. Включение разрешает создавать unrecorded-карточки только для новых систем с сильными идентификаторами и повторной проверкой.',
+ policyHint:'По умолчанию выключено. Включение разрешает создавать unrecorded-карточки ПК и привязанные комплектующие (первичная инвентаризация) для новых систем с сильными идентификаторами и повторной проверкой; склад не требуется.',
  noPolicyOrgs:'Нет доступных организаций',needWrite:'Только владелец или администратор организации может менять политику.',policyReadOnly:'Только чтение',
- serial:'Серийный номер',candidateStock:'Кандидат склада',quantity:'Остаток',hostObserved:'Хост / компонент',noCandidate:'—',
+ primaryAdopted:'Принят на учёт',serial:'Серийный номер',candidateStock:'Кандидат склада',quantity:'Остаток',hostObserved:'Хост / компонент',noCandidate:'—',
  dialogDetail:'Данные наблюдения',version:'Версия',linkedAsset:'Актив'},
- en:{title:'Discovered devices',hint:'Agent discoveries and Inventory accounting cards are separate. New devices remain candidates; auto-create unrecorded is off by default.',
+ en:{title:'Discovered devices',hint:'Agent discoveries and Inventory accounting cards are separate. New devices remain candidates; accepting a PC also records its components as primary inventory without stock movements. Auto-create is off by default.',
  org:'Organization',match:'Match',search:'Search host, identifier or facts',all:'All',refresh:'Refresh',loading:'Loading…',retry:'Retry',
  unmatched:'Candidate',matched:'Matched',ambiguous:'Ambiguous',conflict:'Conflict',ignored:'Ignored',
  host:'Host',source:'Source',source_agent:'Agent',source_offline:'Offline JSON',kind:'Entity',system:'System',component:'Component',
@@ -52,9 +52,9 @@ const labels={
  suggStatus:'Suggestion status',suggested:'Suggested',confirmed:'Confirmed',rejected:'Rejected',stale:'Stale',
  confirmSugg:'Confirm',rejectSugg:'Reject',noSugg:'No stock suggestions',suggResolved:'Suggestion updated',noStockCandidate:'No matching stock item is available for confirmation',
  policy:'Organization policy',autoCreate:'Auto-create unrecorded card',savePolicy:'Save policy',policySaved:'Policy saved',
- policyHint:'Off by default. When enabled, unrecorded cards are created only for new systems with strong identifiers and a recheck.',
+ policyHint:'Off by default. When enabled, unrecorded PC cards and attached components (primary inventory) are created only for new systems with strong identifiers and a recheck; no stock is required.',
  noPolicyOrgs:'No accessible organizations',needWrite:'Only an organization owner or administrator can change the policy.',policyReadOnly:'Read only',
- serial:'Serial number',candidateStock:'Stock candidate',quantity:'Balance',hostObserved:'Host / component',noCandidate:'—',
+ primaryAdopted:'Adopted',serial:'Serial number',candidateStock:'Stock candidate',quantity:'Balance',hostObserved:'Host / component',noCandidate:'—',
  dialogDetail:'Observation details',version:'Version',linkedAsset:'Asset'}
 };
 
@@ -141,7 +141,7 @@ export function AgentDiscovered({api,orgs,lang,onSessionLost}:{api:Api;orgs:Org[
  async function resolveSugg(id:string,action:'confirm'|'reject'){
   const row=sugg.find(d=>d.id===id);if(!row)return;setSuggError(null);setSuggNotice('');
   try{await api('/agents/stock-suggestions/'+id+'/resolve',{action,version:row.version,request_key:newKey()});setSuggNotice(t.suggResolved);await reloadAll()}
-  catch(e){if(errCode(e)==='unauthenticated'){onSessionLost();return}setSuggError(e)}
+  catch(e){if(errCode(e)==='unauthenticated'){onSessionLost();return}await reloadAll();setSuggError(e)}
  }
  const matchLabel=(s:string)=>t[s as keyof typeof t] as string;
  const sourceLabel=(s:string)=>s==='offline'?t.source_offline:t.source_agent;
@@ -186,7 +186,7 @@ export function AgentDiscovered({api,orgs,lang,onSessionLost}:{api:Api;orgs:Org[
    {detailLoading&&!detail&&<p role="status">{t.loading}</p>}
    {!!detailError&&<p className="error" role="alert">{errText(detailError,lang)}</p>}
    {detail&&<div className="agent-discovered-detail">
-    <div className="agent-card-meta"><strong>{detail.hostname||t.noCandidate}</strong><span>{orgById(orgs,detail.org_id)?.name||detail.org_id}</span><Pill state={detail.match_state} label={matchLabel(detail.match_state)}/><span>{detail.entity_kind==='system'?t.system:t.component}</span><span>v{detail.version}</span></div>
+    <div className="agent-card-meta"><strong>{detail.hostname||t.noCandidate}</strong><span>{orgById(orgs,detail.org_id)?.name||detail.org_id}</span><Pill state={detail.match_state} label={matchLabel(detail.match_state)}/><span>{detail.entity_kind==='system'?t.system:t.component}</span><span>v{detail.version}</span>{detail.primary_adopted_at&&<span>{t.primaryAdopted}</span>}</div>
     {notice&&<p className="notice" role="status" id="agent-discovered-notice">{notice}</p>}
     {!!actionError&&<p className="error" role="alert" id="agent-discovered-action-error">{errText(actionError,lang)}</p>}
     <section><h3>{t.identifiers}</h3><div className="agent-identifier-list">

@@ -384,6 +384,13 @@ func (s *identity) agentStockSuggestionResolve(w http.ResponseWriter, r *http.Re
 		kbError(w, err)
 		return
 	}
+	var result struct {
+		Status string `json:"status"`
+	}
+	if json.Unmarshal(out, &result) == nil && result.Status == "stale" {
+		failure(w, 409, "lifecycle_conflict")
+		return
+	}
 	jsonResponse(w, 200, out)
 }
 

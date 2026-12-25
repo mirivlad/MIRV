@@ -73,6 +73,10 @@ def norm(v):
     return re.sub(r"[^A-Za-z0-9]", "", v).lower()
 
 
+def canon_serial(v):
+    return re.sub(r"\s+", " ", v.strip()).upper()
+
+
 def fixture(name):
     return json.load(open("tests/fixtures/mirv-agent/" + name))
 
@@ -310,7 +314,7 @@ for t in threads:
 assert not results, results
 auto_assets = [a for a in asset_list(root, orgR) if norm(a.get("serial_number", "")) == norm("RACEAUTO-" + SUF)]
 assert len(auto_assets) == 1, auto_assets
-assert auto_assets[0]["accounting"] == "unrecorded" and auto_assets[0]["kind"] == "server"
+assert auto_assets[0]["accounting"] == "unrecorded" and auto_assets[0]["kind"] == "pc"
 for host in ("raceon1-" + SUF, "raceon2-" + SUF):
     obs = system_detail(root, orgR, host)
     assert obs["match_state"] == "matched" and obs["matches"][0]["asset_id"] == auto_assets[0]["id"]
@@ -404,7 +408,7 @@ snapS["sections"]["disks"][0]["model"] = "Example NVMe 1T"
 snapS["sections"]["disks"][0]["serial_number"] = "STOCKDISK-" + SUF
 upload_agent(agentS, authS, snapS)
 suggestions = admin(root, "/agents/stock-suggestions?org_id=" + orgS + "&status=suggested")
-sug = next((g for g in suggestions if g["serial_normalized"] == norm("STOCKDISK-" + SUF)), None)
+sug = next((g for g in suggestions if g["serial_normalized"] == canon_serial("STOCKDISK-" + SUF)), None)
 assert sug is not None, suggestions
 assert sug["candidate_stock_item_id"] == stock_id and sug["candidate_asset_id"] == asset_s
 confirm_payload = {"action": "confirm", "version": sug["version"], "request_key": rkey("sconfirm")}
@@ -420,6 +424,327 @@ st, replay, _ = rawreq(AP + "/agents/stock-suggestions/" + sug["id"] + "/resolve
 assert st == 200 and replay["asset_id"] == confirmed["asset_id"]
 assert Decimal(admin(root, "/inventory/stock/" + stock_id)["quantity"]) == Decimal("1")
 print("PASS: confirmed stock suggestion extracts through Inventory lifecycle with idempotent replay")
+
+# 7b. Type-specific safe normalization and no false matches.
+orgN = new_org("Match Norm")
+agentN, authN = enroll(root, orgN, "norm-a-" + SUF)
+asset_n = asset_create(root, orgN, {"name": "Norm card " + SUF, "kind": "server", "serial_number": "ABCD1234"})["id"]
+snapN = copy.deepcopy(linux)
+snapN["host"]["hostname"] = "norm-" + SUF
+snapN["sections"]["system"]["hostname"] = "norm-" + SUF
+snapN["sections"]["smbios"]["serial_number"] = "ABCD-1234"
+snapN["sections"]["smbios"]["uuid"] = "4f9d2a7c-3b1e-4d8a-a6c5-2e7b9d0f1a3c"
+upload_agent(agentN, authN, snapN)
+obsN = system_detail(root, orgN, "norm-" + SUF)
+assert obsN["match_state"] == "unmatched", "serial punctuation must not be stripped for matching"
+canon_uuid_asset = asset_create(root, orgN, {
+    "name": "UUID normalized card " + SUF, "kind": "server",
+    "inventory_number": "{4F9D2A7C-3B1E-4D8A-A6C5-2E7B9D0F1A3C}"})["id"]
+snapN2 = copy.deepcopy(snapN)
+snapN2["sections"]["smbios"]["serial_number"] = "NORM-OTHER-" + SUF
+upload_agent(agentN, authN, snapN2)
+obsN2 = system_detail(root, orgN, "norm-" + SUF)
+assert obsN2["match_state"] == "matched" and obsN2["matches"][0]["asset_id"] == canon_uuid_asset
+assert obsN2["matches"][0]["asset_id"] != asset_n
+assert any(i["kind"] == "uuid" and i["value"] == "4f9d2a7c-3b1e-4d8a-a6c5-2e7b9d0f1a3c" for i in obsN2["identifiers"])
+print("PASS: type-specific normalization avoids false matches and canonicalizes UUID")
+
+# 7c. Manual primary inventory into an empty organization with zero stock.
+root_id = admin(root, "/auth/me")["id"]
+orgM = new_org("Primary Manual")
+agentM, authM = enroll(root, orgM, "primary-m-" + SUF)
+snapM = copy.deepcopy(linux)
+host_m = "primary-m-" + SUF
+snapM["host"]["hostname"] = host_m
+snapM["sections"]["system"]["hostname"] = host_m
+snapM["sections"]["smbios"]["serial_number"] = "PRIMARY-M-" + SUF
+snapM["sections"]["baseboard"]["serial_number"] = "PM-BB-" + SUF
+snapM["sections"]["chassis"]["serial_number"] = "PM-CH-" + SUF
+snapM["sections"]["memory"]["modules"][0]["serial_number"] = "PM-RAM-" + SUF
+snapM["sections"]["disks"][0]["serial_number"] = "PM-DISK-" + SUF
+upload_agent(agentM, authM, snapM)
+obsM = system_detail(root, orgM, host_m)
+assert obsM["match_state"] == "unmatched" and not asset_list(root, orgM)
+created_m = admin(root, "/agents/discovered/" + obsM["id"] + "/match", 200, "POST", {
+    "action": "create_asset", "version": obsM["version"], "request_key": rkey("primarym")})
+assert created_m["match_state"] == "matched" and created_m["primary_adopted"]
+host_m_id = created_m["matches"][0]["asset_id"]
+host_m_asset = asset_get(root, host_m_id)
+assert host_m_asset["kind"] == "pc" and host_m_asset["origin"] == "primary_inventory"
+assert host_m_asset["component_count"] == 6
+comps_m = admin(root, "/inventory/assets/" + host_m_id + "/components?offset=0")
+assert len(comps_m) == 6, comps_m
+assert all(c["kind"] == "component" and c["parent_id"] == host_m_id and c["origin"] == "primary_inventory" for c in comps_m)
+hm_hist = admin(root, "/inventory/assets/" + host_m_id + "/history")
+assert all(h["actor_type"] == "user" and h["actor_id"] == root_id for h in hm_hist), hm_hist
+assert any(h["action"] == "create" and h["snapshot"].get("origin") == "primary_inventory" for h in hm_hist)
+assert any(h["action"] == "component_added" and h["snapshot"].get("event", {}).get("origin") == "primary_inventory" for h in hm_hist)
+cm_hist = admin(root, "/inventory/assets/" + comps_m[0]["id"] + "/history")
+assert cm_hist[0]["actor_type"] == "user" and cm_hist[0]["actor_id"] == root_id
+assert cm_hist[0]["snapshot"].get("origin") == "primary_inventory"
+assert admin(root, "/inventory/stock?org=" + orgM + "&offset=0") == []
+print("PASS: manual primary inventory creates attached components with user audit and no stock")
+
+# 7d. Manual link_existing also performs primary inventory for an unadopted system.
+orgL = new_org("Primary Link")
+agentL, authL = enroll(root, orgL, "primary-l-" + SUF)
+host_l = "primary-l-" + SUF
+asset_l = asset_create(root, orgL, {"name": "Prepared host " + SUF, "kind": "pc",
+    "serial_number": "PRIMARY-L-" + SUF})["id"]
+snapL = copy.deepcopy(linux)
+snapL["host"]["hostname"] = host_l
+snapL["sections"]["system"]["hostname"] = host_l
+snapL["sections"]["smbios"]["serial_number"] = "PRIMARY-L-" + SUF
+snapL["sections"]["disks"][0]["serial_number"] = "PL-DISK-" + SUF
+upload_agent(agentL, authL, snapL)
+obsL = system_detail(root, orgL, host_l)
+assert obsL["match_state"] == "matched" and not obsL["primary_adopted"]
+linked_l = admin(root, "/agents/discovered/" + obsL["id"] + "/match", 200, "POST", {
+    "action": "link_existing", "asset_id": asset_l, "version": obsL["version"], "request_key": rkey("primarylink")})
+assert linked_l["primary_adopted"]
+asset_l_after = asset_get(root, asset_l)
+assert asset_l_after["kind"] == "pc" and asset_l_after["component_count"] == 6
+comps_l = admin(root, "/inventory/assets/" + asset_l + "/components?offset=0")
+assert len(comps_l) == 6 and all(c["origin"] == "primary_inventory" for c in comps_l)
+print("PASS: manual link_existing adopts missing components through primary inventory")
+
+# 7e. Five empty-organization PCs, zero warehouse, replay/reinstall and later lifecycle.
+orgF = new_org("Primary Fleet")
+put_policy(root, orgF, True, admin(root, "/agents/policies/" + orgF)["version"])
+fleet = []
+for i in range(1, 6):
+    agent_id, auth = enroll(root, orgF, "fleet%d-%s" % (i, SUF))
+    snap = copy.deepcopy(linux)
+    host = "fleet%d-%s" % (i, SUF)
+    snap["host"]["hostname"] = host
+    snap["sections"]["system"]["hostname"] = host
+    snap["sections"]["smbios"]["serial_number"] = "FLEET-SER-%d-%s" % (i, SUF)
+    snap["sections"]["smbios"]["uuid"] = str(uuid.uuid4())
+    snap["sections"]["baseboard"]["serial_number"] = "FS-BB-%d-%s" % (i, SUF)
+    snap["sections"]["chassis"]["serial_number"] = "FS-CH-%d-%s" % (i, SUF)
+    snap["sections"]["cpu"]["sockets"][0]["serial_number"] = "FS-CPU-SHARED-" + SUF
+    snap["sections"]["memory"]["modules"][0]["serial_number"] = "FS-RAM-%d-%s" % (i, SUF)
+    snap["sections"]["disks"][0]["serial_number"] = "FS-DISK-%d-%s" % (i, SUF)
+    snap["sections"]["nics"][0]["permanent_mac"] = "02:00:00:00:0%d:01" % i
+    snap["sections"]["nics"][0]["mac"] = "02:00:00:00:0%d:01" % i
+    uploaded = upload_agent(agent_id, auth, snap)
+    fleet.append({"agent": agent_id, "auth": auth, "host": host, "serial": snap["sections"]["smbios"]["serial_number"],
+                  "snap": snap, "sample": uploaded["sample_id"]})
+fleet_assets = asset_list(root, orgF)
+assert len(fleet_assets) == 35, ("fleet asset count", len(fleet_assets))
+assert admin(root, "/inventory/stock?org=" + orgF + "&offset=0") == []
+assert admin(root, "/agents/stock-suggestions?org_id=" + orgF + "&status=suggested") == []
+for pc in fleet:
+    hosts = [a for a in fleet_assets if a["origin"] == "primary_inventory"
+             and a["serial_number"].upper() == pc["serial"].upper() and a["kind"] == "pc"]
+    assert len(hosts) == 1, hosts
+    assert hosts[0]["accounting"] == "unrecorded" and hosts[0]["component_count"] == 6
+    comps = admin(root, "/inventory/assets/" + hosts[0]["id"] + "/components?offset=0")
+    assert len(comps) == 6 and all(c["parent_id"] == hosts[0]["id"] and c["kind"] == "component" for c in comps)
+    hist = admin(root, "/inventory/assets/" + hosts[0]["id"] + "/history")
+    assert all(h["actor_type"] == "system" and h["actor_id"] is None for h in hist), hist
+    assert any(h["action"] == "create" and h["snapshot"].get("origin") == "primary_inventory" for h in hist)
+    assert sum(1 for h in hist if h["action"] == "component_added") == 6
+    for c in comps:
+        ch = admin(root, "/inventory/assets/" + c["id"] + "/history")
+        assert ch[0]["actor_type"] == "system" and ch[0]["actor_id"] is None
+        assert ch[0]["snapshot"].get("origin") == "primary_inventory"
+pc0 = next(a for a in fleet_assets if a["serial_number"].upper() == fleet[0]["serial"].upper())
+pc0_id = pc0["id"]
+pc0_comp_ids_initial = {c["id"] for c in admin(root, "/inventory/assets/" + pc0_id + "/components?offset=0")}
+# Exact replay of an accepted snapshot does not change assets.
+replay_snap = copy.deepcopy(fleet[0]["snap"])
+replay_snap["agent_id"] = fleet[0]["agent"]
+replay_snap["sample_id"] = fleet[0]["sample"]
+st, replay_val, _ = rawreq(AP + "/mirv-agent/snapshots", "POST", replay_snap,
+    headers={**fleet[0]["auth"], "Content-Type": "application/json"}, opener=urllib.request.build_opener())
+assert st == 200 and replay_val["status"] == "duplicate", (st, replay_val)
+assert len(asset_list(root, orgF)) == 35
+# OS reinstall with stable hardware IDs reuses the host/components and creates no duplicates.
+reinstall = copy.deepcopy(fleet[0]["snap"])
+reinstall["sample_id"] = str(uuid.uuid4())
+reinstall["collected_at"] = "2026-12-23T00:00:00Z"
+reinstall["host"]["hostname"] = "fleet1-reinstalled-" + SUF
+reinstall["sections"]["system"]["hostname"] = "fleet1-reinstalled-" + SUF
+reinstall["sections"]["os"]["version"] = "12.9"
+reinstall["sections"]["os"]["installed_at"] = "2026-12-23"
+upload_agent(fleet[0]["agent"], fleet[0]["auth"], reinstall)
+assert len(asset_list(root, orgF)) == 35
+pc0_reinst = asset_get(root, pc0_id)
+assert pc0_reinst["component_count"] == 6
+pc0_comp_ids = {c["id"] for c in admin(root, "/inventory/assets/" + pc0_id + "/components?offset=0")}
+assert pc0_comp_ids == pc0_comp_ids_initial
+# Later disappearance is a discrepancy, not a disposal or movement.
+pc1 = fleet[1]
+pc1_asset = next(a for a in asset_list(root, orgF) if a["serial_number"].upper() == pc1["serial"].upper())
+pc1_components = admin(root, "/inventory/assets/" + pc1_asset["id"] + "/components?offset=0")
+disk1 = next(c for c in pc1_components if "FS-DISK-2-" in c["serial_number"])
+pc1_before = asset_get(root, pc1_asset["id"])
+disk1_before = asset_get(root, disk1["id"])
+removed = copy.deepcopy(pc1["snap"])
+removed["sample_id"] = str(uuid.uuid4())
+removed["collected_at"] = "2026-12-24T00:00:00Z"
+removed["sections"]["disks"] = []
+upload_agent(pc1["agent"], pc1["auth"], removed)
+assert len(asset_list(root, orgF)) == 35
+pc1_after = asset_get(root, pc1_asset["id"])
+disk1_after = asset_get(root, disk1["id"])
+assert pc1_after["version"] == pc1_before["version"] and pc1_after["component_count"] == 6
+assert disk1_after["version"] == disk1_before["version"] and disk1_after["parent_id"] == pc1_asset["id"]
+assert disk1_after["disposition"] == "retained" and disk1_after["allocation"] == "service"
+orgf_disc = admin(root, "/agents/discrepancies?org_id=" + orgF)
+assert any(d["kind"] == "missing" and d["asset_id"] == disk1["id"] for d in orgf_disc), orgf_disc
+# Further disassembly uses the standard Inventory lifecycle transaction.
+pc2 = fleet[2]
+pc2_asset = next(a for a in asset_list(root, orgF) if a["serial_number"].upper() == pc2["serial"].upper())
+pc2_components = admin(root, "/inventory/assets/" + pc2_asset["id"] + "/components?offset=0")
+disk2 = next(c for c in pc2_components if "FS-DISK-3-" in c["serial_number"])
+host_ver = asset_get(root, pc2_asset["id"])["version"]
+moved = admin(root, "/inventory/lifecycle", 200, "POST", {
+    "org_id": orgF, "id": disk2["id"], "action": "move", "version": disk2["version"],
+    "request_key": rkey("fleetmove"), "fields": {"source_version": host_ver, "allocation": "warehouse"}})
+disk2_after = asset_get(root, disk2["id"])
+assert disk2_after["parent_id"] is None and disk2_after["allocation"] == "warehouse"
+assert asset_get(root, pc2_asset["id"])["component_count"] == 5
+assert any(h["action"] == "component_removed" for h in admin(root, "/inventory/assets/" + pc2_asset["id"] + "/history"))
+assert admin(root, "/inventory/stock?org=" + orgF + "&offset=0") == []
+print("PASS: five empty-org PCs filled with primary components, replay/reinstall dedup, discrepancy and lifecycle disassembly")
+
+# 7f. Manual ignore/unlink persists across changed snapshots.
+orgJ = new_org("Ignore Persist")
+agentJ, authJ = enroll(root, orgJ, "ignore-j-" + SUF)
+asset_j = asset_create(root, orgJ, {"name": "Ignored card " + SUF, "kind": "pc", "serial_number": "IGNORE-" + SUF})["id"]
+snapJ = copy.deepcopy(linux)
+snapJ["host"]["hostname"] = "ignore-j-" + SUF
+snapJ["sections"]["system"]["hostname"] = "ignore-j-" + SUF
+snapJ["sections"]["smbios"]["serial_number"] = "IGNORE-" + SUF
+upload_agent(agentJ, authJ, snapJ)
+obsJ = system_detail(root, orgJ, "ignore-j-" + SUF)
+assert obsJ["match_state"] == "matched" and obsJ["matches"][0]["asset_id"] == asset_j
+ignJ = admin(root, "/agents/discovered/" + obsJ["id"] + "/match", 200, "POST", {
+    "action": "ignore", "version": obsJ["version"], "request_key": rkey("ignj")})
+assert ignJ["match_state"] == "ignored" and ignJ["manual_action"] == "ignored"
+snapJ2 = copy.deepcopy(snapJ)
+snapJ2["sample_id"] = str(uuid.uuid4())
+snapJ2["sections"]["os"]["version"] = "13.0"
+upload_agent(agentJ, authJ, snapJ2)
+obsJ2 = system_detail(root, orgJ, "ignore-j-" + SUF)
+assert obsJ2["match_state"] == "ignored" and obsJ2["manual_action"] == "ignored" and not obsJ2["matches"]
+orgK = new_org("Unlink Persist")
+agentK, authK = enroll(root, orgK, "unlink-k-" + SUF)
+asset_k = asset_create(root, orgK, {"name": "Unlinked card " + SUF, "kind": "pc", "serial_number": "UNLINK-" + SUF})["id"]
+snapK = copy.deepcopy(linux)
+snapK["host"]["hostname"] = "unlink-k-" + SUF
+snapK["sections"]["system"]["hostname"] = "unlink-k-" + SUF
+snapK["sections"]["smbios"]["serial_number"] = "UNLINK-" + SUF
+upload_agent(agentK, authK, snapK)
+obsK = system_detail(root, orgK, "unlink-k-" + SUF)
+ulK = admin(root, "/agents/discovered/" + obsK["id"] + "/match", 200, "POST", {
+    "action": "unlink", "version": obsK["version"], "request_key": rkey("ulnk")})
+assert ulK["match_state"] == "unmatched" and ulK["manual_action"] == "unlinked"
+snapK2 = copy.deepcopy(snapK)
+snapK2["sample_id"] = str(uuid.uuid4())
+snapK2["sections"]["os"]["version"] = "13.1"
+upload_agent(agentK, authK, snapK2)
+obsK2 = system_detail(root, orgK, "unlink-k-" + SUF)
+assert obsK2["match_state"] == "unmatched" and obsK2["manual_action"] == "unlinked" and not obsK2["matches"]
+assert asset_get(root, asset_k)["id"] == asset_k
+print("PASS: manual ignore and unlink persist across changed snapshots")
+
+# 7g. Stock suggestions require reasoned unique match; stale ones are revoked and rechecked.
+orgG = new_org("Stock Stale")
+agentG, authG = enroll(root, orgG, "stock-g-" + SUF)
+host_g = "stock-g-" + SUF
+asset_g = asset_create(root, orgG, {"name": "Stock G host " + SUF, "kind": "pc", "serial_number": "STOCKG-" + SUF})["id"]
+# Different stock item name must not produce an arbitrary fallback suggestion.
+other_stock = admin(root, "/inventory/stock/write", 200, "POST", {
+    "org_id": orgG, "id": "", "action": "create", "version": 0, "request_key": rkey("stother"),
+    "fields": {"name": "Unrelated Spare", "unit": "piece"}})["id"]
+admin(root, "/inventory/stock/write", 200, "POST", {
+    "org_id": orgG, "id": other_stock, "action": "receive", "version": 1, "request_key": rkey("stotherrecv"),
+    "fields": {"quantity": "1", "date": "2026-12-01"}})
+snapG = copy.deepcopy(linux)
+snapG["host"]["hostname"] = host_g
+snapG["sections"]["system"]["hostname"] = host_g
+snapG["sections"]["smbios"]["serial_number"] = "STOCKG-" + SUF
+snapG["sections"]["disks"][0]["model"] = "Example NVMe 1T"
+snapG["sections"]["disks"][0]["serial_number"] = "STOCKG-DISK-" + SUF
+upload_agent(agentG, authG, snapG)
+assert not [s for s in admin(root, "/agents/stock-suggestions?org_id=" + orgG) if s["status"] == "suggested"], "unrelated stock must not be suggested"
+g_stock = admin(root, "/inventory/stock/write", 200, "POST", {
+    "org_id": orgG, "id": "", "action": "create", "version": 0, "request_key": rkey("gstock"),
+    "fields": {"name": "Example NVMe 1T", "unit": "piece"}})["id"]
+admin(root, "/inventory/stock/write", 200, "POST", {
+    "org_id": orgG, "id": g_stock, "action": "receive", "version": 1, "request_key": rkey("gstockrecv"),
+    "fields": {"quantity": "2", "date": "2026-12-01"}})
+snapG2 = copy.deepcopy(snapG)
+snapG2["sample_id"] = str(uuid.uuid4())
+snapG2["sections"]["os"]["version"] = "12.1"
+upload_agent(agentG, authG, snapG2)
+suggested_g = [s for s in admin(root, "/agents/stock-suggestions?org_id=" + orgG + "&status=suggested")
+               if s["serial_normalized"] == canon_serial("STOCKG-DISK-" + SUF)]
+assert len(suggested_g) == 1 and suggested_g[0]["candidate_stock_item_id"] == g_stock
+old_sug = suggested_g[0]
+# Observation change stales the old suggestion and no new one appears without a match.
+snapG3 = copy.deepcopy(snapG2)
+snapG3["sample_id"] = str(uuid.uuid4())
+snapG3["sections"]["disks"][0]["model"] = "Changed Model"
+upload_agent(agentG, authG, snapG3)
+all_g = admin(root, "/agents/stock-suggestions?org_id=" + orgG)
+old_row = next(s for s in all_g if s["id"] == old_sug["id"])
+assert old_row["status"] == "stale"
+assert not [s for s in all_g if s["status"] == "suggested"]
+expect(AP + "/agents/stock-suggestions/" + old_sug["id"] + "/resolve", 409, "POST", {
+    "action": "confirm", "version": old_row["version"], "request_key": rkey("staleconfirm")},
+    opener=root, csrf=True, error="lifecycle_conflict")
+assert Decimal(admin(root, "/inventory/stock/" + g_stock)["quantity"]) == Decimal("2")
+# Restore exact model -> new suggestion; renaming stock item stales/rechecks it at confirm.
+snapG4 = copy.deepcopy(snapG2)
+snapG4["sample_id"] = str(uuid.uuid4())
+snapG4["sections"]["os"]["version"] = "12.2"
+upload_agent(agentG, authG, snapG4)
+suggested_g2 = [s for s in admin(root, "/agents/stock-suggestions?org_id=" + orgG + "&status=suggested")
+                if s["serial_normalized"] == canon_serial("STOCKG-DISK-" + SUF)]
+assert len(suggested_g2) == 1
+sug_g2 = suggested_g2[0]
+stock_cur = admin(root, "/inventory/stock/" + g_stock)
+admin(root, "/inventory/stock/write", 200, "POST", {
+    "org_id": orgG, "id": g_stock, "action": "update", "version": stock_cur["version"],
+    "request_key": rkey("gstockrename"), "fields": {"name": "Renamed NVMe", "unit": "piece"}})
+expect(AP + "/agents/stock-suggestions/" + sug_g2["id"] + "/resolve", 409, "POST", {
+    "action": "confirm", "version": sug_g2["version"], "request_key": rkey("renameconfirm")},
+    opener=root, csrf=True, error="lifecycle_conflict")
+sug_g2_row = next(s for s in admin(root, "/agents/stock-suggestions?org_id=" + orgG) if s["id"] == sug_g2["id"])
+assert sug_g2_row["status"] == "stale"
+assert Decimal(admin(root, "/inventory/stock/" + g_stock)["quantity"]) == Decimal("2")
+assert not any(h["action"] == "extract" for h in admin(root, "/inventory/stock/" + g_stock + "/history"))
+print("PASS: stock suggestions require reasoned match and stale suggestions are revoked/rechecked")
+# Rejecting a justified suggestion leaves stock untouched and is audited.
+orgQ = new_org("Stock Reject")
+agentQ, authQ = enroll(root, orgQ, "stock-q-" + SUF)
+host_q = "stock-q-" + SUF
+asset_create(root, orgQ, {"name": "Stock Q host " + SUF, "kind": "pc", "serial_number": "STOCKQ-" + SUF})
+q_stock = admin(root, "/inventory/stock/write", 200, "POST", {
+    "org_id": orgQ, "id": "", "action": "create", "version": 0, "request_key": rkey("qstock"),
+    "fields": {"name": "Example NVMe 1T", "unit": "piece"}})["id"]
+admin(root, "/inventory/stock/write", 200, "POST", {
+    "org_id": orgQ, "id": q_stock, "action": "receive", "version": 1, "request_key": rkey("qstockrecv"),
+    "fields": {"quantity": "1", "date": "2026-12-01"}})
+snapQ = copy.deepcopy(linux)
+snapQ["host"]["hostname"] = host_q
+snapQ["sections"]["system"]["hostname"] = host_q
+snapQ["sections"]["smbios"]["serial_number"] = "STOCKQ-" + SUF
+snapQ["sections"]["disks"][0]["model"] = "Example NVMe 1T"
+snapQ["sections"]["disks"][0]["serial_number"] = "STOCKQ-DISK-" + SUF
+upload_agent(agentQ, authQ, snapQ)
+sug_q = [s for s in admin(root, "/agents/stock-suggestions?org_id=" + orgQ + "&status=suggested")
+         if s["serial_normalized"] == canon_serial("STOCKQ-DISK-" + SUF)]
+assert len(sug_q) == 1
+rej_q = admin(root, "/agents/stock-suggestions/" + sug_q[0]["id"] + "/resolve", 200, "POST", {
+    "action": "reject", "version": sug_q[0]["version"], "request_key": rkey("qreject")})
+assert rej_q["status"] == "rejected"
+assert Decimal(admin(root, "/inventory/stock/" + q_stock)["quantity"]) == Decimal("1")
+print("PASS: rejected stock suggestion leaves stock untouched")
 
 # 8. Cross-tenant ACL, Inventory transfer/purge isolation and cleanup.
 orgB = new_org("Match Tenant B")

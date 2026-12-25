@@ -129,6 +129,13 @@ owner_sql -c "DELETE FROM mirv_agent.agent_rate_limits"
 mkdir -p .work
 export MIRV_AGENT_SMOKE_STATE="$PWD/.work/agent-smoke.json"
 python3 tests/agent-smoke.py
+owner_sql -c "DELETE FROM mirv_agent.agent_rate_limits"
+owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
+python3 tests/agent-matching-smoke.py
+test "$(owner_sql -c "SELECT count(*) FROM mirv.audit_events WHERE action='agent.discovered.auto_create' AND actor_type='system' AND actor_id IS NULL")" -gt 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv.audit_events WHERE action='inventory.create' AND actor_type='system' AND actor_id IS NULL")" -gt 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv.audit_events WHERE actor_type='system' AND actor_id IS NOT NULL")" = 0
+owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
 state_get() {
   python3 -c 'import json,sys
 v=json.load(open(sys.argv[1]))
@@ -192,9 +199,6 @@ test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.snapshots WHERE org_id='$r
 test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.snapshots WHERE org_id='$r_org' AND sample_id='$r_keep'")" = 1
 test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.observations WHERE org_id='$r_org'")" -gt 0
 echo 'PASS: snapshot history and compact delivery receipts are retained for the agent lifetime despite age and retention_days'
-owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
-python3 tests/agent-matching-smoke.py
-owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
 rm -f "$MIRV_AGENT_SMOKE_STATE"
 unset MIRV_AGENT_SMOKE_STATE
 owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"

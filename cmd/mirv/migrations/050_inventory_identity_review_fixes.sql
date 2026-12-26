@@ -101,7 +101,9 @@ CREATE TRIGGER inventory_identity_recount AFTER UPDATE ON mirv_inv.assets
 
 -- Backfill missing identity fields for legacy cards from active confirmed
 -- observation links and stored observation facts. Manual values are preserved;
--- contradictory facts, conflicted cards and would-be duplicates stay untouched.
+-- contradictory facts, conflicted cards and all disputed final-key groups
+-- (including collisions between simultaneously enriched cards or transient
+-- current/final candidate keys during the mass UPDATE) stay untouched.
 WITH candidates AS (
  SELECT a.id, a.kind, a.manufacturer, a.component_type,
   (SELECT CASE WHEN count(DISTINCT x.k)=1 THEN min(x.raw) END
@@ -155,18 +157,49 @@ WITH candidates AS (
  WHERE NOT contradictory
   AND ((manufacturer='' AND mfr_value IS NOT NULL)
    OR (kind='component' AND component_type='' AND ctype IS NOT NULL))
+), proposed AS (
+ SELECT a.id,a.org_id,a.kind,
+  a.component_type AS cur_type,a.manufacturer AS cur_mfr,
+  d.new_type,d.new_mfr,
+  mirv_agent.normalize_identifier('serial',a.serial_number) AS serial_key
+ FROM mirv_inv.assets a JOIN desired d ON d.id=a.id
+), final_rows AS (
+ SELECT a.id,a.org_id,a.kind,
+  a.component_type AS cur_type,a.manufacturer AS cur_mfr,
+  CASE WHEN p.id IS NOT NULL THEN p.new_type ELSE a.component_type END AS final_type,
+  CASE WHEN p.id IS NOT NULL THEN p.new_mfr ELSE a.manufacturer END AS final_mfr,
+  p.id IS NOT NULL AS is_candidate,
+  mirv_agent.normalize_identifier('serial',a.serial_number) AS serial_key
+ FROM mirv_inv.assets a LEFT JOIN proposed p ON p.id=a.id
+), keyed AS (
+ SELECT id,org_id,kind,serial_key,is_candidate,cur_type,final_type,
+  mirv_agent.normalize_manufacturer(cur_mfr) AS cur_mfr_key,
+  mirv_agent.normalize_manufacturer(final_mfr) AS final_mfr_key
+ FROM final_rows
+), final_counts AS (
+ SELECT org_id,kind,final_type,final_mfr_key,serial_key,count(*) AS n
+ FROM keyed
+ WHERE org_id IS NOT NULL AND serial_key<>''
+ GROUP BY org_id,kind,final_type,final_mfr_key,serial_key
+), disputed AS (
+ SELECT k.id FROM keyed k
+ WHERE k.is_candidate AND k.org_id IS NOT NULL AND k.serial_key<>''
+  AND (
+   EXISTS(SELECT 1 FROM final_counts c
+    WHERE c.org_id=k.org_id AND c.kind=k.kind AND c.final_type=k.final_type
+     AND c.final_mfr_key=k.final_mfr_key AND c.serial_key=k.serial_key AND c.n>1)
+   OR EXISTS(SELECT 1 FROM keyed o
+    WHERE o.id<>k.id AND o.is_candidate AND o.org_id=k.org_id AND o.kind=k.kind
+     AND o.serial_key=k.serial_key AND o.cur_type=k.final_type AND o.cur_mfr_key=k.final_mfr_key)
+   OR EXISTS(SELECT 1 FROM keyed o
+    WHERE o.id<>k.id AND o.is_candidate AND o.org_id=k.org_id AND o.kind=k.kind
+     AND o.serial_key=k.serial_key AND o.final_type=k.cur_type AND o.final_mfr_key=k.cur_mfr_key)
+  )
 )
 UPDATE mirv_inv.assets a SET manufacturer=d.new_mfr,component_type=d.new_type
 FROM desired d
 WHERE a.id=d.id
- AND (a.manufacturer IS DISTINCT FROM d.new_mfr OR a.component_type IS DISTINCT FROM d.new_type)
- AND (mirv_agent.normalize_identifier('serial',a.serial_number)=''
-  OR NOT EXISTS(
-   SELECT 1 FROM mirv_inv.assets b
-   WHERE b.id<>a.id AND b.org_id=a.org_id AND b.kind=a.kind
-    AND (a.kind<>'component' OR b.component_type=d.new_type)
-    AND mirv_agent.normalize_manufacturer(b.manufacturer)=mirv_agent.normalize_manufacturer(d.new_mfr)
-    AND mirv_agent.normalize_identifier('serial',b.serial_number)=mirv_agent.normalize_identifier('serial',a.serial_number)
-  ));
+ AND NOT EXISTS(SELECT 1 FROM disputed x WHERE x.id=a.id)
+ AND (a.manufacturer IS DISTINCT FROM d.new_mfr OR a.component_type IS DISTINCT FROM d.new_type);
 
 REVOKE ALL ON FUNCTION mirv_inv.recount_identity_conflicts() FROM PUBLIC,mirv_runtime;

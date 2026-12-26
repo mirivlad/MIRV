@@ -30,11 +30,13 @@ INSERT INTO mirv.organizations(id,name) VALUES
  ('b0000000-0000-4000-8000-000000000001','Legacy duplicates'),
  ('b0000000-0000-4000-8000-000000000002','Legacy PC SSD'),
  ('b0000000-0000-4000-8000-000000000003','Other organization'),
- ('b0000000-0000-4000-8000-000000000004','Legacy contradictions');
+ ('b0000000-0000-4000-8000-000000000004','Legacy contradictions'),
+ ('b0000000-0000-4000-8000-000000000005','Legacy backfill collisions');
 INSERT INTO mirv.memberships(org_id,user_id,role) VALUES
  ('b0000000-0000-4000-8000-000000000001','a0000000-0000-4000-8000-000000000001','owner'),
  ('b0000000-0000-4000-8000-000000000002','a0000000-0000-4000-8000-000000000001','owner'),
- ('b0000000-0000-4000-8000-000000000004','a0000000-0000-4000-8000-000000000001','owner');
+ ('b0000000-0000-4000-8000-000000000004','a0000000-0000-4000-8000-000000000001','owner'),
+ ('b0000000-0000-4000-8000-000000000005','a0000000-0000-4000-8000-000000000001','owner');
 INSERT INTO mirv_inv.assets(id,org_id,name,kind,inventory_number,serial_number) VALUES
  ('c0000000-0000-4000-8000-000000000001','b0000000-0000-4000-8000-000000000001','Legacy serial A','server','INV-S1','DUP-S'),
  ('c0000000-0000-4000-8000-000000000002','b0000000-0000-4000-8000-000000000001','Legacy serial B','server','INV-S2','DUP-S'),
@@ -54,7 +56,8 @@ INSERT INTO mirv_agent.snapshots(id,org_id,source,sample_id,content_sha256,state
 VALUES
  ('e0000000-0000-4000-8000-000000000001','b0000000-0000-4000-8000-000000000001','offline',gen_random_uuid(),sha256(convert_to('legacy1','UTF8')),sha256(convert_to('legacy1','UTF8')),'\x00'::bytea,1,1,now(),'1.0.0','[]','[]','{}','a0000000-0000-4000-8000-000000000001'),
  ('e0000000-0000-4000-8000-000000000002','b0000000-0000-4000-8000-000000000002','offline',gen_random_uuid(),sha256(convert_to('legacy2','UTF8')),sha256(convert_to('legacy2','UTF8')),'\x00'::bytea,1,1,now(),'1.0.0','[]','[]','{}','a0000000-0000-4000-8000-000000000001'),
- ('e0000000-0000-4000-8000-000000000004','b0000000-0000-4000-8000-000000000004','offline',gen_random_uuid(),sha256(convert_to('legacy4','UTF8')),sha256(convert_to('legacy4','UTF8')),'\x00'::bytea,1,1,now(),'1.0.0','[]','[]','{}','a0000000-0000-4000-8000-000000000001');
+ ('e0000000-0000-4000-8000-000000000004','b0000000-0000-4000-8000-000000000004','offline',gen_random_uuid(),sha256(convert_to('legacy4','UTF8')),sha256(convert_to('legacy4','UTF8')),'\x00'::bytea,1,1,now(),'1.0.0','[]','[]','{}','a0000000-0000-4000-8000-000000000001'),
+ ('e0000000-0000-4000-8000-000000000005','b0000000-0000-4000-8000-000000000005','offline',gen_random_uuid(),sha256(convert_to('legacy5','UTF8')),sha256(convert_to('legacy5','UTF8')),'\x00'::bytea,1,1,now(),'1.0.0','[]','[]','{}','a0000000-0000-4000-8000-000000000001');
 INSERT INTO mirv_agent.observations(id,org_id,snapshot_id,entity_kind,facts,last_snapshot_id,identity_key,match_state,manual_action) VALUES
  ('f0000000-0000-4000-8000-000000000001','b0000000-0000-4000-8000-000000000002','e0000000-0000-4000-8000-000000000002','system',
   '{"hostname":"legacy-pc","manufacturer":"Example ARM","vendor":"Example ARM"}','e0000000-0000-4000-8000-000000000002','system','matched','linked'),
@@ -67,7 +70,15 @@ INSERT INTO mirv_agent.observations(id,org_id,snapshot_id,entity_kind,facts,last
  ('f0000000-0000-4000-8000-000000000005','b0000000-0000-4000-8000-000000000004','e0000000-0000-4000-8000-000000000004','component',
   '{"component":"disk","model":"Manual watchdog","manufacturer":"OtherCo"}','e0000000-0000-4000-8000-000000000004','component:serial:MANUAL-1','unmatched',''),
  ('f0000000-0000-4000-8000-000000000006','b0000000-0000-4000-8000-000000000004','e0000000-0000-4000-8000-000000000004','component',
-  '{"component":"disk","model":"Partial manual","manufacturer":"OtherCo"}','e0000000-0000-4000-8000-000000000004','component:serial:MANUAL-2','unmatched','');
+  '{"component":"disk","model":"Partial manual","manufacturer":"OtherCo"}','e0000000-0000-4000-8000-000000000004','component:serial:MANUAL-2','unmatched',''),
+ ('f0000000-0000-4000-8000-000000000021','b0000000-0000-4000-8000-000000000005','e0000000-0000-4000-8000-000000000005','component',
+  '{"component":"disk","manufacturer":"Acme"}','e0000000-0000-4000-8000-000000000005','component:serial:COLL-1:a','matched',''),
+ ('f0000000-0000-4000-8000-000000000022','b0000000-0000-4000-8000-000000000005','e0000000-0000-4000-8000-000000000005','component',
+  '{"component":"disk","manufacturer":"Acme"}','e0000000-0000-4000-8000-000000000005','component:serial:COLL-1:b','matched',''),
+ ('f0000000-0000-4000-8000-000000000023','b0000000-0000-4000-8000-000000000005','e0000000-0000-4000-8000-000000000005','component',
+  '{"manufacturer":"Acme"}','e0000000-0000-4000-8000-000000000005','component:serial:COLL-2:a','matched',''),
+ ('f0000000-0000-4000-8000-000000000024','b0000000-0000-4000-8000-000000000005','e0000000-0000-4000-8000-000000000005','component',
+  '{"component":"disk"}','e0000000-0000-4000-8000-000000000005','component:serial:COLL-2:b','matched','');
 INSERT INTO mirv_agent.observation_identifiers(observation_id,org_id,kind,value_normalized,strength,source_key) VALUES
  ('f0000000-0000-4000-8000-000000000001','b0000000-0000-4000-8000-000000000002','serial','LEG-PC','strong',''),
  ('f0000000-0000-4000-8000-000000000002','b0000000-0000-4000-8000-000000000002','serial','LEG-SSD','strong','');
@@ -92,7 +103,16 @@ db_psql <<'SQL'
 UPDATE mirv_inv.assets SET manufacturer='ManualCo',component_type='cpu' WHERE id='d0000000-0000-4000-8000-000000000004';
 INSERT INTO mirv_inv.assets(id,org_id,name,kind,inventory_number,serial_number,component_type) VALUES
  ('d0000000-0000-4000-8000-000000000005','b0000000-0000-4000-8000-000000000004','Partial manual component','component','INV-MANUAL2','MANUAL-2','cpu');
+INSERT INTO mirv_inv.assets(id,org_id,name,kind,inventory_number,serial_number,manufacturer,component_type) VALUES
+ ('d0000000-0000-4000-8000-000000000021','b0000000-0000-4000-8000-000000000005','Collision A','component','INV-COLL-1A','COLL-1','Acme',''),
+ ('d0000000-0000-4000-8000-000000000022','b0000000-0000-4000-8000-000000000005','Collision B','component','INV-COLL-1B','COLL-1','','disk'),
+ ('d0000000-0000-4000-8000-000000000023','b0000000-0000-4000-8000-000000000005','Transient A','component','INV-COLL-2A','COLL-2','',''),
+ ('d0000000-0000-4000-8000-000000000024','b0000000-0000-4000-8000-000000000005','Transient B','component','INV-COLL-2B','COLL-2','Acme','');
 INSERT INTO mirv_agent.observation_assets(org_id,observation_id,asset_id,match_type,evidence,created_by) VALUES
+ ('b0000000-0000-4000-8000-000000000005','f0000000-0000-4000-8000-000000000021','d0000000-0000-4000-8000-000000000021','manual','{}','a0000000-0000-4000-8000-000000000001'),
+ ('b0000000-0000-4000-8000-000000000005','f0000000-0000-4000-8000-000000000022','d0000000-0000-4000-8000-000000000022','manual','{}','a0000000-0000-4000-8000-000000000001'),
+ ('b0000000-0000-4000-8000-000000000005','f0000000-0000-4000-8000-000000000023','d0000000-0000-4000-8000-000000000023','manual','{}','a0000000-0000-4000-8000-000000000001'),
+ ('b0000000-0000-4000-8000-000000000005','f0000000-0000-4000-8000-000000000024','d0000000-0000-4000-8000-000000000024','manual','{}','a0000000-0000-4000-8000-000000000001'),
  ('b0000000-0000-4000-8000-000000000004','f0000000-0000-4000-8000-000000000003','d0000000-0000-4000-8000-000000000003','manual','{}','a0000000-0000-4000-8000-000000000001'),
  ('b0000000-0000-4000-8000-000000000004','f0000000-0000-4000-8000-000000000004','d0000000-0000-4000-8000-000000000003','manual','{}','a0000000-0000-4000-8000-000000000001'),
  ('b0000000-0000-4000-8000-000000000004','f0000000-0000-4000-8000-000000000005','d0000000-0000-4000-8000-000000000004','manual','{}','a0000000-0000-4000-8000-000000000001'),
@@ -106,6 +126,9 @@ test "$(db_psql -c "SELECT manufacturer||'|'||component_type||'|'||serial_confli
 test "$(db_psql -c "SELECT manufacturer||'|'||component_type FROM mirv_inv.assets WHERE id='d0000000-0000-4000-8000-000000000003'")" = '|'
 test "$(db_psql -c "SELECT manufacturer||'|'||component_type FROM mirv_inv.assets WHERE id='d0000000-0000-4000-8000-000000000004'")" = 'ManualCo|cpu'
 test "$(db_psql -c "SELECT manufacturer||'|'||component_type FROM mirv_inv.assets WHERE id='d0000000-0000-4000-8000-000000000005'")" = '|cpu'
+# Final-key collisions and transient final/current collisions exclude all disputed groups.
+test "$(db_psql -c "SELECT count(*)||':'||string_agg(id::text||'|'||manufacturer||'|'||component_type||'|'||serial_conflict::text||'|'||inventory_conflict::text,',' ORDER BY id) FROM mirv_inv.assets WHERE org_id='b0000000-0000-4000-8000-000000000005'")" = \
+  '4:d0000000-0000-4000-8000-000000000021|Acme||false|false,d0000000-0000-4000-8000-000000000022||disk|false|false,d0000000-0000-4000-8000-000000000023|||false|false,d0000000-0000-4000-8000-000000000024|Acme||false|false'
 # New duplicates are still rejected, and old legacy flags are intact before fixes.
 db_psql <<'SQL' >/dev/null
 DO $$ BEGIN
@@ -172,4 +195,4 @@ BEGIN
  IF bad<>0 THEN RAISE EXCEPTION 'repeat snapshot produced % conflicts',bad; END IF;
 END $$;
 SQL
-echo 'PASS: migrations 049/050 preserve legacy duplicates, recalculate remaining conflict flags, backfill confirmed link facts and keep upgrade/repeat-snapshot safe'
+echo 'PASS: migrations 049/050 preserve legacy duplicates, recalculate remaining conflict flags, backfill confirmed link facts, exclude disputed final-key groups and keep upgrade/repeat-snapshot safe'

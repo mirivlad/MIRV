@@ -356,6 +356,7 @@ groups (including type, manufacturer and organization changes) atomically in
 the same transaction, clearing the remaining unique card without another edit.
 Legacy cards with missing manufacturer/component type are filled from active
 confirmed observation links and their stored facts only when unambiguous;
-manual values are preserved, contradictory facts or would-be duplicates remain
-explicit conflicts for manual resolution, and the same guard/normalizers are
-reused with the unique indexes unchanged.
+manual values are preserved, contradictory facts or all disputed final-key
+groups (including simultaneously enriched cards whose final keys collide)
+remain explicit conflicts for manual resolution, and the same guard/normalizers
+are reused with the unique indexes unchanged.

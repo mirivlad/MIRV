@@ -23,6 +23,6 @@ Approved architecture direction 2026-12-15; specific dependencies remain subject
 | 0018 | [Integrated Vault and Identity](0018-integrated-vault-oidc.md) |
 | 0019 | [Standalone Runbooks collection scope](0019-standalone-runbooks.md) — implementation pending |
 | 0020 | [Inventory and stock lifecycle](0020-inventory-lifecycle.md) |
-| 0021 | [Independent MIRV Agent, protocol v1 and data ownership](0021-mirv-agent.md) — design for owner approval; supersedes 0009 |
+| 0021 | [Independent MIRV Agent, protocol v1 and data ownership](0021-mirv-agent.md) — accepted and implemented; verification in [agent-verification.md](../agent-verification.md); supersedes 0009 |
 
 See architecture/deployment/design documents for rationale and consequences. Future changes get numbered ADRs with context, options, decision, consequences, verification.

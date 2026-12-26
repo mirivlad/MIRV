@@ -6,7 +6,7 @@ TMS project 10 tasks 131–139.
 3. Runbooks 0.2: docs, revisions, search, attachments, REST/MCP, export/restore.
 4. Vault/Identity 0.3: integrated encrypted Vault, in-app secret access, own OIDC provider, optional external providers, emergency access.
 5. Inventory 0.4: assets, stock, components, lifecycle, CSV/XLSX.
-6. Discovery 0.5: independent MIRV Agent in this repository (separate from MirvMon; no remote activation or MirvMon integration), observations, matching and dedup. Design/UX gate: ADR 0021, docs/agent.md and prototype/agent.
+6. Discovery 0.5: independent MIRV Agent in this repository (separate from MirvMon; no remote activation or MirvMon integration), observations, matching and dedup. Design/UX gate: ADR 0021, docs/agent.md and prototype/agent. Implementation and stage 10 verification/documentation are complete (docs/agent-verification.md, docs/agent-operations.md); 0.5.0 release publication remains owner-gated.
 7. Integrations 0.6: TMS; later BackupHub/ChimePort (MirvMon integration remains excluded).
 8. Stable 1.0: pilot, verified restore, security, documentation, UX.
 

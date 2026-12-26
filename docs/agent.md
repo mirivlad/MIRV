@@ -4,13 +4,21 @@ Status: stage 1 design approved in TMS #216; server foundation, simplified
 request control plane through migration 042 (revised TMS #230), agent
 collectors/control plane, signed self-update/rollback (stage 6), universal
 Linux/Windows installer packaging (stage 8, TMS #223), the authenticated
-admin browser UI (stage 9, TMS #224) and Inventory matching/manual resolution/
+admin browser UI (stage 9, TMS #224), Inventory matching/manual resolution/
 primary inventory/discrepancy history/stock suggestions (stage 7, TMS #222,
-migrations 044–048) are present in the working branch. Production signing/release automation remains
-#225; host/VM system tests, owner acceptance and release remain future gates;
-no release is published by this stage. The decision record is
-[ADR 0021](adr/0021-mirv-agent.md); TMS #213 is the parent task and #215 is
-the technical project.
+migrations 044–048) and stage 10 verification/documentation (TMS #225) are
+implemented in this repository. Automated checks, cross-compilation and
+installer tests are documented in [agent-verification.md](agent-verification.md);
+operator installation/operations/recovery is in
+[agent-operations.md](agent-operations.md) and configuration examples are in
+[`agent/examples/`](../agent/examples/README.md). Production signing key
+provisioning, embedding signed artifacts into a published image, release
+publication and owner acceptance remain separate owner-gated gates; no 0.5.0
+release is published by this stage. Real target-OS runtime checks that are
+unavailable on tomas (legacy Windows and other real-host scenarios) are
+declared, not confirmed, and become post-release owner tests per TMS #225. The
+decision record is [ADR 0021](adr/0021-mirv-agent.md); TMS #213 is the parent
+task and #215 is the technical project.
 
 This document is the single implementation contract for namespace, HTTP API,
 database schema, keys/credentials/ACL, schedules, requests, snapshots,
@@ -25,7 +33,7 @@ polls and executes supported requests sequentially, and reports one result.
 
 | Area | Required decision |
 |---|---|
-| Windows | Modern Windows x64 (Windows 10/11, Server 2016/2019/2022/2025) and legacy Windows x64 (Windows 7 SP1, 8, 8.1, Server 2008 R2 SP1, 2012, 2012 R2) are both mandatory deliverables; compatibility must be no worse than MirvMon v0.10.2 (verified baseline in section 1.1). MIRV's own toolchain and target-OS runtime checks must still be verified before implementation/release. |
+| Windows | Modern Windows x64 (Windows 10/11, Server 2016/2019/2022/2025) and legacy Windows x64 (Windows 7 SP1, 8, 8.1, Server 2008 R2 SP1, 2012, 2012 R2) are both mandatory deliverables; compatibility must be no worse than MirvMon v0.10.2 (verified baseline in section 1.1). MIRV pins the legacy Go 1.20.14 toolchain and verifies cross-compilation/tests with Go 1.26.12 modern/Linux; real target-OS runtime checks unavailable on tomas are declared, not confirmed, and are post-release owner tests per TMS #225 (not a blocker for the 0.5.0 release decision). |
 | Linux | amd64 and arm64; DEB, RPM and universal shell installer. |
 | Discovery | Newly detected devices are candidates by default; auto-create is optional per organization and off by default. |
 | Scheduling | Simple schedule (interval or time of day) plus CRON; snapshot history is kept for the lifetime of the PC agent record with no time-based snapshot retention (owner decision 25.12; other data retention unchanged). |
@@ -55,11 +63,19 @@ The CI matrix runs both Go versions with `go test ./...`,
 artifact build). The `agent-legacy` stage is explicitly pinned to Go 1.20.14
 because Go 1.20 is the last release line supporting Windows 7/8 and Server
 2008 R2/2012; NSIS is installed in CI and the release image for Windows
-installer generation. The CI does not boot Windows 7/8/8.1 or Server
-2008 R2/2012/2012 R2 VMs: it verifies compilation/tests, not legacy runtime
-behavior. MIRV therefore adopts this as the minimum compatibility baseline
-and must add its own legacy toolchain pin plus target-OS/VM install, service
-and update/rollback tests before release.
+installer generation. MIRV adopts this as the minimum compatibility baseline,
+pins the same Go 1.20.14 legacy toolchain, and uses Go 1.26.12 for modern and
+Linux builds (same Go 1.26 line with security patches; the donor baseline was
+1.26.6). MIRV CI runs unit/race/vet, `go mod verify`, Go vulnerability scanning
+for the agent module with Go 1.26.12, cross-builds all four target artifacts,
+and compiles every Windows-tagged test package for both toolchains, including
+legacy. The CI does not boot Windows 7/8/8.1 or Server
+2008 R2/2012/2012 R2 (or other real target OS) VMs: it verifies
+compilation/tests, not runtime behavior. Per TMS #225 these unavailable real
+target-OS checks are declared, not confirmed, are not a blocker for the 0.5.0
+release decision, and are listed in
+[agent-verification.md](agent-verification.md) for post-release owner
+practical tests.
 
 ## 2. Product boundary and non-overlap
 
@@ -852,8 +868,9 @@ runs in `tests/compose-smoke.sh` (Chromium and, when enabled, Firefox).
   for Linux DEB/RPM/shell and Windows EXE/MSI (including mandatory legacy
   Windows build); `manifest.json` carries per-artifact
   version/os/arch/sha256/size/min_version and immutable artifacts + public
-  verification keys are embedded into the MIRV image in the release/signing
-  gate (#225). The default repository catalog remains empty and fail-closed.
+  verification keys are embedded into the MIRV image in the owner-gated
+  signing/release gate after explicit approval. The default repository catalog
+  remains empty and fail-closed.
 - The manifest is signed with Ed25519 in CI/offline custody. Signature
   format and canonicalization are versioned and tested (`mirv-agent-update-
   manifest-v1`, length-prefixed fields including `key_id`; signature and
@@ -922,7 +939,8 @@ runs in `tests/compose-smoke.sh` (Chromium and, when enabled, Firefox).
   replaced/corrupted install, service restart/health failure and `.previous`
   rollback are covered by mandatory tests for Linux amd64/arm64 and Windows
   modern/legacy builds. A real Windows 7/10/11 runtime apply/rollback check
-  remains a release gate.
+  remains declared, not confirmed, and is a post-release owner practical test
+  per TMS #225 (not a blocker for the 0.5.0 release decision).
 - The embedded artifact catalog is fail-closed: the repository ships an empty
   manifest and no private keys, so no update can succeed until a signed
   release is built and its verified immutable artifacts are embedded. The
@@ -1396,9 +1414,13 @@ node tests/agent-prototype-smoke.mjs
 
 Stage 2 server checks are automated by `tests/agent-smoke.py`,
 `tests/schema-smoke.sh`, `tests/org-upgrade-smoke.sh`,
-`tests/restore-smoke.sh` and `tests/compose-smoke.sh`. Agent binary,
-installer, signed-update and host/VM system checks below remain required
-before an agent release.
+`tests/restore-smoke.sh` and `tests/compose-smoke.sh`. Stage 10 (TMS #225)
+verification is recorded in
+[agent-verification.md](agent-verification.md); automated agent, installer,
+signed-update and available Linux/container checks are implemented, while
+real target-OS runtime checks unavailable on tomas remain declared, not
+confirmed, and are post-release owner tests (not a blocker for the 0.5.0
+release decision). The list below is the verification coverage map.
 
 - Go unit: strict config/atomic write/ACL with pre-commit and post-commit
   (including real-file-change) failure injection and legacy `queue_limit`
@@ -1455,8 +1477,10 @@ before an agent release.
   VM/container (`tests/agent-installer-smoke.sh` covers binary/DEB/RPM with
   test-signed manifests, negative signature, preseed 0600, service user,
   first snapshot, preserve/revoke uninstall and MirvMon path/service
-  coexistence); Windows MSI/EXE silent install/service/update/rollback
-  (CI/VM including legacy build, real Windows VM remains a release gate);
+  coexistence); Windows MSI/EXE/legacy build and PowerShell verifier compile/
+  package checks, with real Windows MSI/EXE silent install/service/update/
+  rollback marked declared, not confirmed until post-release owner tests
+  (not a blocker for the 0.5.0 release decision per TMS #225);
   joint install with MirvMon Agent on one host;
   server outage redelivery of the current snapshot without duplicates; first
   snapshot after enroll; bulk request/cancel; rotate/revoke; signed
@@ -1464,7 +1488,26 @@ before an agent release.
   stock suggestions (#222); browser checks in both themes/locales/
   mobile/keyboard (`web/agents-smoke.mjs` in `tests/compose-smoke.sh`,
   Chromium and Firefox when `MIRV_FIREFOX_SMOKE=1`).
-- Documentation/release: install/operations/restore docs, examples, threat
-  model review, explicit owner approval; no release or production change
+- Documentation/release: install/operations/restore docs in
+  [agent-operations.md](agent-operations.md), examples in
+  [`agent/examples/`](../agent/examples/README.md), architecture/ADR updates,
+  verification report [agent-verification.md](agent-verification.md), threat
+  model review and explicit owner approval; no release or production change
   without owner permission; preview release workflow is manual
   (`workflow_dispatch`) and branch pushes do not publish releases.
+
+## 13. Operator documentation, examples and release gate
+
+- Installation, operation, backup/restore, upgrade, update/rollback and
+  troubleshooting are documented in
+  [agent-operations.md](agent-operations.md).
+- Validated configuration and bootstrap examples are in
+  [`agent/examples/`](../agent/examples/README.md) and guarded by
+  `agent/examples/examples_test.go`.
+- The stage 10 verification matrix, available-environment results, AC
+  checklist and explicitly unverified scenarios are in
+  [agent-verification.md](agent-verification.md).
+- Release publication (including signing key provisioning in secret custody,
+  signing artifacts, embedding the public keyring/floor and immutable
+  artifacts, tags/images/GitHub release) is permitted only after explicit
+  owner approval. Branch pushes and ordinary CI runs never publish a release.

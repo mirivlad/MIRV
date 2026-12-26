@@ -1,0 +1,435 @@
+# MIRV Agent — installation, operations and recovery
+
+This guide is the operator manual for the independent MIRV Agent (`mirv-agent`)
+included in this repository, version line `0.5.x`. The protocol, API, schema,
+security model and threat model are authoritative in [`agent.md`](agent.md)
+and [ADR 0021](adr/0021-mirv-agent.md). Verification evidence and the list of
+scenarios still awaiting a real target host are in
+[`agent-verification.md`](agent-verification.md). No `0.5.0` release or signed
+production artifact is published by the verification stage; publication
+requires the owner's explicit approval and production signing custody.
+
+MIRV Agent is not MirvMon and has no remote activation or runtime integration
+with MirvMon. It installs disjoint paths, services, packages, keys and API
+namespaces and can coexist with an existing MirvMon Agent on the same host.
+
+## Supported platforms and compatibility status
+
+| Platform | Artifact | Automated status before 0.5.0 release |
+|---|---|---|
+| Linux amd64 (systemd and SysV fallback) | `mirv-agent-linux-amd64`, DEB, RPM, `install.sh` | Built and unit-tested with Go 1.26.12; binary/DEB/RPM/shell install, upgrade, uninstall, service account, first snapshot and MirvMon-path coexistence tested in isolated Linux containers. |
+| Linux arm64 | `mirv-agent-linux-arm64`, DEB, RPM | Cross-compiled and unit-tested; DEB/RPM packages built. Runtime install/service checks remain post-release owner acceptance because no arm64 host is available on `tomas`. |
+| Modern Windows x64 (Windows 10/11, Server 2016/2019/2022/2025) | `mirv-agent-windows-amd64.exe`, EXE, MSI | Cross-compiled and Windows-tagged tests compiled with Go 1.26.12; EXE/MSI packages built and inspected; Ed25519 PowerShell verifier tested in CI when `pwsh` is available. Real silent install, service, update and rollback runtime tests are **declared, not confirmed** until practical owner tests after release. |
+| Legacy Windows x64 (Windows 7 SP1, 8, 8.1, Server 2008 R2 SP1, 2012, 2012 R2) | `mirv-agent-windows-legacy-amd64.exe`, legacy MSI | Cross-compiled and Windows-tagged tests compiled with pinned Go 1.20.14, matching the MirvMon v0.10.2 legacy toolchain baseline. Runtime install/service/update/rollback on legacy Windows is **declared, not confirmed** until practical owner tests after release. |
+| Unsupported Windows | none | Windows Server 2008 without R2, 32-bit/x86 Windows and Windows 7 without SP1 are unsupported. |
+
+Per TMS #225, unavailable real target OS tests (including legacy Windows) are
+not a blocker for the 0.5.0 release decision, but they are recorded as
+unverified in the verification report. The owner performs practical tests on a
+non-critical working host/server first after release. `tomas` is not used as a
+VM or test stand.
+
+## Requirements
+
+- MIRV server with migrations through the current schema (schema 50 on this
+  branch: agent foundation 035–048 and Inventory identity 049–050) and a valid
+  HTTPS public origin (`MIRV_PUBLIC_ORIGIN`). The embedded artifact catalog must contain
+  signed artifacts before web/script/package downloads and updates can
+  succeed; the repository default is fail-closed.
+- Outbound HTTPS (443) from the agent host to the MIRV origin. No inbound
+  port, broker, local database or new server service is required.
+- Linux: root for installation, systemd or SysV init with the packaged
+  templates, `ca-certificates`. Packages and scripts are available for
+  amd64/arm64.
+- Windows: administrator privileges for installation/service management.
+  Service name is `MirvAgent`; product directories are
+  `%ProgramFiles%\MIRV\Agent` and `%ProgramData%\MIRV\Agent`. The current
+  accepted update helper design runs the Windows service as SCM LocalSystem
+  with protected SYSTEM/Administrators ACLs; a later unprivileged service split
+  requires an approved ACL/helper design (tracked as a post-acceptance item).
+- Registration key created by an organization owner/admin (`org` scope) or by
+  an instance administrator (`instance` scope, requires an explicit active
+  organization on enrollment). The key secret is shown once and must never be
+  logged, shared in tickets or stored in shell history.
+- Optional organization, department and location bindings are UUIDs. For an
+  `instance` key the organization must be supplied at enrollment; for an `org`
+  key it is fixed by the key.
+
+## Installation
+
+### Web-generated commands
+
+In the authenticated web UI open **Agents → Registration keys**, create a key
+with scope/label/optional bindings/expiry/use limit, and copy the one-time
+install command or artifact link. The secret is displayed once; after
+dismissing it only metadata remains. The server generates:
+
+- Linux generic shell installer:
+  `curl -fsSL https://<origin>/api/v1/mirv-agent/artifacts/install.sh | sh -s -- --url https://<origin> --key <mirvk_...> [--org UUID] [--department UUID] [--location UUID] [--format binary|deb|rpm]`
+- Windows PowerShell script:
+  `Invoke-WebRequest https://<origin>/api/v1/mirv-agent/artifacts/install.ps1 -OutFile install.ps1; .\install.ps1 -ServerUrl https://<origin> -Key <mirvk_...> [-Org UUID] [-Department UUID] [-Location UUID]`
+- Direct DEB/RPM/EXE/MSI downloads from the signed manifest/artifact catalog
+  (`/api/v1/mirv-agent/artifacts/manifest.json` and
+  `/api/v1/mirv-agent/artifacts/<version>/<artifact>`).
+
+The generic scripts verify the embedded-trusted Ed25519 manifest signature
+before downloading or executing an artifact, verify the artifact SHA-256 and
+size, write a protected one-time bootstrap file, and invoke the native
+installer. They fail closed when verification or Ed25519 tooling is
+unavailable (the shell script uses OpenSSL Ed25519 with a stdlib-only Python 3
+fallback). The key is never placed in a GET URL.
+
+### Native binary installer
+
+```sh
+mirv-agent install --url https://mirv.example.org --key mirvk_... \
+  [--org UUID] [--department UUID] [--location UUID] \
+  [--config PATH] [--queue-path PATH] [--no-start]
+```
+
+Alternatively supply a protected preseed file (mutually exclusive with
+`--url`/`--key`):
+
+```sh
+mirv-agent install --bootstrap /etc/mirv-agent/bootstrap.json
+```
+
+On Linux the native installer creates `/opt/mirv-agent/mirv-agent`, the
+`mirv-agent` account/group, `/etc/mirv-agent` and `/var/lib/mirv-agent`,
+installs `mirv-agent.service`, `mirv-agent-update.path/.service` and the SysV
+fallback templates, performs enrollment once, writes `config.json` atomically
+with `0600`, removes the bootstrap file only after durable configuration, and
+starts the service. Re-running the installer on an existing installation is an
+upgrade: existing configuration and credential are preserved, and the
+supplied bootstrap is discarded instead of enrolling a second agent.
+
+On Windows the installer creates the product/state directories and service
+`MirvAgent`, consumes the protected bootstrap or `URL`/`KEY` properties, runs
+the same one-time enrollment, sets protected ACLs, and starts the service. Use
+the installer only on supported x64 Windows; the modern EXE chooses the binary
+by Windows version, and separate modern/legacy MSI packages are provided.
+
+### Linux packages (preseeded)
+
+Both DEB and RPM run the native `install` during package scriptlets. For
+noninteractive enrollment write the protected preseed file before installing:
+
+```sh
+install -d -m 0755 /etc/mirv-agent
+install -m 0600 /path/to/bootstrap.json /etc/mirv-agent/bootstrap.json
+dpkg -i mirv-agent_0.5.0_amd64.deb      # or rpm -Uvh mirv-agent-0.5.0-1.x86_64.rpm
+```
+
+Without a preseed file the package post-install invokes `mirv-agent install`
+and enrollment waits for a bootstrap/config; clients must be configured before
+they can contact the server. Package upgrades preserve existing configuration
+and credentials. `apt remove`/`rpm -e` stop and remove the service/binary but
+preserve local credentials and collected state by default. `apt purge` or
+`MIRV_AGENT_UNINSTALL_CREDENTIALS=revoke rpm -e` removes local credentials and
+state. Explicit shell uninstall:
+
+```sh
+install.sh --uninstall --preserve-credentials
+install.sh --uninstall --revoke-credentials
+```
+
+### Windows EXE/MSI/PowerShell
+
+- NSIS EXE: silent `/S`, optional `/URL=... /KEY=... /ORG=... /DEPARTMENT=... /LOCATION=...` or `/BOOTSTRAP=...`; uninstall with `/REVOKE=1` to remove local data/credentials, otherwise local data is preserved.
+- MSI: silent `/qn` (add `/norestart` in automation), properties `URL`, `KEY`, `ORG`, `DEPARTMENT`, `LOCATION`, `BOOTSTRAP`; uninstall with `REVOKE=1` or `CREDENTIALS=revoke` for explicit local removal. `KEY`, `BOOTSTRAP`, `CREDENTIALS`, `REVOKE` and deferred `CustomActionData` are hidden from MSI logs; custom-action failures propagate as installation/uninstallation errors.
+- PowerShell: `install.ps1 -ServerUrl https://<origin> -Key <mirvk_...> [-Org UUID] [-Department UUID] [-Location UUID]`; uninstall with `-Uninstall -Credentials preserve|revoke`.
+
+Removing local credentials never revokes the server credential. Revoke the
+agent in the MIRV admin UI/API (`POST /api/v1/agents/{id}/revoke`) separately.
+Uninstalling one product never touches MirvMon paths, service, config or keys.
+
+## Configuration and examples
+
+Installed configuration is strict JSON at `/etc/mirv-agent/config.json`
+(Linux, `0600`, owned by `mirv-agent`) or
+`%ProgramData%\MIRV\Agent\config.json` (Windows, SYSTEM/Administrators ACL).
+Unknown fields are rejected; the legacy `queue_limit` field is accepted on load
+for upgrade compatibility and never written again. `queue_path` supports
+`$VAR`/`%VAR%` environment expansion on the target. `verify_tls` must stay
+true except for explicit loopback HTTP development. `agent_id`, `org_id`,
+department/location bindings, credential, server URL, config revision,
+schedule cache and enabled/log level are maintained by enrollment and remote
+configuration; normally only an administrator edits the file for recovery or
+advanced setup. Never log or copy `credential`.
+
+Validated examples live in [`../agent/examples/`](../agent/examples/README.md):
+
+- `config-linux.json` — Linux configuration with cached CRON schedule;
+- `config-windows.json` — Windows configuration with cached time-of-day schedule;
+- `bootstrap-linux.json` / `bootstrap-windows.json` — minimal preseed bootstrap shape.
+
+The fake credential and key in the examples are intentionally non-secret
+shapes and must not be used for real deployments. When hand-writing a config,
+create it with mode `0600` (Windows ACL) and validate without network access:
+
+```sh
+mirv-agent check --config /etc/mirv-agent/config.json
+mirv-agent check --config /etc/mirv-agent/config.json --server
+```
+
+The second form performs an authenticated `config` poll and exits with code 3
+(`pending`) when the server is unavailable, credentials are rejected or the
+agent is paused; use it only when you intend to contact the server. `version`
+prints version, commit, build time, platform and artifact name.
+
+`config.json` state beside `queue_path` (default `/var/lib/mirv-agent` or
+`%ProgramData%\MIRV\Agent`) contains: `queue.json` (single current snapshot,
+legacy FIFO array migrated atomically), `last-collection.json`,
+`snapshot-delivery.json` (confirmed delivery by sample ID and digest),
+`health.json` (secret-free status), `update-state.json`, protected update
+handoff/staging files and `.previous` backup of the installed binary after an
+update. `update-request.json`, `update-handoff`, `update-staged` and
+`update-helper` are used by the privileged update path.
+
+## Daily operations
+
+### Service and CLI
+
+Linux systemd:
+
+```sh
+systemctl status mirv-agent.service
+systemctl restart mirv-agent.service
+journalctl -u mirv-agent.service --since today
+```
+
+SysV fallback: `/etc/init.d/mirv-agent start|stop|restart|status` and
+`/etc/init.d/mirv-agent-updater` for the privileged update watcher. Windows:
+Service Manager service `MirvAgent` (`Get-Service MirvAgent`,
+`Restart-Service MirvAgent`; event log). The agent never opens an inbound
+port and only initiates outbound HTTPS to the configured origin.
+
+CLI commands and exit codes:
+
+| Command | Purpose | Exit codes |
+|---|---|---|
+| `run --config PATH` | Run the foreground service loop (used by service manager). | 0 clean/restart-required, 1 runtime, 2 invalid, 3 disabled/auth/delivery pending. |
+| `once --config PATH [--require-delivery]` | One collection/poll cycle; optional delivery confirmation for scripts. | Same; `--require-delivery` fails unless snapshot delivery is confirmed. |
+| `check --config PATH [--server]` | Validate local config; with `--server` check authenticated config poll. | 0 ok, 2 invalid config, 3 server/auth/disabled pending. |
+| `collect --output PATH` | Offline snapshot v1 without URL, credential, service, config or queue. | 0 ok, 1 collection failure, 2 invalid; writes `0600` output (or stdout). |
+| `enroll --config BOOTSTRAP [--output-config PATH] [--queue-path PATH]` | Consume a protected bootstrap and write native config atomically. | 0 ok, 1 runtime/committed-warning, 2 invalid. |
+| `install ...` / `uninstall ...` | Native installer/uninstaller described above. | 0 ok, 1 failure, 2 invalid. |
+| `apply-update --config PATH --request PATH --installed PATH [--parent PID]` | Narrow privileged update helper invoked by watcher; re-verifies signed manifest, staged file and version, replaces atomically, restarts and rolls back on failure. | 0 ok, 1 apply/rollback failure, 2 invalid. |
+| `version` | Print build metadata. | 0. |
+
+Do not invoke `apply-update` manually except for controlled recovery; the update
+watcher/service performs it with the protected handoff. Records of update
+progress are kept in `update-state.json` and reported through the server
+request lifecycle (`pending → accepted → downloading → installing →
+awaiting_restart → succeeded|failed|rolled_back`).
+
+### Registration keys, credentials and organization lifecycle
+
+- `instance` keys are created by an instance administrator and must carry or
+  resolve an explicit active organization at enrollment. `org` keys are bound
+  to one organization and created by its owner/admin. Both support label,
+  optional department/location binding, absolute expiry or never, maximum uses
+  or unlimited, revocation, last-use metadata and audit; secrets are stored
+  only as SHA-256 digests and shown once.
+- Each agent has an individual `mirva_` credential. Rotation supports a
+  bounded overlap window: the new credential works immediately, the old one
+  expires after the overlap. Revocation or archive blocks the agent; restoring
+  an agent archive does not resurrect a revoked credential. Rotating a
+  credential after revoke requires a new enrollment or explicit rotation per
+  API.
+- Archiving an organization blocks its agents and enrollment with
+  `403 organization_archived` and keeps history for restore. Restoring the
+  organization resumes access. Permanent purge supports `detach` or `delete`
+  per ADR 0014: agent operational rows/keys/credentials are removed, minimal
+  audit/tombstones remain, and external Inventory assets are detached or
+  deleted only by the chosen purge semantics, never cascaded from agent data.
+- Agent archive/restore, revoke, credential rotation, manual inventory/
+  diagnostics/config requests, schedules, groups, offline import, matching and
+  stock/Inventory confirmations are available in the admin UI/API and audited.
+  MCP management tools use the same authorized service layer, explicit
+  `org_id`, role/ACL checks and audit; they never expose registration secrets,
+  agent credentials or raw secret values, and creating/rotating a secret
+  through MCP is not allowed.
+
+### Schedules, requests and status
+
+Schedules have scopes `global < org < group < agent`; the highest-priority rule
+wins and a disabled rule explicitly suppresses inherited runs. `kind` is
+`interval` (seconds), `time` (`HH:MM` in the configured IANA timezone) or
+five-field `cron` (DOM/DOW classic OR, `0`/`7` Sunday union; DST gaps skip and
+overlaps are enumerated). Server-side jitter is materialized deterministically
+when requests are created; the default global rule is 03:00 UTC with 300 s
+jitter. The agent caches the effective schedule for offline fallback when the
+server is unreachable. `agent.enabled` false stops collection/delivery.
+
+Addressed requests are the fixed kinds `inventory`, `config`, `diagnostics`
+and `update`, with states `pending|running|succeeded|failed|canceled`. There
+is no lease, renewal, universal local command journal or arbitrary shell
+execution. Pending requests of the same kind are coalesced (newer cancels
+older pending); running requests can be canceled and late results are treated
+as replayed canceled. Repeated inventory requests always collect fresh state
+and use a new sample ID. Status/last-seen/last-inventory/version history is
+visible in the agent card; `health.json` and diagnostics are redacted and
+never contain credentials, URLs with secrets or arbitrary host data.
+
+Snapshot history stores the first snapshot and each later **changed** state
+after normalization of delivery metadata and known volatile service fields
+(boot time, observed IPs, peripheral connection state, diagnostics, unordered
+collections). Unchanged deliveries update last-inventory time and keep a
+compact idempotent receipt in `agent_requests`; they do not create a new
+historical snapshot. Per owner decision 25.12, history and receipts are
+permanent for the lifetime of the agent record; there is no time-based
+snapshot retention or deletion. The organization policy API/DB field
+`retention_days` remains for compatibility with default `365` and accepted
+range `1..3650`, but it does not delete snapshots; the admin UI has no
+snapshot-retention control.
+
+### Offline collection and import
+
+On a host without installing an agent (root/admin gives fuller data):
+
+```sh
+mirv-agent collect --output snapshot.json   # source=offline, mode 0600
+```
+
+Import from the authenticated web UI **Agents → Import** or
+`POST /api/v1/agents/import/preview` then `POST /api/v1/agents/import` with
+session/CSRF and organization write scope. The preview validates schema,
+limits, warnings, duplicate/conflict state and candidate matches without
+writing. Commit is idempotent by request key/content hash and feeds the same
+observation/matching pipeline without creating an agent or asset
+automatically. Newly observed devices are candidates; optional per-organization
+`auto_create_unrecorded` creates only unrecorded cards transactionally with
+strong-identifier recheck, and no accounting/stock/disposal changes happen
+automatically. Stock/Inventory confirmations require explicit user action,
+reason (where applicable), optimistic version/request key and recheck through
+the existing Inventory lifecycle. Full contract: [`agent.md`](agent.md) §5.5,
+§5.6, §7–§8.
+
+## Signed updates and rollback
+
+The server sends an `update` request only for agents with
+`self_update_v1`, from the signed artifact manifest. The agent verifies the
+Ed25519 manifest signature against embedded public keys (with
+`not_before`/`not_after` rotation windows and revocation), checks minimum
+version/security floor, downloads from the same HTTPS origin with size/time
+limits, verifies SHA-256/size and version, stages the candidate with protected
+permissions, and writes the protected handoff marker/request. The privileged
+helper re-verifies everything, keeps `.previous`, atomically replaces the
+binary without an absent interval, restarts the service and requires fresh
+target-version health written after restart. Any failure restores `.previous`,
+restarts and confirms the old version before reporting
+`rolled_back`/`rollback_completed`; inability to restore/confirm reports
+`failed`/`rollback_failed`. A target already installed is reported
+`already_installed` without reinstalling; restart version mismatch becomes
+`failed/version_mismatch` and requires a new request (no retry loop).
+
+Signing private keys never exist in the repository, server image, database,
+logs or agent. The repository ships an empty artifact catalog and placeholder
+public key so downloads/updates fail closed until the owner provisions an
+Ed25519 key pair in secret custody, signs artifacts with `mirv-agentsign`,
+embeds the public keyring/floor and publishes immutable versioned artifacts
+per the release gate. The preview release workflow is manual
+(`workflow_dispatch`) and branch pushes do not publish releases.
+
+## Backup, restore and upgrade
+
+### Server data
+
+All MIRV Agent server state lives in PostgreSQL schema `mirv_agent` plus
+related audit/Inventory records; there are no agent-specific files or volumes
+on the server beyond the normal database. A consistent backup is a PostgreSQL
+`pg_dump` plus a separate protected Vault root-key backup if Vault is used
+(see [`deployment.md`](deployment.md), [`vault.md`](vault.md)). The dump
+contains agent registrations, registration key/credential digests, schedules,
+requests/results, changed-state snapshots compressed as `bytea`, observations,
+matches, discrepancies, suggestions, policies and audit, but no plaintext
+registration keys or agent credentials. Protect backups accordingly.
+
+Before any schema upgrade, take a fresh dump and keep the Vault root-key backup
+separate. Migrations 035–050 are forward-only and additive (agent foundation
+035–048, Inventory identity 049–050); never start an older binary on a newer
+schema. The supported rollback is restoring the pre-upgrade dump with the
+matching old image; do not downgrade in place.
+Upgrades from v0.4.0-rc.2 (schema 34) and earlier supported releases are
+covered by CI. Restoring an older dump reverts agent records/credentials to
+that point in time: credentials rotated or revoked after the backup may become
+valid again, and agents enrolled after it will get authentication failures.
+Restore into an isolated stack first, verify non-empty agent data (agents,
+keys metadata, snapshots/history, policies, audit, matches), then rotate or
+re-enroll any affected agents/credentials before returning to service.
+
+### Agent host local state and recovery
+
+Agent local state is not the source of truth; the server holds registered
+agents, requests, historical changed-state snapshots, observations and audit.
+Back up local config only in a protected secret backup because it contains the
+individual credential. A backup of local `queue.json`/`last-collection.json`/
+`snapshot-delivery.json` can preserve an undelivered current snapshot or
+offline collection timestamp; protect it as inventory metadata. Never copy
+state between hosts or restore a config from another agent; agent identity is
+bound to the individual credential and organization.
+
+After restoring a config on a host whose credential is still valid:
+
+```sh
+mirv-agent check --config /etc/mirv-agent/config.json --server
+systemctl start mirv-agent.service
+```
+
+If the credential is invalid/revoked, delete/rotate local config or reinstall
+with a new registration key and enroll again; never reuse another agent's
+credential. To recover authorization after restore or rotation, use the admin
+UI/API for the affected agent. Uninstall with `--preserve-credentials` to keep
+local data for investigation, or `--revoke-credentials` to remove local
+secret/state after revoking server-side.
+
+### Upgrade paths
+
+- Server: use the standard Docker Compose/Portainer migration job; it runs
+  migrations through the current schema (035–050 on this branch) and then
+  starts the app only after readiness. Verify `/healthz`, `/readyz`, agent
+  auth, and a scheduled/manual inventory request.
+- Linux agent: install newer DEB/RPM or re-run `install.sh`/`mirv-agent
+  install`; config/credentials are preserved and service restarts. Package
+  removal preserves local data unless purge/revoke is explicit.
+- Windows agent: run newer signed EXE/MSI; upgrade preserves config and
+  credentials. Verify service `MirvAgent` and local health after upgrade.
+- Signed self-update: use the admin request/update flow with signed artifacts
+  only; check request result and `health.json` version, test rollback in a
+  non-critical host before fleet rollout. Real update/rollback on Windows and
+  arm64 is a post-release owner check (see compatibility table).
+
+## Troubleshooting and safety
+
+- `401 invalid_credential` / `403` on agent API: credential revoked/rotated,
+  agent archived, organization archived, or wrong server origin. Check agent
+  card/UI and organization state; do not paste credentials into logs.
+- Enrollment failures `401 invalid_registration_key` / `403
+  organization_archived` / `400 invalid_input`: key expired/revoked/exhausted,
+  wrong org/department/location binding, missing org on instance key, or
+  archived org. Create a fresh key or fix binding; rate limits apply by IP/key.
+- Bootstrap remains after install/enrollment failure: inspect safe error
+  output, ensure `server_url` is HTTPS/loopback-dev only, key format
+  `mirvk_...`, and file mode `0600`/protected ACL; delete only your own
+  bootstrap after successful enrollment (the installer does it automatically).
+- Agent offline: inspect `health.json`, service logs, proxy/TLS trust and
+  outbound connectivity; local `queue.json` keeps the single current snapshot
+  and redelivers with the same sample ID after connectivity returns. Multi-day
+  offline recovery delivers only the latest snapshot; `queue_limit` is ignored.
+- Update failed/rolled back: inspect `update-state.json` and request result,
+  verify manifest signature/key id/floor and artifact SHA-256/size, service
+  health after restart and `.previous`; do not manually replace binaries while
+  the watcher is active.
+- Windows LocalSystem note: the current accepted helper requires the service
+  token and SYSTEM/Administrators ACLs; treat this as documented residual
+  design decision until an approved unprivileged split exists. Do not loosen
+  permissions as a workaround.
+- Security: no private signing keys, registration keys or agent credentials
+  in logs, snapshots, diagnostics, MCP, exports, backups beyond protected
+  storage, or repository. No remote activation through MirvMon or MirvMon
+  runtime/API integration exists; do not add one.
+- Verification and release: run the automated matrix in
+  [`agent-verification.md`](agent-verification.md) and require green CI for the
+  exact commit. Owner acceptance after release starts with a non-critical host
+  and records real OS results (especially legacy Windows and arm64).

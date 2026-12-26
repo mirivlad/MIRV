@@ -14,7 +14,7 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 
-AGENT_IMAGE=${AGENT_IMAGE:-golang:1.26.6-bookworm@sha256:116d58cbd88c1297624acc6e967a060012422bacf9930927e23fb719189c6f36}
+AGENT_IMAGE=${AGENT_IMAGE:-golang:1.26.12-bookworm@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0}
 AGENT_LEGACY_IMAGE=${AGENT_LEGACY_IMAGE:-golang:1.20.14-bookworm@sha256:9fa9101141c01e9440216d32eb2b380b3c3079bea07aeab3546020cc91b3662c}
 uid_host=$(id -u)
 gid_host=$(id -g)
@@ -30,6 +30,12 @@ if grep -q '\[Unit\]\|BEGIN INIT INFO' cmd/mirv/agent_artifacts/install.sh; then
 fi
 if grep -rnE 'net\.Listen|ListenAndServe|ListenPacket' agent --include='*.go' | grep -v '_test.go' | grep -q .; then
   fail "agent opens an inbound listener"
+fi
+if grep -rn 'github.com/mirivlad/mirvmon' agent --include='*.go' --include='go.mod' --include='go.sum' | grep -v '_test.go' | grep -q .; then
+  fail "agent depends on or imports MirvMon; remote activation and runtime integration are excluded"
+fi
+if grep -rnE '"/api/v1/agent/|"/api/v1/management|/agent/install\.(sh|exe)' agent cmd/mirv --include='*.go' | grep -v '_test.go' | grep -q .; then
+  fail "MIRV Agent references a MirvMon agent/management API namespace"
 fi
 grep -q 'atomicfile.Replace(temporaryPath, destination)' agent/internal/install/install_windows.go ||
   fail "Windows installer does not reuse atomicfile.Replace"

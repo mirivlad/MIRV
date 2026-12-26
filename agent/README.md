@@ -12,9 +12,16 @@ is [`docs/agent.md`](../docs/agent.md) with [ADR 0021](../docs/adr/0021-mirv-age
 The module implements the stage-3 scaffold, the stage-4 full host
 inventory collectors and snapshot v1 format, the simplified request
 control plane (revised TMS #230), signed updater/rollback implementation
-(stage 6), and universal Linux/Windows installer packaging (stage 8).
-Production signing/release automation, real host/VM acceptance and release
-remain separate gates (#225).
+(stage 6), universal Linux/Windows installer packaging (stage 8), and stage
+10 verification/documentation (TMS #225). Operator installation, operations,
+backup/restore and troubleshooting are in
+[`docs/agent-operations.md`](../docs/agent-operations.md); validated
+configuration/bootstrap examples are in [`examples/`](examples/README.md);
+verification results and declared/unconfirmed scenarios are in
+[`docs/agent-verification.md`](../docs/agent-verification.md). Production
+signing key provisioning, signed artifact embedding/publication and owner
+acceptance/release remain separate owner-gated steps; no 0.5.0 release is
+published by branch pushes.
 
 ## Stage 3 and 4 scope
 
@@ -175,19 +182,25 @@ Compatibility is no worse than MirvMon v0.10.2 (commit
 [`docs/agent.md` §1.1](../docs/agent.md#11-verified-mirvmon-v0102-donor-baseline-sources-and-ci):
 
 - **Modern Windows x64:** Windows 10/11 and Server 2016/2019/2022/2025, built
-  with Go 1.26.6 (`golang:1.26.6-bookworm` pinned by digest),
+  with Go 1.26.12 (`golang:1.26.12-bookworm` pinned by digest; same Go 1.26
+  line as the donor baseline with security patches),
   `CGO_ENABLED=0 GOOS=windows GOARCH=amd64 GOAMD64=v1`.
 - **Legacy Windows x64:** Windows 7 SP1, 8, 8.1, Server 2008 R2 SP1, 2012 and
   2012 R2, built with Go 1.20.14 (`golang:1.20.14-bookworm` pinned by digest,
   the last Go release line supporting these systems), same `GOAMD64=v1` flags.
-- **Linux:** amd64 and arm64, built with Go 1.26.6, `CGO_ENABLED=0`.
-- **Module:** declares `go 1.20`; collector tests and cross-builds are verified
-  with both the Go 1.26 toolchain and Go 1.20.14 for the legacy Windows target,
-  plus the pinned CI images above.
+- **Linux:** amd64 and arm64, built with Go 1.26.12, `CGO_ENABLED=0`.
+- **Module:** declares `go 1.20`; unit tests, race/vet, `go mod verify`,
+  Windows-tagged test compilation and cross-builds are verified with both Go
+  1.26.12 and Go 1.20.14 for the legacy Windows target, plus the pinned CI
+  images above. The modern Go 1.26.12 build is also scanned with
+  `govulncheck`.
 
-CI cross-compiles the Windows targets and compiles the Windows-specific tests,
-but does not boot legacy Windows VMs. Target-OS install, service, update and
-rollback runtime checks remain a release gate in stage #225.
+CI cross-compiles all four target artifacts and all Windows-tagged test
+packages with both toolchains, but does not boot target OS VMs. Per TMS #225,
+unavailable real target-OS runtime checks (modern/legacy Windows, arm64 Linux)
+are declared, not confirmed, are not a blocker for the 0.5.0 release decision,
+and become post-release owner practical tests; see
+[`docs/agent-verification.md`](../docs/agent-verification.md).
 
 ## Build, test and artifacts
 
@@ -224,8 +237,11 @@ agent/packaging/windows/build-packages.sh --version 0.5.0 --output dist \
   --legacy dist/mirv-agent-windows-legacy-amd64.exe
 ```
 
-Production signing, embedding into the server image and release publication
-belong to #225; no release is triggered by branch pushes.
+Stage 10 (TMS #225) adds verification/docs/examples; production signing key
+provisioning, embedding signed artifacts into a published server image and
+release publication remain owner-gated steps. Branch pushes never publish a
+release; `.github/workflows/preview-release.yml` stays manual
+(`workflow_dispatch`).
 
 ## Tests
 
@@ -234,9 +250,15 @@ artifacts, packages and runs isolated Linux containers covering signed-manifest
 verification (including a tampered-manifest negative check), binary/DEB/RPM
 install, upgrade, uninstall with credential preserve/revoke, preseed bootstrap
 0600, service account/health/first snapshot, and coexistence with MirvMon
-paths/services. The Windows PowerShell Ed25519 verifier is tested when `pwsh`
+paths/services. It also checks statically that the agent has no inbound
+listener, no MirvMon runtime dependency/import and no MirvMon agent/management
+API namespace. The Windows PowerShell Ed25519 verifier is tested when `pwsh`
 is available; real Windows MSI/EXE/legacy runtime install and rollback remain
-a Windows VM acceptance gate.
+declared, not confirmed, until post-release owner practical tests. The full
+verification matrix is in
+[`docs/agent-verification.md`](../docs/agent-verification.md); configuration
+examples (`examples/config-*.json`, `examples/bootstrap-*.json`) are validated
+by `go test ./...` (`examples/examples_test.go`).
 
 Unit tests cover config permissions (`0600`) and Windows ACL compilation,
 strict JSON decoding plus legacy `queue_limit` acceptance, atomic replacement
@@ -277,7 +299,10 @@ monitoring/probe settings. Required fields include `server_url` (HTTPS origin,
 or loopback HTTP only for development), `agent_id`, `org_id`, `credential`
 (`mirva_` credential), `queue_path`, `config_revision`, `verify_tls` and
 `enabled`. Optional fields: `department_id`, `location_id`, cached `schedule`
-and `log_level` (`debug|info|warn|error`). The removed `queue_limit` field is
+and `log_level` (`debug|info|warn|error`). See
+[`examples/config-linux.json`](examples/config-linux.json),
+[`examples/config-windows.json`](examples/config-windows.json) and
+[`docs/agent-operations.md`](../docs/agent-operations.md). The removed `queue_limit` field is
 accepted on load from existing configuration files (bounded legacy integer
 `1..10000` or `null`), ignored, and never written again; any other unknown
 field is still rejected.

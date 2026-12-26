@@ -1,9 +1,13 @@
 # ADR 0021 — Independent MIRV Agent, protocol v1 and data ownership
 
-Status: proposed for owner approval as stage 1 of TMS #216. Design only: no
-agent code, migrations, API routes, release or production change is included.
-Supersedes the Agent direction in ADR 0009, including the former remote
-activation and MirvMon integration direction. Related tasks: #213, #215, #216.
+Status: accepted by the owner and implemented through TMS stages #216–#225
+(server migrations 035–050 on the current branch, including the `mirv_agent`
+foundation 035–048 and Inventory identity 049–050, agent module, installers,
+admin UI/MCP and stage 10 verification/documentation). This ADR supersedes the Agent direction in
+ADR 0009, including the former remote activation and MirvMon integration
+direction. No 0.5.0 release or production signing key has been published;
+release publication remains an explicit owner gate. Related tasks: #213, #215,
+#216–#225.
 
 ## Owner decisions recorded
 
@@ -12,8 +16,12 @@ activation and MirvMon integration direction. Related tasks: #213, #215, #216.
    8, 8.1, Server 2008 R2 SP1, 2012, 2012 R2; legacy Go 1.20.14 pinned
    toolchain; x64 `GOAMD64=v1`; CI matrix details) is recorded in
    [docs/agent.md §1.1](../agent.md#11-verified-mirvmon-v0102-donor-baseline-sources-and-ci).
-   MIRV's own toolchain and target-OS runtime checks must still be verified
-   before implementation/release.
+   MIRV pins the same legacy toolchain and uses Go 1.26.12 for modern/Linux
+   builds; stage 10 verifies cross-compilation, all Windows-tagged test
+   compilation, dependency/vulnerability scanning and available Linux
+   installer/runtime checks. Real target-OS runtime checks unavailable on
+   tomas are declared, not confirmed, are not a blocker for the 0.5.0 release
+   decision, and are post-release owner practical tests (TMS #225).
 2. Linux amd64 and arm64; installers are DEB, RPM and a universal shell
    script.
 3. Newly discovered devices are candidates by default. Auto-create is an
@@ -240,11 +248,23 @@ unsent data if the host disk is destroyed; backups and restore are required.
 
 - ADR 0009 is superseded; architecture, roadmap and README must not describe a
   shared MirvMon agent, remote activation or MirvMon integration.
-- Implementation is split into separately approved tasks (server schema/API,
+- Implementation was split into separately approved tasks (server schema/API,
   agent module, collectors/import, requests/schedules, signed updates,
-  installers/e2e). No code or migration may ship from this design alone.
-- Before implementation the owner approves ADR 0021, `docs/agent.md`, the
-  JSON Schema/fixtures and the UX prototype. Before release, tests must cover
-  migration upgrade/restore, ACL/cross-tenant negatives, offline queue,
-  matching/conflicts, signed update/rollback, joint installation with
-  MirvMon, and browser UX checks in both themes/locales.
+  installers/e2e, admin UI/MCP, verification/docs). Stage 10 (TMS #225)
+  records the verification matrix and results in
+  [docs/agent-verification.md](../agent-verification.md), operator
+  installation/operations/recovery in
+  [docs/agent-operations.md](../agent-operations.md), and validated examples
+  in [`agent/examples/`](../../agent/examples/README.md).
+- Automated coverage includes migration upgrade/restore, ACL/cross-tenant
+  negatives, offline queue/retry/dedup, matching/conflicts, signed
+  update/rollback, Linux installer/package/script install-upgrade-uninstall
+  and MirvMon path/service coexistence, and browser UX checks in both
+  themes/locales. Real runtime checks on unavailable target OSes (including
+  Windows 7/8/8.1 and Server 2008 R2/2012/2012 R2, modern Windows, and arm64
+  hosts) are declared, not confirmed, and are post-release owner practical
+  tests per TMS #225.
+- Release publication (production Ed25519 signing key provisioning in secret
+  custody, signed artifacts/manifest, embedding public keys/floor and
+  immutable artifacts, tags/images/GitHub release) requires explicit owner
+  approval. No release is published by branch pushes or ordinary CI.

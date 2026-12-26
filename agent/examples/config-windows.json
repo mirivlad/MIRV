@@ -1,0 +1,22 @@
+{
+  "server_url": "https://mirv.example.org",
+  "agent_id": "11111111-1111-4111-8111-111111111111",
+  "org_id": "22222222-2222-4222-8222-222222222222",
+  "credential": "mirva_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+  "queue_path": "C:\\ProgramData\\MIRV\\Agent\\queue.json",
+  "schedule": {
+    "id": "66666666-6666-4666-8666-666666666666",
+    "scope_type": "global",
+    "scope_id": null,
+    "kind": "time",
+    "interval_seconds": null,
+    "time_of_day": "03:00",
+    "timezone": "UTC",
+    "jitter_seconds": 300,
+    "enabled": true
+  },
+  "config_revision": 1,
+  "verify_tls": true,
+  "enabled": true,
+  "log_level": "info"
+}

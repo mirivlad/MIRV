@@ -33,6 +33,7 @@ try{
  await page.locator('#inv-kind').selectOption('pc');
  await page.locator('#inv-inventory_number').fill('UI-123');
  await page.locator('#inv-serial_number').fill('UI-456');
+ await page.locator('#inv-manufacturer').fill('UI manufacturer');
  await page.locator('#inv-supplier').fill('Test supplier');
  await page.locator('#inv-purchased_on').fill('2025-01-02');
  await page.locator('#inv-warranty_until').fill('2028-01-02');
@@ -52,8 +53,8 @@ try{
  assert.ok(id);
  const detail=()=>req('/inventory/assets/'+id);
  let a=await detail();
- assert.equal(a.version,1);assert.equal(a.department_id,dept);assert.equal(a.location_id,room);assert.equal(a.responsible_id,custodian);assert.equal(a.user_id,employee);assert.equal(a.accounting,'written_off');assert.equal(a.condition,'working');assert.equal(a.obsolescence,'obsolete');assert.equal(a.warranty_until,'2028-01-02');
- assert.match(await page.locator('.inv-facts').innerText(),/UI employee/);assert.match(await page.locator('.inv-facts').innerText(),/UI custodian/);
+ assert.equal(a.version,1);assert.equal(a.manufacturer,'UI manufacturer');assert.equal(a.department_id,dept);assert.equal(a.location_id,room);assert.equal(a.responsible_id,custodian);assert.equal(a.user_id,employee);assert.equal(a.accounting,'written_off');assert.equal(a.condition,'working');assert.equal(a.obsolescence,'obsolete');assert.equal(a.warranty_until,'2028-01-02');
+ assert.match(await page.locator('.inv-facts').innerText(),/UI employee/);assert.match(await page.locator('.inv-facts').innerText(),/UI custodian/);assert.match(await page.locator('.inv-facts').innerText(),/UI manufacturer/);
  await page.screenshot({path:'.work/inventory-'+engine+'-detail.png'});
  console.log('PASS '+engine+' live Inventory creation, independent references and states');
  await page.locator('#inv-history').click();await page.locator('.inv-revision').waitFor();assert.equal(await page.locator('.inv-revision').count(),1);

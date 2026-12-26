@@ -326,7 +326,10 @@ preserving punctuation to avoid false matches such as `AB-CD` vs `ABCD`).
 Placeholder values (`To be filled by O.E.M.`, `Default string`, zero/F
 UUID/MAC, `None`, etc.) are dropped. Matching uses strong identifiers only
 (SMBIOS UUID, system/board/chassis/component serials, disk/DIMM/GPU/monitor/
-EDID strong facts) against standalone active Inventory cards; components
+EDID strong facts) against standalone active Inventory cards using the same
+normalized manufacturer and component-type scope as Inventory uniqueness 049
+(known foreign types/manufacturers never match; missing discriminators are
+uncertain and require manual resolution instead of false strong matches); components
 already installed in another host are not auto-reused, preventing cross-host
 false associations. MAC, machine-id, hostname, IP and asset tags remain weak
 candidates that require a manual decision. One strong candidate links
@@ -1195,6 +1198,13 @@ Core tables and invariants:
   multiplicity matching, manual-link precedence/conflict and remove-confirm
   completeness/ignored presence checks. Replaces `primary_inventory` to honor
   `no_reuse` for acceptance of additional serial-less components.
+- **049 `inventory_identity_uniqueness`**: TMS #296. Adds Inventory
+  `manufacturer`, `component_type`, `serial_conflict`, `inventory_conflict`,
+  partial unique indexes and a locking identity trigger; flags legacy
+  duplicates for standard editing; applies the same type/manufacturer
+  compatibility to agent matching, primary intake, suggestion confirmation
+  and serial-less multiplicity groups; blocks removal proposals for disputed
+  cards until conflict resolution.
 - **047 `agent_composition_reconciliation`**: owner clarification 26.12.
   Adds `inventory_suggestions(id, org_id, system_observation_id,
   component_observation_id, operation 'install_asset|move_component|

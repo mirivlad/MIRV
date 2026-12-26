@@ -405,8 +405,8 @@ func mcpAdd[T any](s *identity, server *mcp.Server, name, action, description st
 						return nil, nil, errors.New("request unavailable")
 					case "M0038":
 						return nil, nil, errors.New("rate limited")
-					case "M0011", "M0014", "M0001", "M0025", "M0026", "M0028", "M0029", "23505":
-						return nil, nil, errors.New("revision, state or request-key conflict")
+					case "M0011", "M0014", "M0001", "M0025", "M0026", "M0028", "M0029", "M0040", "M0041", "23505":
+						return nil, nil, errors.New("revision, state, identifier or request-key conflict")
 					case "22023", "22P02", "22008", "22003", "23514", "M0034", "M0035", "M0036":
 						return nil, nil, errors.New("invalid arguments")
 					}

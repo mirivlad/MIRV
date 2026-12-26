@@ -148,6 +148,9 @@ func buildSnapshotObservations(data map[string]any) ([]snapshotObservation, []sn
 		facts["domain"] = domain
 	}
 	factCopy(facts, system, "arch", "firmware_mode", "vendor", "model", "version")
+	if manufacturer := snapshotString(smbios["manufacturer"]); manufacturer != "" {
+		facts["manufacturer"] = manufacturer
+	}
 	if osName := snapshotString(osInfo["name"]); osName != "" {
 		facts["os"] = osName
 	}

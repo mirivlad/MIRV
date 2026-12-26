@@ -445,7 +445,7 @@ assert ul["match_state"]=="unmatched" and len(ul["matches"])==0
 lk=admin("/agents/discovered/"+obs_new["id"]+"/match",200,"POST",{"action":"link_existing","asset_id":asset_created,"version":ul["version"],"request_key":rkey("link")})
 assert lk["match_state"]=="matched"
 # discrepancy: create asset with matching serial ARM-LAB-0001 and different name via MCP/inventory write, then upload new agent1 snapshot
-inv_write=admin("/inventory/write",200,"POST",{"org_id":orgA,"action":"create","version":0,"request_key":rkey("inv") ,"fields":{"name":"Different name","kind":"server","serial_number":"ARM-LAB-0001"}})
+inv_write=admin("/inventory/write",200,"POST",{"org_id":orgA,"action":"create","version":0,"request_key":rkey("inv") ,"fields":{"name":"Different name","kind":"server","manufacturer":"Example ARM","serial_number":"ARM-LAB-0001"}})
 inv_asset=inv_write["id"]
 snap_disc=json.load(open("tests/fixtures/mirv-agent/snapshot-linux-agent.json"))
 snap_disc["agent_id"]=agent1; snap_disc["sample_id"]=str(uuid.uuid4())

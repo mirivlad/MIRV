@@ -29,6 +29,7 @@ echo 'PASS: health, PostgreSQL readiness, build metadata and non-root user'
 printf '{"username":"rootadmin","password":"%s"}' "$MIRV_TEST_ADMIN_PASSWORD" | "${dc[@]}" run --rm --no-deps -T migrate bootstrap
 if printf '{"username":"another","password":"%s"}' "$MIRV_TEST_ADMIN_PASSWORD" | "${dc[@]}" run --rm --no-deps -T migrate bootstrap; then echo 'Second bootstrap unexpectedly succeeded' >&2; exit 1; fi
 source tests/schema-smoke.sh
+source tests/inventory_identity_upgrade.sh
 export MIRV_TEST_BASE="$base"
 python3 tests/identity-smoke.py
 node tests/web-smoke.mjs

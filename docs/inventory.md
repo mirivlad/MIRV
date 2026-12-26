@@ -10,9 +10,14 @@ prototype is retained for design history.
 ## Card and lifecycle
 
 A card needs only an organization, a name and a kind. Kinds: server, pc,
-network, peripheral, vm, software, component. Optional supplier, inventory and
-serial numbers, purchase/warranty dates and notes. No globally unique serial or
-inventory number is assumed; IDs are UUIDs. No password or secret fields.
+network, peripheral, vm, software, component. Optional manufacturer, supplier,
+inventory and serial numbers, purchase/warranty dates and notes. Component
+cards may carry a component type (disk, cpu, memory_module, nic, gpu, monitor,
+peripheral, baseboard, chassis); different component types are never merged
+under generic kind=component. IDs are UUIDs; serial numbers are unique
+within an organization, equipment kind/component type and normalized
+manufacturer, and inventory numbers are unique within an organization.
+Empty values and known placeholders are not identifiers. No password or secret fields.
 
 Four independent optional directory references: department_id, location_id,
 user_id (employee using the equipment), responsible_id (material custodian).
@@ -323,3 +328,24 @@ proposed; additional acceptance never reuses an accounted child). Confirmed
 manual component links take precedence over automatic candidates, survive
 subsequent snapshots and remain attached to install/move proposals for the
 chosen asset, while invalid links surface as explicit conflict.
+
+### Equipment identifier uniqueness (049)
+
+Migration 049 adds explicit `manufacturer` and `component_type` fields and
+enforces shared identity rules on every Inventory write path (manual CRUD,
+import, warehouse extraction, primary inventory from the agent, agent
+suggestion confirmation and transfers). Serial keys use the existing
+type-specific normalizer and normalized manufacturer; inventory numbers are
+normalized organization-wide. Empty and known placeholder values are ignored.
+Partial unique indexes plus a locking database trigger prevent races, return
+`duplicate_serial_number` / `duplicate_inventory_number` conflicts and clear
+when the conflicting value is corrected. Existing duplicate rows are never
+deleted or merged during upgrade: each involved card is marked with
+`serial_conflict` / `inventory_conflict`, shown in the UI, and resolved by
+editing the card through normal Inventory operations. Agent matching uses the
+same type/manufacturer-compatible identifiers, treats missing discriminators
+as uncertain instead of false strong matches, allows manual selection for
+ambiguity, rechecks duplicates on stock/component suggestion confirmation,
+and never proposes dismantling disputed assets before resolution. Equal
+serial-less interchangeable component groups are compared quantitatively
+without requiring an arbitrary individual card choice.

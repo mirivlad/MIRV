@@ -1,7 +1,6 @@
 package update
 
 import (
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -9,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
 	"time"
 
@@ -25,8 +23,6 @@ type applyFixture struct {
 	installed    string
 	staged       string
 	store        Store
-	key          ed25519.PrivateKey
-	verifier     *Ed25519Verifier
 	manifest     protocol.UpdateManifest
 	oldBinary    []byte
 	newBinary    []byte
@@ -50,23 +46,13 @@ func newApplyFixture(t *testing.T) *applyFixture {
 	t.Helper()
 	directory := t.TempDir()
 	artifact := runtime.GOOS + "-" + runtime.GOARCH
-	key := testPrivateKey(7)
-	public := key.Public().(ed25519.PublicKey)
-	verifier, err := NewEd25519Verifier(
-		Keyring{Keys: []VerificationKey{{ID: "key-test", PublicKey: public}}},
-		Policy{MinimumVersion: "0.5.0", Now: func() time.Time { return time.Unix(1000, 0).UTC() }},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
 	oldBinary := []byte("old-installed-binary")
 	newBinary := []byte("new-candidate-binary")
 	manifest := protocol.UpdateManifest{
 		Version: "0.6.0", Artifact: artifact, OS: runtime.GOOS, Arch: runtime.GOARCH,
 		SHA256: sha256Hex(newBinary), Size: int64(len(newBinary)),
-		MinVersion: "0.5.0", KeyID: "key-test",
+		MinVersion: "0.5.0",
 	}
-	manifest = signedManifest(t, key, manifest)
 	queuePath := filepath.Join(directory, "queue.json")
 	if err := os.WriteFile(queuePath, []byte("{}"), 0600); err != nil {
 		t.Fatal(err)
@@ -89,7 +75,7 @@ func newApplyFixture(t *testing.T) *applyFixture {
 	fixture := &applyFixture{
 		t: t, directory: directory, queuePath: queuePath, requestPath: requestPath,
 		installed: installed, staged: staged, store: NewStore(queuePath),
-		key: key, verifier: verifier, manifest: manifest,
+		manifest:  manifest,
 		oldBinary: oldBinary, newBinary: newBinary,
 		installedVer: "0.5.0", candidateVer: "0.6.0", now: time.Unix(1000, 0).UTC(),
 	}
@@ -205,7 +191,7 @@ func TestApplyHandoffInstallsCandidateAndKeepsPreviousBackup(t *testing.T) {
 		beforeRestartState = fixture.state()
 		return replaceExecutable(staged, installed, nil, nil, func() error { return nil }, func() error { return nil }, nil, nil)
 	}
-	if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0, fixture.verifier); err != nil {
+	if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0); err != nil {
 		t.Fatal(err)
 	}
 	if beforeRestartState.State != StateAwaitingRestart {
@@ -223,25 +209,6 @@ func TestApplyHandoffInstallsCandidateAndKeepsPreviousBackup(t *testing.T) {
 	}
 }
 
-func TestApplyHandoffRejectsBadSignatureWithoutTouchingInstall(t *testing.T) {
-	fixture := newApplyFixture(t)
-	fixture.installHooks()
-	bad := fixture.manifest
-	bad.Signature = strings.Repeat("A", 88)
-	fixture.writeHandoff(bad)
-	applyPlatformHook = func(string, string, int, string, string, string, func() error) error {
-		t.Fatal("platform apply called for bad signature")
-		return nil
-	}
-	if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0, fixture.verifier); !errors.Is(err, ErrSignatureInvalid) {
-		t.Fatalf("bad signature error = %v", err)
-	}
-	fixture.expectFailureState(StateFailed, "signature_invalid", true)
-	if _, err := os.Stat(fixture.installed + ".previous"); !os.IsNotExist(err) {
-		t.Fatal("backup created for rejected update")
-	}
-}
-
 func TestApplyHandoffRejectsChecksumSizeAndStagedFileFailuresWithoutTouchingInstall(t *testing.T) {
 	t.Run("checksum mismatch", func(t *testing.T) {
 		fixture := newApplyFixture(t)
@@ -254,7 +221,7 @@ func TestApplyHandoffRejectsChecksumSizeAndStagedFileFailuresWithoutTouchingInst
 			t.Fatal("platform apply called for checksum mismatch")
 			return nil
 		}
-		if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0, fixture.verifier); !errors.Is(err, ErrChecksumMismatch) {
+		if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0); !errors.Is(err, ErrChecksumMismatch) {
 			t.Fatalf("checksum error = %v", err)
 		}
 		fixture.expectFailureState(StateFailed, "checksum_mismatch", true)
@@ -269,7 +236,7 @@ func TestApplyHandoffRejectsChecksumSizeAndStagedFileFailuresWithoutTouchingInst
 		if runtime.GOOS == "windows" {
 			return
 		}
-		if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0, fixture.verifier); err == nil {
+		if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0); err == nil {
 			t.Fatal("unsafe staged permissions accepted")
 		}
 		fixture.expectFailureState(StateFailed, "staged_file_invalid", true)
@@ -282,7 +249,7 @@ func TestApplyHandoffRejectsChecksumSizeAndStagedFileFailuresWithoutTouchingInst
 		if err := os.WriteFile(fixture.staged, oversized, 0700); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0, fixture.verifier); !errors.Is(err, ErrChecksumMismatch) {
+		if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0); !errors.Is(err, ErrChecksumMismatch) {
 			t.Fatalf("oversized staged error = %v", err)
 		}
 		fixture.expectFailureState(StateFailed, "checksum_mismatch", true)
@@ -295,7 +262,7 @@ func TestApplyHandoffRejectsVersionErrorsAndIdentityMismatch(t *testing.T) {
 		fixture.installHooks()
 		fixture.installedVer = "0.7.0"
 		fixture.writeHandoff(fixture.manifest)
-		if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0, fixture.verifier); !errors.Is(err, ErrIdentityMismatch) {
+		if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0); !errors.Is(err, ErrIdentityMismatch) {
 			t.Fatalf("downgrade error = %v", err)
 		}
 		fixture.expectFailureState(StateFailed, "downgrade_refused", true)
@@ -305,34 +272,17 @@ func TestApplyHandoffRejectsVersionErrorsAndIdentityMismatch(t *testing.T) {
 		fixture.installHooks()
 		fixture.installedVer = "0.4.9"
 		fixture.writeHandoff(fixture.manifest)
-		if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0, fixture.verifier); !errors.Is(err, ErrIdentityMismatch) {
+		if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0); !errors.Is(err, ErrIdentityMismatch) {
 			t.Fatalf("min version error = %v", err)
 		}
 		fixture.expectFailureState(StateFailed, "min_version_not_met", true)
-	})
-	t.Run("below security floor", func(t *testing.T) {
-		fixture := newApplyFixture(t)
-		fixture.installHooks()
-		manifest := fixture.manifest
-		manifest.Version = "0.4.5"
-		manifest.MinVersion = "0.4.0"
-		manifest = signedManifest(t, fixture.key, manifest)
-		fixture.manifest = manifest
-		// Recreate state for the modified manifest on a fresh fixture state.
-		_ = os.Remove(fixture.store.Path())
-		fixture.prepareState(StateInstalling)
-		fixture.writeHandoff(manifest)
-		if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0, fixture.verifier); !errors.Is(err, ErrVersionBelowFloor) {
-			t.Fatalf("floor error = %v", err)
-		}
-		fixture.expectFailureState(StateFailed, "version_below_floor", true)
 	})
 	t.Run("candidate identity mismatch", func(t *testing.T) {
 		fixture := newApplyFixture(t)
 		fixture.installHooks()
 		fixture.candidateVer = "0.5.9"
 		fixture.writeHandoff(fixture.manifest)
-		if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0, fixture.verifier); !errors.Is(err, ErrIdentityMismatch) {
+		if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0); !errors.Is(err, ErrIdentityMismatch) {
 			t.Fatalf("identity mismatch error = %v", err)
 		}
 		fixture.expectFailureState(StateFailed, "identity_mismatch", true)
@@ -342,31 +292,21 @@ func TestApplyHandoffRejectsVersionErrorsAndIdentityMismatch(t *testing.T) {
 		fixture.installHooks()
 		fixture.installedErr = errors.New("exec failed")
 		fixture.writeHandoff(fixture.manifest)
-		if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0, fixture.verifier); err == nil {
+		if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0); err == nil {
 			t.Fatal("unavailable installed version accepted")
 		}
 		fixture.expectFailureState(StateFailed, "installed_version_unavailable", true)
 	})
 }
 
-func TestApplyHandoffRejectsInvalidStateAndVerifier(t *testing.T) {
-	t.Run("missing verifier", func(t *testing.T) {
-		fixture := newApplyFixture(t)
-		fixture.installHooks()
-		fixture.writeHandoff(fixture.manifest)
-		if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0, nil); !errors.Is(err, ErrVerificationUnavailable) {
-			t.Fatalf("missing verifier error = %v", err)
-		}
-		fixture.expectFailureState(StateFailed, "signature_verification_unavailable", true)
-	})
+func TestApplyHandoffRejectsInvalidState(t *testing.T) {
 	t.Run("state mismatch", func(t *testing.T) {
 		fixture := newApplyFixture(t)
 		fixture.installHooks()
 		manifest := fixture.manifest
 		manifest.Version = "0.6.1"
-		manifest = signedManifest(t, fixture.key, manifest)
 		fixture.writeHandoff(manifest)
-		if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0, fixture.verifier); !errors.Is(err, ErrIdentityMismatch) {
+		if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0); !errors.Is(err, ErrIdentityMismatch) {
 			t.Fatalf("state mismatch error = %v", err)
 		}
 		fixture.expectFailureState(StateFailed, "update_state_mismatch", true)
@@ -382,7 +322,7 @@ func TestApplyHandoffRejectsInvalidStateAndVerifier(t *testing.T) {
 			t.Fatal(err)
 		}
 		fixture.writeHandoff(fixture.manifest)
-		if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0, fixture.verifier); !errors.Is(err, ErrInvalidTransition) {
+		if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0); !errors.Is(err, ErrInvalidTransition) {
 			t.Fatalf("invalid state error = %v", err)
 		}
 		fixture.expectFailureState(StateFailed, "update_state_invalid", true)
@@ -390,7 +330,7 @@ func TestApplyHandoffRejectsInvalidStateAndVerifier(t *testing.T) {
 	t.Run("platform mismatch", func(t *testing.T) {
 		fixture := newApplyFixture(t)
 		fixture.installHooks()
-		// The signed manifest with another OS cannot be represented with the
+		// The manifest with another OS cannot be represented with the
 		// current host identity; verify rejection before any file change.
 		manifest := fixture.manifest
 		if manifest.OS == "windows" {
@@ -398,14 +338,13 @@ func TestApplyHandoffRejectsInvalidStateAndVerifier(t *testing.T) {
 		} else {
 			manifest.OS = "windows"
 		}
-		manifest = signedManifest(t, fixture.key, manifest)
 		fixture.manifest = manifest
 		if err := os.Remove(fixture.store.Path()); err != nil {
 			t.Fatal(err)
 		}
 		fixture.prepareState(StateInstalling)
 		fixture.writeHandoff(manifest)
-		if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0, fixture.verifier); !errors.Is(err, ErrIdentityMismatch) {
+		if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0); !errors.Is(err, ErrIdentityMismatch) {
 			t.Fatalf("platform mismatch error = %v", err)
 		}
 		fixture.expectFailureState(StateFailed, "platform_mismatch", true)
@@ -460,7 +399,7 @@ func TestApplyHandoffRollsBackOnRestartOrConfirmationFailure(t *testing.T) {
 			fixture.installHooks()
 			fixture.writeHandoff(fixture.manifest)
 			applyPlatformHook = test.hook(fixture)
-			_, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0, fixture.verifier)
+			_, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0)
 			if !errors.Is(err, ErrRolledBack) {
 				t.Fatalf("rollback error = %v, want ErrRolledBack", err)
 			}
@@ -482,7 +421,7 @@ func TestApplyHandoffMarksGenericApplyFailureAsFailed(t *testing.T) {
 	applyPlatformHook = func(string, string, int, string, string, string, func() error) error {
 		return errors.New("service stop failed")
 	}
-	if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0, fixture.verifier); err == nil || errors.Is(err, ErrRolledBack) {
+	if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0); err == nil || errors.Is(err, ErrRolledBack) {
 		t.Fatalf("apply failure error = %v", err)
 	}
 	fixture.expectFailureState(StateFailed, "apply_failed", true)
@@ -574,7 +513,7 @@ func TestApplyHandoffDoesNotReportRollbackCompletedWhenPreviousServiceFails(t *t
 				return errors.New("previous version failed to start")
 			}, func() error { return nil }, nil, nil)
 		}
-		_, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0, fixture.verifier)
+		_, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0)
 		if !errors.Is(err, ErrRollbackFailed) || errors.Is(err, ErrRolledBack) {
 			t.Fatalf("rollback failure error = %v, want ErrRollbackFailed only", err)
 		}
@@ -596,7 +535,7 @@ func TestApplyHandoffDoesNotReportRollbackCompletedWhenPreviousServiceFails(t *t
 				return errors.New("stop target failed")
 			}, func() error { return nil })
 		}
-		_, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0, fixture.verifier)
+		_, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0)
 		if !errors.Is(err, ErrRollbackFailed) || errors.Is(err, ErrRolledBack) {
 			t.Fatalf("rollback failure error = %v, want ErrRollbackFailed only", err)
 		}
@@ -613,7 +552,7 @@ func TestApplyHandoffDoesNotReportRollbackCompletedWhenPreviousServiceFails(t *t
 				nil,
 				func() error { return errors.New("previous version health timeout") })
 		}
-		_, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0, fixture.verifier)
+		_, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0)
 		if !errors.Is(err, ErrRollbackFailed) || errors.Is(err, ErrRolledBack) {
 			t.Fatalf("rollback failure error = %v, want ErrRollbackFailed only", err)
 		}
@@ -731,7 +670,7 @@ func TestApplyHandoffRecoversMissingInstalledBinaryBeforeVersionProbe(t *testing
 			}
 			return replaceExecutable(staged, installed, nil, nil, func() error { return nil }, func() error { return nil }, nil, nil)
 		}
-		if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0, fixture.verifier); err != nil {
+		if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0); err != nil {
 			t.Fatalf("apply after missing installed recovery: %v", err)
 		}
 		if fixture.state().State != StateAwaitingRestart {
@@ -753,7 +692,7 @@ func TestApplyHandoffRecoversMissingInstalledBinaryBeforeVersionProbe(t *testing
 			t.Fatal("platform apply called without installed or backup binary")
 			return nil
 		}
-		if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0, fixture.verifier); err == nil {
+		if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0); err == nil {
 			t.Fatal("missing installed binary accepted")
 		}
 		record := fixture.state()
@@ -789,7 +728,7 @@ func TestApplyHandoffDoesNotRestorePreviousWhenInstalledAlreadyAtTarget(t *testi
 		t.Fatal("platform apply called for already installed target")
 		return nil
 	}
-	if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0, fixture.verifier); err != nil {
+	if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0); err != nil {
 		t.Fatalf("already-at-target apply failed: %v", err)
 	}
 	if fixture.state().State != StateAwaitingRestart {
@@ -819,7 +758,7 @@ func TestApplyHandoffAlreadyAtTargetRejectsInstalledFileChecksumMismatch(t *test
 		return nil
 	}
 	fixture.writeHandoff(fixture.manifest)
-	if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0, fixture.verifier); !errors.Is(err, ErrChecksumMismatch) {
+	if _, err := ApplyHandoff(fixture.requestPath, fixture.installed, 0); !errors.Is(err, ErrChecksumMismatch) {
 		t.Fatalf("installed checksum error = %v, want ErrChecksumMismatch", err)
 	}
 	record := fixture.state()

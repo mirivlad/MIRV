@@ -257,7 +257,7 @@ func (request Request) Validate() error {
 	case "update":
 		allowed := map[string]struct{}{
 			"version": {}, "artifact": {}, "os": {}, "arch": {}, "sha256": {},
-			"size": {}, "min_version": {}, "key_id": {}, "signature": {},
+			"size": {}, "min_version": {},
 		}
 		for key := range fields {
 			if _, ok := allowed[key]; !ok {
@@ -315,16 +315,13 @@ type UpdateManifest struct {
 	SHA256     string `json:"sha256"`
 	Size       int64  `json:"size"`
 	MinVersion string `json:"min_version"`
-	KeyID      string `json:"key_id"`
-	Signature  string `json:"signature"`
 }
 
 // Validate mirrors the server-side fixed update payload validation.
 func (manifest UpdateManifest) Validate() error {
 	if !validText(manifest.Version, 64) || !validText(manifest.Artifact, 255) ||
 		!validText(manifest.OS, 64) || !validText(manifest.Arch, 64) ||
-		!validText(manifest.MinVersion, 64) || !validText(manifest.KeyID, 128) ||
-		!validText(manifest.Signature, 1024) ||
+		!validText(manifest.MinVersion, 64) ||
 		!checksumPattern.MatchString(manifest.SHA256) ||
 		manifest.Size < 1 || manifest.Size > 128*1024*1024 {
 		return ErrInvalidUpdate

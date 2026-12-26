@@ -367,7 +367,7 @@ diag_req=admin("/agents/"+agent1+"/requests",200,"POST",{"kind":"diagnostics","p
 rid=diag_req["request_id"]
 assert diag_req["id"]==rid and diag_req["state"]=="pending" and diag_req["request_id"]==rid
 # invalid update without release
-expect("/api/v1/agents/"+agent1+"/requests",409,"POST",{"kind":"update","payload":{"version":"1.0.0","artifact":"mirv-agent-linux-amd64","os":"linux","arch":"amd64","sha256":"0"*64,"size":10,"min_version":"1.0.0","key_id":"k","signature":"s"},"request_key":rkey("upd")},csrf=True,error="lifecycle_conflict")
+expect("/api/v1/agents/"+agent1+"/requests",409,"POST",{"kind":"update","payload":{"version":"1.0.0","artifact":"mirv-agent-linux-amd64","os":"linux","arch":"amd64","sha256":"0"*64,"size":10,"min_version":"1.0.0"},"request_key":rkey("upd")},csrf=True,error="lifecycle_conflict")
 # invalid payload for diagnostics
 expect("/api/v1/agents/"+agent1+"/requests",400,"POST",{"kind":"diagnostics","payload":{"checks":["evil"]},"request_key":rkey("reqbad")},csrf=True,error="invalid_input")
 # newer pending request of same kind cancels older pending one

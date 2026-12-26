@@ -476,9 +476,14 @@ func TestAgentArtifactsAndScripts(t *testing.T) {
 	if !bytes.Contains(sh, []byte("--key")) || !bytes.Contains(ps, []byte("$Key")) {
 		t.Fatal("install scripts do not accept a one-time key")
 	}
-	if !bytes.Contains(sh, []byte("openssl pkeyutl -verify")) || !bytes.Contains(ps, []byte("Verify-Ed25519")) ||
-		!bytes.Contains(sh, []byte("mirv-agent-update-manifest-v1")) || !bytes.Contains(ps, []byte("mirv-agent-update-manifest-v1")) {
-		t.Fatal("install scripts do not verify the trusted manifest signature")
+	if bytes.Contains(sh, []byte("openssl pkeyutl -verify")) || bytes.Contains(ps, []byte("Verify-Ed25519")) ||
+		bytes.Contains(sh, []byte("MIRV_AGENT_TRUSTED_KEYS")) || bytes.Contains(ps, []byte("$trustedKeys")) ||
+		bytes.Contains(sh, []byte("key_id")) || bytes.Contains(ps, []byte("key_id")) {
+		t.Fatal("install scripts still require publisher signing keys")
+	}
+	if !bytes.Contains(sh, []byte("artifact SHA-256 verification failed")) ||
+		!bytes.Contains(ps, []byte("artifact SHA-256 verification failed")) {
+		t.Fatal("install scripts do not verify the downloaded artifact SHA-256")
 	}
 	if bytes.Contains(sh, []byte("[Unit]")) || bytes.Contains(sh, []byte("BEGIN INIT INFO")) ||
 		bytes.Contains(ps, []byte("[Unit]")) {
@@ -508,7 +513,7 @@ func TestAgentArtifactsAndScripts(t *testing.T) {
 	badRoot := fstest.MapFS{
 		"1.0.0/agent.bin": {Data: []byte("different")},
 		"manifest.json": {Data: []byte(`{"schema_version":1,"releases":[{"version":"1.0.0","artifact":"agent.bin","os":"linux","arch":"amd64","sha256":"` +
-			hex.EncodeToString(digest[:]) + `","size":7,"min_version":"1.0.0","key_id":"k1","signature":"sig","published_at":"2026-01-01T00:00:00Z"}]}`)},
+			hex.EncodeToString(digest[:]) + `","size":7,"min_version":"1.0.0","published_at":"2026-01-01T00:00:00Z"}]}`)},
 	}
 	resetAgentArtifactsForTest(badRoot)
 	if _, err := loadAgentArtifacts(); err == nil {

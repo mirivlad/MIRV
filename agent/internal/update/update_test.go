@@ -25,7 +25,7 @@ func testManifest(payload []byte) protocol.UpdateManifest {
 	return protocol.UpdateManifest{
 		Version: "0.6.0", Artifact: "linux-amd64", OS: "linux", Arch: "amd64",
 		SHA256: hex.EncodeToString(digest[:]), Size: int64(len(payload)),
-		MinVersion: "0.5.0", KeyID: "test-key", Signature: "test-signature",
+		MinVersion: "0.5.0",
 	}
 }
 
@@ -200,7 +200,7 @@ func TestDownloaderRejectsInterruptedOversizedAndShortDownloadsWithoutTouchingEx
 	}
 }
 
-func TestManagerFailsClosedWithoutVerifierAndRunsWithInjectedVerifier(t *testing.T) {
+func TestManagerProcessesManifestAndReconcilesRestart(t *testing.T) {
 	payload := []byte("binary")
 	manifest := testManifest(payload)
 	request := protocol.Request{
@@ -214,16 +214,7 @@ func TestManagerFailsClosedWithoutVerifierAndRunsWithInjectedVerifier(t *testing
 		Store: store, Downloader: Downloader{Client: fakeArtifactClient{payload: payload}},
 		InstalledVersion: "0.5.0", Artifact: "linux-amd64", OS: "linux", Arch: "amd64", Now: now,
 	}
-	result, err := manager.Process(context.Background(), request)
-	if err != nil || result.Outcome != "failed" || result.DetailCode != "signature_verification_unavailable" {
-		t.Fatalf("unverified update result = %+v, err = %v", result, err)
-	}
-	if _, err := store.Read(); !os.IsNotExist(err) {
-		t.Fatal("update state created for rejected unverified update")
-	}
-
 	applied := false
-	manager.Verifier = VerifierFunc(func(protocol.UpdateManifest) error { return nil })
 	manager.Apply = func(_ context.Context, _ string, _ protocol.UpdateManifest, staged string) error {
 		applied = true
 		if _, err := os.Stat(staged); err != nil {
@@ -231,7 +222,7 @@ func TestManagerFailsClosedWithoutVerifierAndRunsWithInjectedVerifier(t *testing
 		}
 		return nil
 	}
-	result, err = manager.Process(context.Background(), request)
+	result, err := manager.Process(context.Background(), request)
 	if err != nil || !result.IsPending() || result.Outcome != OutcomeAwaitingRestart || result.DetailCode != "restart_pending" || !applied {
 		t.Fatalf("applied update result = %+v, err = %v, applied = %v", result, err, applied)
 	}
@@ -272,7 +263,6 @@ func TestManagerRestartMismatchIsDiagnosedAndRetryable(t *testing.T) {
 	now := func() time.Time { return time.Unix(0, 0).UTC() }
 	manager := Manager{
 		Store: store, Downloader: Downloader{Client: fakeArtifactClient{payload: payload}},
-		Verifier:         VerifierFunc(func(protocol.UpdateManifest) error { return nil }),
 		Apply:            func(context.Context, string, protocol.UpdateManifest, string) error { return nil },
 		InstalledVersion: "0.5.0", Artifact: "linux-amd64", OS: "linux", Arch: "amd64", Now: now,
 	}
@@ -311,14 +301,13 @@ func TestManagerRestartMismatchIsDiagnosedAndRetryable(t *testing.T) {
 	}
 }
 
-func TestManagerRejectsPlatformArtifactVersionAndSignatureFailures(t *testing.T) {
+func TestManagerRejectsPlatformArtifactVersionFailures(t *testing.T) {
 	payload := []byte("binary")
 	manifest := testManifest(payload)
 	request := protocol.Request{RequestID: testRequestID, Kind: "update", Reason: "manual", Payload: mustJSON(t, manifest)}
 	base := Manager{
 		Store: NewStore(filepath.Join(t.TempDir(), "queue.json")), InstalledVersion: "0.5.0",
 		Artifact: "linux-amd64", OS: "linux", Arch: "amd64",
-		Verifier: VerifierFunc(func(protocol.UpdateManifest) error { return nil }),
 	}
 	cases := []struct {
 		name   string
@@ -329,9 +318,6 @@ func TestManagerRejectsPlatformArtifactVersionAndSignatureFailures(t *testing.T)
 		{"artifact", func(m *Manager, _ *protocol.Request) { m.Artifact = "windows-amd64" }, "artifact_mismatch"},
 		{"downgrade", func(m *Manager, _ *protocol.Request) { m.InstalledVersion = "0.7.0" }, "downgrade_refused"},
 		{"min version", func(m *Manager, _ *protocol.Request) { m.InstalledVersion = "0.4.0" }, "min_version_not_met"},
-		{"signature", func(m *Manager, _ *protocol.Request) {
-			m.Verifier = VerifierFunc(func(protocol.UpdateManifest) error { return ErrSignatureInvalid })
-		}, "signature_invalid"},
 		{"invalid request", func(_ *Manager, c *protocol.Request) { c.Kind = "inventory" }, ""},
 	}
 	for _, test := range cases {
@@ -382,7 +368,6 @@ func TestManagerRollbackReportsActualVersion(t *testing.T) {
 	manager := Manager{
 		Store:      NewStore(filepath.Join(t.TempDir(), "queue.json")),
 		Downloader: Downloader{Client: fakeArtifactClient{payload: payload}},
-		Verifier:   VerifierFunc(func(protocol.UpdateManifest) error { return nil }),
 		Apply: func(context.Context, string, protocol.UpdateManifest, string) error {
 			return ErrRolledBack
 		},
@@ -483,7 +468,7 @@ func TestUpdateManagerDoesNotHideStateCommitWarnings(t *testing.T) {
 		return nil
 	}
 	manager := Manager{
-		Store: store, Verifier: VerifierFunc(func(protocol.UpdateManifest) error { return nil }),
+		Store:            store,
 		Downloader:       Downloader{Client: fakeArtifactClient{payload: []byte("binary")}},
 		Apply:            func(context.Context, string, protocol.UpdateManifest, string) error { return nil },
 		InstalledVersion: "0.5.0", Artifact: "linux-amd64", OS: "linux", Arch: "amd64",
@@ -511,7 +496,7 @@ func TestUpdateManagerDoesNotHideStateCommitWarnings(t *testing.T) {
 		return nil
 	}
 	failManager := Manager{
-		Store: failStore, Verifier: VerifierFunc(func(protocol.UpdateManifest) error { return nil }),
+		Store:            failStore,
 		InstalledVersion: "0.5.0", Artifact: "linux-amd64", OS: "linux", Arch: "amd64",
 		Now: func() time.Time { return time.Unix(0, 0).UTC() },
 	}

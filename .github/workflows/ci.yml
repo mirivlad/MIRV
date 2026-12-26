@@ -205,10 +205,12 @@ jobs:
       - name: Installer build, signature, package and coexistence smoke
         run: ./tests/agent-installer-smoke.sh
   agent-release:
-    name: Agent release signing and image embedding smoke
+    name: Agent release build, serving and install smoke
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - name: Release signing, exact image catalog and negative checks
+      - name: Unsigned catalog migration compatibility
+        run: ./tests/agent-unsigned-upgrade-smoke.sh
+      - name: Unsigned catalog build, exact image serving, install and negatives
         run: ./tests/agent-release-smoke.sh

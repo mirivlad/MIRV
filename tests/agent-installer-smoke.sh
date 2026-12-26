@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 repo=$PWD
 work=".work/agent-installer-smoke-$$"
 rm -rf "$work"
-mkdir -p "$work/bin" "$work/e2e" "$work/artifacts/0.5.0" "$work/packages" "$work/packages-051" "$work/winpkgs" "$work/winbin" "$work/telemetry"
+mkdir -p "$work/bin" "$work/e2e" "$work/artifacts/0.5.0" "$work/artifacts-update/0.5.0" "$work/artifacts-update/0.5.1" "$work/packages" "$work/packages-051" "$work/winpkgs" "$work/winbin" "$work/telemetry"
 containers=()
 cleanup() {
   for name in "${containers[@]}"; do docker rm -f "$name" >/dev/null 2>&1 || true; done
@@ -51,39 +51,33 @@ grep -q 'SetErrorLevel \$0' agent/packaging/windows/installer.nsi ||
   fail "NSIS uninstaller does not propagate failure exit code"
 pass "static script, atomic replacement, MSI failure and no-listener checks"
 
-# Build offline signing tool.
-docker run --rm -u "$uid_host:$gid_host" \
-  -e HOME=/work/.work -e GOCACHE=/work/.work/gocache -e GOMODCACHE=/work/.work/gomodcache \
-  -v "$repo:/work" -w /work/agent "$AGENT_IMAGE" sh -ec \
-  "go build -trimpath -buildvcs=false -o /work/$work/bin/mirv-agentsign ./cmd/mirv-agentsign"
-
-sign="$repo/$work/bin/mirv-agentsign"
-"$sign" keygen --key-id test-key --private-key "$repo/$work/e2e/test.key" > "$repo/$work/e2e/keyring.json"
-pub=$(sed -n 's/.*"public_key":"\([^"]*\)".*/\1/p' "$repo/$work/e2e/keyring.json")
-keyring_json='[{"key_id":"test-key","public_key":"'"$pub"'"}]'
+# Build unsigned test agent binaries.
 cat > "$repo/$work/e2e/build-agent.sh" <<'BUILDSCRIPT'
 #!/bin/sh
 set -eu
 [ -z "${GOAMD64:-}" ] || export GOAMD64
 CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -buildvcs=false \
-  -ldflags "-s -w -X github.com/mirivlad/MIRV/agent/internal/buildinfo.Version=0.5.0 -X github.com/mirivlad/MIRV/agent/internal/buildinfo.Commit=test -X github.com/mirivlad/MIRV/agent/internal/buildinfo.BuildTime=2026-12-25T00:00:00Z -X github.com/mirivlad/MIRV/agent/internal/buildinfo.Artifact=$ARTIFACT -X 'github.com/mirivlad/MIRV/agent/internal/update.embeddedPublicKeysOverride=$KEYRING_JSON' -X 'github.com/mirivlad/MIRV/agent/internal/update.embeddedMinimumVersionOverride=0.5.0'" \
+  -ldflags "-s -w -X github.com/mirivlad/MIRV/agent/internal/buildinfo.Version=${VERSION} -X github.com/mirivlad/MIRV/agent/internal/buildinfo.Commit=test -X github.com/mirivlad/MIRV/agent/internal/buildinfo.BuildTime=2026-12-25T00:00:00Z -X github.com/mirivlad/MIRV/agent/internal/buildinfo.Artifact=$ARTIFACT" \
   -o "$OUTPUT" ./cmd/mirv-agent
 BUILDSCRIPT
 chmod 0755 "$repo/$work/e2e/build-agent.sh"
 
 build_agent() {
   image=$1 goos=$2 goarch=$3 goamd64=$4 artifact=$5 output=$6
+  version=${7:-0.5.0}
   docker run --rm -u "$uid_host:$gid_host" \
     -e HOME=/work/.work -e GOCACHE=/work/.work/gocache -e GOMODCACHE=/work/.work/gomodcache \
-    -e KEYRING_JSON="$keyring_json" -e GOOS="$goos" -e GOARCH="$goarch" -e GOAMD64="$goamd64" -e ARTIFACT="$artifact" \
-    -e OUTPUT="/work/$work/$output" \
+    -e GOOS="$goos" -e GOARCH="$goarch" -e GOAMD64="$goamd64" -e ARTIFACT="$artifact" \
+    -e VERSION="$version" -e OUTPUT="/work/$work/$output" \
     -v "$repo:/work" -w /work/agent "$image" sh "/work/$work/e2e/build-agent.sh"
 }
 
-build_agent "$AGENT_IMAGE" linux amd64 "" mirv-agent-linux-amd64 artifacts/0.5.0/mirv-agent-linux-amd64
-build_agent "$AGENT_IMAGE" linux arm64 "" mirv-agent-linux-arm64 winbin/mirv-agent-linux-arm64
-build_agent "$AGENT_IMAGE" windows amd64 v1 windows-amd64 winbin/mirv-agent-windows-amd64.exe
-build_agent "$AGENT_LEGACY_IMAGE" windows amd64 v1 windows-legacy-amd64 winbin/mirv-agent-windows-legacy-amd64.exe
+build_agent "$AGENT_IMAGE" linux amd64 "" mirv-agent-linux-amd64 artifacts/0.5.0/mirv-agent-linux-amd64 0.5.0
+build_agent "$AGENT_IMAGE" linux arm64 "" mirv-agent-linux-arm64 winbin/mirv-agent-linux-arm64 0.5.0
+build_agent "$AGENT_IMAGE" windows amd64 v1 windows-amd64 winbin/mirv-agent-windows-amd64.exe 0.5.0
+build_agent "$AGENT_LEGACY_IMAGE" windows amd64 v1 windows-legacy-amd64 winbin/mirv-agent-windows-legacy-amd64.exe 0.5.0
+build_agent "$AGENT_IMAGE" linux amd64 "" mirv-agent-linux-amd64 artifacts-update/0.5.0/mirv-agent-linux-amd64 0.5.0
+build_agent "$AGENT_IMAGE" linux amd64 "" mirv-agent-linux-amd64 artifacts-update/0.5.1/mirv-agent-linux-amd64 0.5.1
 pass "agent test binaries built (linux amd64/arm64, windows modern/legacy)"
 
 # Build packages in a root container, then drop privileges so outputs stay owned by the caller.
@@ -141,77 +135,93 @@ for file in \
 done
 pass "Linux DEB/RPM and Windows EXE/MSI packages built"
 
-# Copy artifact names served by the fake API and sign each one.
+# Copy artifacts served by the fake API and write unsigned manifests.
 cp "$repo/$work/packages/mirv-agent_0.5.0_amd64.deb" "$repo/$work/artifacts/0.5.0/"
 cp "$repo/$work/packages/mirv-agent-0.5.0-1.x86_64.rpm" "$repo/$work/artifacts/0.5.0/"
-sign_artifact() {
-  file=$1 artifact=$2 os=$3 arch=$4 out=$5
-  "$sign" sign --private-key "$repo/$work/e2e/test.key" --key-id test-key \
-    --artifact-file "$repo/$file" --artifact "$artifact" --version 0.5.0 --os "$os" --arch "$arch" \
-    --min-version 0.5.0 --published-at 2026-01-01T00:00:00Z > "$repo/$out"
-}
-sign_artifact "$work/artifacts/0.5.0/mirv-agent-linux-amd64" mirv-agent-linux-amd64 linux amd64 "$work/e2e/release-bin.json"
-sign_artifact "$work/artifacts/0.5.0/mirv-agent_0.5.0_amd64.deb" mirv-agent_0.5.0_amd64.deb linux amd64 "$work/e2e/release-deb.json"
-sign_artifact "$work/artifacts/0.5.0/mirv-agent-0.5.0-1.x86_64.rpm" mirv-agent-0.5.0-1.x86_64.rpm linux amd64 "$work/e2e/release-rpm.json"
-sign_artifact "$work/winpkgs/mirv-agent-setup-0.5.0-x64.exe" mirv-agent-setup-0.5.0-x64.exe windows amd64 "$work/e2e/release-exe.json"
-sign_artifact "$work/winpkgs/mirv-agent-0.5.0-x64.msi" mirv-agent-0.5.0-x64.msi windows amd64 "$work/e2e/release-msi.json"
-python3 - "$repo/$work/e2e" "$repo/$work/artifacts/manifest.json" <<'PY'
-import json, os, sys
-root, output = sys.argv[1], sys.argv[2]
-releases = [json.load(open(os.path.join(root, name))) for name in
-            ("release-bin.json", "release-deb.json", "release-rpm.json", "release-exe.json", "release-msi.json")]
-json.dump({"schema_version": 1, "releases": releases}, open(output, "w"), separators=(",", ":"))
-PY
-cp -r "$repo/$work/artifacts" "$repo/$work/bad-artifacts"
-python3 - "$repo/$work/bad-artifacts/manifest.json" <<'PY'
-import json, sys
-path = sys.argv[1]
-data = json.load(open(path))
-for release in data["releases"]:
-    sig = release["signature"]
-    pos = 10
-    replacement = "A" if sig[pos] != "A" else "B"
-    release["signature"] = sig[:pos] + replacement + sig[pos + 1:]
-json.dump(data, open(path, "w"), separators=(",", ":"))
-PY
+cp "$repo/$work/winpkgs/mirv-agent-setup-0.5.0-x64.exe" "$repo/$work/artifacts/0.5.0/"
+cp "$repo/$work/winpkgs/mirv-agent-0.5.0-x64.msi" "$repo/$work/artifacts/0.5.0/"
+cp "$repo/$work/artifacts/0.5.0/"* "$repo/$work/artifacts-update/0.5.0/"
+python3 - "$repo/$work" <<'PYTEST'
+import hashlib, json, os, shutil, sys
+work = sys.argv[1]
+def entry(root, version, artifact, os_name, arch, min_version="0.5.0", published="2026-01-01T00:00:00Z"):
+    data = open(os.path.join(root, version, artifact), "rb").read()
+    return {"version": version, "artifact": artifact, "os": os_name, "arch": arch,
+            "sha256": hashlib.sha256(data).hexdigest(), "size": len(data),
+            "min_version": min_version, "published_at": published}
+artifacts = os.path.join(work, "artifacts")
+releases = [
+    entry(artifacts, "0.5.0", "mirv-agent-linux-amd64", "linux", "amd64"),
+    entry(artifacts, "0.5.0", "mirv-agent_0.5.0_amd64.deb", "linux", "amd64"),
+    entry(artifacts, "0.5.0", "mirv-agent-0.5.0-1.x86_64.rpm", "linux", "amd64"),
+    entry(artifacts, "0.5.0", "mirv-agent-setup-0.5.0-x64.exe", "windows", "amd64"),
+    entry(artifacts, "0.5.0", "mirv-agent-0.5.0-x64.msi", "windows", "amd64"),
+]
+with open(os.path.join(artifacts, "manifest.json"), "w", encoding="utf-8") as handle:
+    json.dump({"schema_version": 1, "releases": releases}, handle, separators=(",", ":"))
 
-sed "s/mirv-agent-2026-01/test-key/; s#qoDi6R+CA8+RUxiRGx3XFOcNhPFxTq/SCOhKGyrqE7k=#$pub#" \
-  cmd/mirv/agent_artifacts/install.sh > "$repo/$work/e2e/install-test.sh"
-sed "s/mirv-agent-2026-01/test-key/; s#qoDi6R+CA8+RUxiRGx3XFOcNhPFxTq/SCOhKGyrqE7k=#$pub#" \
-  cmd/mirv/agent_artifacts/install.ps1 > "$repo/$work/e2e/install-test.ps1"
+bad = os.path.join(work, "bad-artifacts")
+shutil.copytree(artifacts, bad)
+bad_manifest = os.path.join(bad, "manifest.json")
+data = json.load(open(bad_manifest, encoding="utf-8"))
+data["releases"][0]["sha256"] = "0" * 64
+json.dump(data, open(bad_manifest, "w", encoding="utf-8"), separators=(",", ":"))
+
+malformed = os.path.join(work, "malformed-artifacts")
+shutil.copytree(artifacts, malformed)
+malformed_manifest = os.path.join(malformed, "manifest.json")
+data = json.load(open(malformed_manifest, encoding="utf-8"))
+del data["releases"][0]["sha256"]
+json.dump(data, open(malformed_manifest, "w", encoding="utf-8"), separators=(",", ":"))
+
+update = os.path.join(work, "artifacts-update")
+update_releases = [entry(update, "0.5.0", "mirv-agent-linux-amd64", "linux", "amd64")]
+update_releases.append(entry(update, "0.5.1", "mirv-agent-linux-amd64", "linux", "amd64",
+                             min_version="0.5.0", published="2026-01-02T00:00:00Z"))
+with open(os.path.join(update, "manifest.json"), "w", encoding="utf-8") as handle:
+    json.dump({"schema_version": 1, "releases": update_releases}, handle, separators=(",", ":"))
+bad_update = os.path.join(work, "artifacts-update-bad")
+shutil.copytree(update, bad_update)
+bad_update_manifest = os.path.join(bad_update, "manifest.json")
+bad_update_data = json.load(open(bad_update_manifest, encoding="utf-8"))
+bad_update_data["releases"][1]["sha256"] = "0" * 64
+json.dump(bad_update_data, open(bad_update_manifest, "w", encoding="utf-8"), separators=(",", ":"))
+PYTEST
+
+cp cmd/mirv/agent_artifacts/install.sh "$repo/$work/e2e/install-test.sh"
+cp cmd/mirv/agent_artifacts/install.ps1 "$repo/$work/e2e/install-test.ps1"
 chmod 0755 "$repo/$work/e2e/install-test.sh"
 
-# PowerShell verifier check when pwsh is available (CI ubuntu-latest provides it).
+# PowerShell parse and platform selection check when pwsh is available.
 if command -v pwsh >/dev/null 2>&1; then
-  python3 - "$repo/$work/e2e/install-test.ps1" "$repo/$work/e2e/release-bin.json" "$repo/$work/e2e/ps-test.ps1" <<'PY'
+  python3 - "$repo/$work/e2e/install-test.ps1" "$repo/$work/artifacts/manifest.json" "$repo/$work/e2e/ps-test.ps1" <<'PYTEST'
 import sys
-source = open(sys.argv[1]).read()
+source = open(sys.argv[1], encoding="utf-8").read()
 start = source.index("Set-StrictMode")
 end = source.index("if ($Uninstall)")
-ps = source[start:end] + """
-$release = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot "release-bin.json") | ConvertFrom-Json
-Verify-ManifestRelease $release
+ps = source[start:end] + f"""
+$manifest = Get-Content -Raw -LiteralPath '{sys.argv[2]}' | ConvertFrom-Json
+$modern = Get-Release $manifest.releases "exe" "amd64" $false
+$legacy = Get-Release $manifest.releases "exe" "amd64" $true
+if ($null -eq $modern -or [string]$modern.artifact -notlike "mirv-agent-setup-*.exe") {{ Fail "modern EXE not selected" }}
+if ($null -eq $legacy -or [string]$legacy.artifact -notlike "mirv-agent-setup-*.exe") {{ Fail "legacy EXE not selected" }}
 Write-Output "PS_VALID_OK"
-$bad = $release.PSObject.Copy()
-$bad.version = "9.9.9"
-try { Verify-ManifestRelease $bad; Write-Output "PS_BAD_ACCEPTED"; exit 1 } catch { Write-Output "PS_BAD_REJECTED" }
 """
-open(sys.argv[3], "w").write(ps)
-PY
+open(sys.argv[3], "w", encoding="utf-8").write(ps)
+PYTEST
   ps_out=$(cd "$repo" && pwsh -NoLogo -NoProfile -Command "
     \$errors = \$null; \$tokens = \$null
     [System.Management.Automation.Language.Parser]::ParseFile('$repo/$work/e2e/install-test.ps1', [ref]\$tokens, [ref]\$errors) | Out-Null
     if (\$errors.Count -gt 0) { exit 1 }
     & '$repo/$work/e2e/ps-test.ps1'
-  " 2>&1) || fail "PowerShell signature verifier failed: $ps_out"
-  echo "$ps_out" | grep -q PS_VALID_OK || fail "PowerShell verifier did not accept valid manifest"
-  echo "$ps_out" | grep -q PS_BAD_REJECTED || fail "PowerShell verifier did not reject tampered manifest"
-  pass "PowerShell script parses and verifies Ed25519 manifest signatures"
+  " 2>&1) || fail "PowerShell installer check failed: $ps_out"
+  echo "$ps_out" | grep -q PS_VALID_OK || fail "PowerShell installer selection check failed"
+  pass "PowerShell script parses and selects unsigned installer catalog"
 else
-  echo "SKIP: pwsh not installed; PowerShell signature verifier check skipped"
+  echo "SKIP: pwsh not installed; PowerShell installer check skipped"
 fi
 
-# Binary installer container: negative signature, install/upgrade/uninstall and MirvMon coexistence.
+# Binary installer container: negative artifact checks, install/upgrade/uninstall and MirvMon coexistence.
 name="mirv-installer-bin-$$"
 containers+=("$name")
 cat > "$repo/$work/e2e/binary-test.sh" <<'CONTAINER'
@@ -235,20 +245,35 @@ chmod 0600 /etc/mirvmon-agent/config.json
 /opt/mirvmon-agent/mirvmon-agent >/tmp/mirvmon.log 2>&1 &
 MIRVMON_PID=$!
 
-# Tampered manifest must fail before any artifact download or execution.
-python3 /work/tests/mirv-agent-fake-server.py --artifacts "$W/bad-artifacts" --port-file /tmp/badport >/tmp/fake-bad.log 2>&1 &
+# Malformed manifest must fail before any artifact download or execution.
+python3 /work/tests/mirv-agent-fake-server.py --artifacts "$W/malformed-artifacts" --port-file /tmp/malformedport >/tmp/fake-malformed.log 2>&1 &
 BAD=$!
-for i in $(seq 1 50); do [ -s /tmp/badport ] && break; sleep 0.1; done
-BADPORT=$(cat /tmp/badport)
-if sh "$W/e2e/install-test.sh" --url "http://127.0.0.1:$BADPORT" --key "$KEY" --format binary >/tmp/bad-install.log 2>&1; then
-  echo "tampered manifest was accepted" >&2; exit 1
+for i in $(seq 1 50); do [ -s /tmp/malformedport ] && break; sleep 0.1; done
+BADPORT=$(cat /tmp/malformedport)
+if sh "$W/e2e/install-test.sh" --url "http://127.0.0.1:$BADPORT" --key "$KEY" --format binary >/tmp/malformed-install.log 2>&1; then
+  echo "malformed manifest was accepted" >&2; exit 1
 fi
 BAD_STATE=$(curl -fsS "http://127.0.0.1:$BADPORT/__state")
 echo "$BAD_STATE" | grep -q '"manifest_downloads": 1'
 echo "$BAD_STATE" | grep -q '"artifact_downloads": 0'
 echo "$BAD_STATE" | grep -q '"enroll": 0'
 kill $BAD || true
-echo "negative signature check passed"
+
+# Artifact checksum mismatch must fail before execution or enrollment.
+python3 /work/tests/mirv-agent-fake-server.py --artifacts "$W/bad-artifacts" --port-file /tmp/badport >/tmp/fake-bad.log 2>&1 &
+BAD=$!
+for i in $(seq 1 50); do [ -s /tmp/badport ] && break; sleep 0.1; done
+BADPORT=$(cat /tmp/badport)
+if sh "$W/e2e/install-test.sh" --url "http://127.0.0.1:$BADPORT" --key "$KEY" --format binary >/tmp/bad-install.log 2>&1; then
+  echo "checksum-mismatched artifact was accepted" >&2; exit 1
+fi
+BAD_STATE=$(curl -fsS "http://127.0.0.1:$BADPORT/__state")
+echo "$BAD_STATE" | grep -q '"manifest_downloads": 1'
+echo "$BAD_STATE" | grep -q '"artifact_downloads": 1'
+echo "$BAD_STATE" | grep -q '"enroll": 0'
+[ ! -e /opt/mirv-agent/mirv-agent ]
+kill $BAD || true
+echo "negative manifest/checksum checks passed"
 
 python3 /work/tests/mirv-agent-fake-server.py --artifacts "$W/artifacts" --port-file /tmp/port >/tmp/fake.log 2>&1 &
 FAKE=$!
@@ -302,7 +327,104 @@ if ! docker run --rm -u 0:0 --name "$name" -e WORKDIR="$work" -v "$repo:/work" -
   fail "binary installer e2e failed"
 fi
 grep -q "binary installer e2e passed" "$repo/$work/e2e/binary.log" || fail "binary installer e2e incomplete"
-pass "binary installer e2e (signature negative, install/upgrade/uninstall, coexistence)"
+pass "binary installer e2e (negative checks, install/upgrade/uninstall, coexistence)"
+
+# Update container: unsigned manifest update from the configured server.
+name="mirv-installer-update-$$"
+containers+=("$name")
+cat > "$repo/$work/e2e/update-test.sh" <<'CONTAINER'
+set -eu
+apt-get update -qq >/dev/null
+apt-get install -y -qq --no-install-recommends curl python3 ca-certificates passwd init-system-helpers procps dpkg >/dev/null
+W="/work/WORKDIR"
+python3 /work/tests/mirv-agent-fake-server.py --artifacts "$W/artifacts-update" --port-file /tmp/port \
+  --update-version 0.5.1 --update-artifact mirv-agent-linux-amd64 >/tmp/fake.log 2>&1 &
+FAKE=$!
+for i in $(seq 1 50); do [ -s /tmp/port ] && break; sleep 0.1; done
+PORT=$(cat /tmp/port)
+KEY=mirvk_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+sh "$W/e2e/install-test.sh" --url "http://127.0.0.1:$PORT" --key "$KEY" --format binary >/tmp/install.log
+for i in $(seq 1 60); do
+  STATE=$(curl -fsS "http://127.0.0.1:$PORT/__state")
+  echo "$STATE" | grep -q '"snapshots": 1' && break
+  sleep 0.5
+done
+echo "$STATE" | grep -q '"snapshots": 1'
+CRED_BEFORE=$(grep -o 'mirva_[A-Za-z0-9_-]*' /etc/mirv-agent/config.json | head -n 1)
+AGENT_BEFORE=$(grep -o '"agent_id":"[^"]*"' /etc/mirv-agent/config.json | head -n 1)
+[ "$(/opt/mirv-agent/mirv-agent version | awk '{print $1}')" = "0.5.0" ]
+for i in $(seq 1 160); do
+  STATE=$(curl -fsS "http://127.0.0.1:$PORT/__state")
+  echo "$STATE" | grep -q '"update_reported": true' && break
+  sleep 0.5
+done
+echo "$STATE" | grep -q '"update_reported": true'
+echo "$STATE" | grep -q '"update_downloads": 1'
+[ "$(/opt/mirv-agent/mirv-agent version | awk '{print $1}')" = "0.5.1" ]
+cat /var/lib/mirv-agent/health.json | grep -q '"agent_version":"0.5.1"'
+CRED_AFTER=$(grep -o 'mirva_[A-Za-z0-9_-]*' /etc/mirv-agent/config.json | head -n 1)
+AGENT_AFTER=$(grep -o '"agent_id":"[^"]*"' /etc/mirv-agent/config.json | head -n 1)
+[ "$CRED_BEFORE" = "$CRED_AFTER" ]
+[ "$AGENT_BEFORE" = "$AGENT_AFTER" ]
+[ -f /var/lib/mirv-agent/update-state.json ]
+grep -q '"state":"succeeded"' /var/lib/mirv-agent/update-state.json
+[ -x /opt/mirv-agent/mirv-agent.previous ]
+[ "$(/opt/mirv-agent/mirv-agent.previous version | awk '{print $1}')" = "0.5.0" ]
+ps -eo user:20,args | grep -Eq '^mirv-agent +/opt/mirv-agent/mirv-agent run'
+kill $FAKE || true
+echo "update installer e2e passed"
+CONTAINER
+sed -i "s#WORKDIR#$work#" "$repo/$work/e2e/update-test.sh"
+if ! docker run --rm -u 0:0 --name "$name" -v "$repo:/work" -w /work "$AGENT_IMAGE" sh "/work/$work/e2e/update-test.sh" 2>&1 | tee "$repo/$work/e2e/update.log" | tail -60; then
+  tail -120 "$repo/$work/e2e/update.log" >&2
+  fail "update e2e failed"
+fi
+grep -q "update installer e2e passed" "$repo/$work/e2e/update.log" || fail "update installer e2e incomplete"
+pass "unsigned update e2e from configured server (version, hash, restart, backup, credential config preserved)"
+
+# Negative update container: bad artifact digest must fail without replacing.
+name="mirv-installer-update-bad-$$"
+containers+=("$name")
+cat > "$repo/$work/e2e/update-bad-test.sh" <<'CONTAINER'
+set -eu
+apt-get update -qq >/dev/null
+apt-get install -y -qq --no-install-recommends curl python3 ca-certificates passwd init-system-helpers procps dpkg >/dev/null
+W="/work/WORKDIR"
+python3 /work/tests/mirv-agent-fake-server.py --artifacts "$W/artifacts-update-bad" --port-file /tmp/port \
+  --update-version 0.5.1 --update-artifact mirv-agent-linux-amd64 >/tmp/fake.log 2>&1 &
+FAKE=$!
+for i in $(seq 1 50); do [ -s /tmp/port ] && break; sleep 0.1; done
+PORT=$(cat /tmp/port)
+KEY=mirvk_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+sh "$W/e2e/install-test.sh" --url "http://127.0.0.1:$PORT" --key "$KEY" --format binary >/tmp/install.log
+for i in $(seq 1 60); do
+  STATE=$(curl -fsS "http://127.0.0.1:$PORT/__state")
+  echo "$STATE" | grep -q '"snapshots": 1' && break
+  sleep 0.5
+done
+for i in $(seq 1 80); do
+  STATE=$(curl -fsS "http://127.0.0.1:$PORT/__state")
+  echo "$STATE" | grep -q '"update_reported": true' && break
+  sleep 0.5
+done
+echo "$STATE" | grep -q '"update_reported": true'
+echo "$STATE" | grep -q '"update_downloads": 1'
+[ "$(/opt/mirv-agent/mirv-agent version | awk '{print $1}')" = "0.5.0" ]
+cat /var/lib/mirv-agent/health.json | grep -q '"agent_version":"0.5.0"'
+grep -q '"state":"failed"' /var/lib/mirv-agent/update-state.json
+grep -q '"detail_code":"checksum_mismatch"' /var/lib/mirv-agent/update-state.json
+[ ! -e /opt/mirv-agent/mirv-agent.previous ]
+ps -eo user:20,args | grep -Eq '^mirv-agent +/opt/mirv-agent/mirv-agent run'
+kill $FAKE || true
+echo "negative update installer e2e passed"
+CONTAINER
+sed -i "s#WORKDIR#$work#" "$repo/$work/e2e/update-bad-test.sh"
+if ! docker run --rm -u 0:0 --name "$name" -v "$repo:/work" -w /work "$AGENT_IMAGE" sh "/work/$work/e2e/update-bad-test.sh" 2>&1 | tee "$repo/$work/e2e/update-bad.log" | tail -60; then
+  tail -120 "$repo/$work/e2e/update-bad.log" >&2
+  fail "negative update e2e failed"
+fi
+grep -q "negative update installer e2e passed" "$repo/$work/e2e/update-bad.log" || fail "negative update installer e2e incomplete"
+pass "negative update e2e rejects checksum mismatch and keeps installed agent/version"
 
 # DEB container.
 name="mirv-installer-deb-$$"

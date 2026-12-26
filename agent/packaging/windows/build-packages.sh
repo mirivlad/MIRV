@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build MIRV Agent Windows installers (single EXE with modern+legacy payloads
-# and separate modern/legacy MSI packages). Signing and embedding into the
-# release image is performed by the release/signing gate (#225).
+# and separate modern/legacy MSI packages). Catalog embedding into the server
+# image is performed by the release workflow (#300).
 set -eu
 umask 022
 

@@ -25,20 +25,7 @@ var (
 	ErrRestartRequired  = errors.New("agent restart required")
 )
 
-// Verifier authenticates the signed update manifest before download. The
-// production default uses embedded Ed25519 public keys; an absent verifier
-// fails closed.
-type Verifier interface {
-	Verify(protocol.UpdateManifest) error
-}
-
-// VerifierFunc adapts a function for tests and custom verifiers.
-type VerifierFunc func(protocol.UpdateManifest) error
-
-// Verify implements Verifier.
-func (function VerifierFunc) Verify(manifest protocol.UpdateManifest) error {
-	return function(manifest)
-}
+// ErrApplyUnavailable is returned when a privileged apply helper is absent.
 
 // OutcomeAwaitingRestart marks a pending update that must not be persisted or
 // sent as a terminal request result before the host actually restarts.
@@ -72,13 +59,12 @@ func (handoff Handoff) Validate() error {
 	return nil
 }
 
-// Manager coordinates manifest validation, verification, bounded staging and
-// the persisted update state machine. Privileged replacement/rollback is
-// injected through Apply.
+// Manager coordinates manifest validation, bounded staging and the persisted
+// update state machine. Privileged replacement/rollback is injected through
+// Apply.
 type Manager struct {
 	Store            Store
 	Downloader       Downloader
-	Verifier         Verifier
 	InstalledVersion string
 	Artifact         string
 	OS               string
@@ -134,18 +120,6 @@ func (manager Manager) Process(ctx context.Context, request protocol.Request) (R
 	}
 	if manager.Artifact != "" && manager.Artifact != "development" && manifest.Artifact != manager.Artifact {
 		return fail("artifact_mismatch")
-	}
-	if manager.Verifier == nil {
-		return fail("signature_verification_unavailable")
-	}
-	if err := manager.Verifier.Verify(manifest); err != nil {
-		if errors.Is(err, ErrVerificationUnavailable) {
-			return fail("signature_verification_unavailable")
-		}
-		if errors.Is(err, ErrVersionBelowFloor) {
-			return fail("version_below_floor")
-		}
-		return fail("signature_invalid")
 	}
 	if manager.InstalledVersion != "" {
 		if manifest.Version == manager.InstalledVersion {

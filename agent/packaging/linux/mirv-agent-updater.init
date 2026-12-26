@@ -24,7 +24,13 @@ PIDFILE=/run/mirv-agent-updater.pid
 is_running() {
   [ -f "$PIDFILE" ] || return 1
   pid=$(cat "$PIDFILE" 2>/dev/null || true)
-  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+  [ -n "$pid" ] || return 1
+  if kill -0 "$pid" 2>/dev/null; then
+    return 0
+  fi
+  # The unprivileged agent checks readiness via this init script; it cannot
+  # signal the root-owned watcher, so allow a readable proc entry as proof.
+  [ -r "/proc/$pid/stat" ]
 }
 
 recover_daemon() {

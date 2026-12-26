@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Local/CI smoke test for MIRV Agent release signing and embedding (TMS #300).
-# Uses only a disposable test key under .work; never reads production secrets.
+# Local/CI smoke test for MIRV Agent release build, serving, install and
+# updating without publisher keys or signatures (TMS #300, revised architecture).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 repo=$PWD
 work=".work/agent-release-smoke-$$"
 work_rel=$work
 rm -rf "$repo/$work"
-mkdir -p "$repo/$work/bin" "$repo/$work/keys" "$repo/$work/gocache" "$repo/$work/gomodcache"
+mkdir -p "$repo/$work/gocache" "$repo/$work/gomodcache"
 image="mirv-agent-release-smoke:$$"
 containers=()
 cleanup() {
@@ -26,63 +26,36 @@ export AGENT_IMAGE AGENT_LEGACY_IMAGE
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "PASS: $*"; }
 
-# Static guardrails for the manual release workflow.
+# Static guardrails for the manual release workflow and unsigned catalog.
 python3 - <<'PY' || fail "release workflow guardrails failed"
 from pathlib import Path
 w = Path(".github/workflows/preview-release.yml").read_text()
 on = w.split("\npermissions:", 1)[0]
 if "workflow_dispatch:" not in on or "\n  push:" in on or "\n  pull_request:" in on:
     raise SystemExit("release workflow must remain manual workflow_dispatch only")
-if "secrets.AGENT_SIGNING_KEY" not in w or "AGENT_SIGNING_KEY secret is not configured" not in w:
-    raise SystemExit("release workflow does not require the signing secret")
-if "keygen" in w:
-    raise SystemExit("release workflow must not generate production keys")
-for needle in ("build-release.sh", "MIRV_EXPECT_AGENT_MANIFEST", "MIRV_EXPECT_AGENT_KEYRING",
-               "PUBLISHED_DIGEST", "IMAGE_ID", "gh release create"):
+for forbidden in ("AGENT_SIGNING_KEY", "AGENT_KEY_ID", "key-id", "private-key", "keygen", "mirv-agentsign", "keyring"):
+    if forbidden in w:
+        raise SystemExit(f"release workflow still references publisher signing: {forbidden}")
+for needle in ("build-release.sh", "MIRV_EXPECT_AGENT_MANIFEST", "PUBLISHED_DIGEST", "IMAGE_ID", "gh release create"):
     if needle not in w:
         raise SystemExit(f"release workflow missing {needle}")
+for name in ("cmd/mirv/agent_artifacts/install.sh", "cmd/mirv/agent_artifacts/install.ps1"):
+    text = Path(name).read_text()
+    for forbidden in ("MIRV_AGENT_TRUSTED_KEYS", "Verify-ManifestRelease", "Verify-Ed25519", "key_id", "signature"):
+        if forbidden in text:
+            raise SystemExit(f"{name} still references publisher signing: {forbidden}")
 if "mirv-agent-setup-*.exe" not in Path("cmd/mirv/agent_artifacts/install.ps1").read_text():
     raise SystemExit("PowerShell installer still selects raw binary as EXE installer")
+if Path("agent/cmd/mirv-agentsign").exists():
+    raise SystemExit("publisher signing tool still exists")
 PY
-pass "static release workflow guardrails"
+pass "static release workflow and unsigned installer guardrails"
 
-# Build only the offline signing test tool for key setup and negative checks.
-docker run --rm -u "$(id -u):$(id -g)" \
-  -e HOME="/work/$work_rel" -e GOCACHE="/work/$work_rel/gocache" \
-  -e GOMODCACHE="/work/$work_rel/gomodcache" \
-  -v "$repo:/work" -w /work/agent "$AGENT_IMAGE" sh -ec \
-  "go build -trimpath -buildvcs=false -o '/work/$work_rel/bin/mirv-agentsign' ./cmd/mirv-agentsign"
-sign="$repo/$work/bin/mirv-agentsign"
-"$sign" keygen --key-id test-release-key --private-key "$repo/$work/keys/test.key" > "$repo/$work/keyring.json"
-
-# Missing, malformed and unsafe-permission signing keys fail before any build.
-if ./agent/packaging/release/build-release.sh --version 0.5.0 --commit "$sha" \
-  --key-id test-release-key --private-key "$repo/$work/keys/missing.key" \
-  --output "$repo/$work/bad-missing" >/dev/null 2>&1; then
-  fail "missing signing key accepted"
-fi
-printf 'c2hvcnQ=\n' > "$repo/$work/keys/bad.key"
-chmod 0600 "$repo/$work/keys/bad.key"
-if ./agent/packaging/release/build-release.sh --version 0.5.0 --commit "$sha" \
-  --key-id test-release-key --private-key "$repo/$work/keys/bad.key" \
-  --output "$repo/$work/bad-key" >/dev/null 2>&1; then
-  fail "malformed signing key accepted"
-fi
-cp "$repo/$work/keys/test.key" "$repo/$work/keys/unsafe.key"
-chmod 0644 "$repo/$work/keys/unsafe.key"
-if ./agent/packaging/release/build-release.sh --version 0.5.0 --commit "$sha" \
-  --key-id test-release-key --private-key "$repo/$work/keys/unsafe.key" \
-  --output "$repo/$work/bad-perm" >/dev/null 2>&1; then
-  fail "unsafe private key permissions accepted"
-fi
-pass "missing/invalid/unsafe signing keys reject release build"
-
-# Full path with a disposable test key: build all artifacts, sign, stage catalog.
+# Full path: build all 11 artifacts, catalog and staged server context.
 ./agent/packaging/release/build-release.sh --version 0.5.0 --commit "$sha" \
-  --key-id test-release-key --private-key "$repo/$work/keys/test.key" \
-  --output "$repo/$work/release" --keyring-output "$repo/$work/keyring-public.json" \
-  --context "$repo/$work/context" --published-at 2026-01-01T00:00:00Z
-python3 - "$repo/$work/release/manifest.json" <<'PY' || fail "unexpected signed artifact set"
+  --output "$repo/$work/release" --context "$repo/$work/context" \
+  --published-at 2026-01-01T00:00:00Z
+python3 - "$repo/$work/release/manifest.json" <<'PY' || fail "unexpected artifact catalog"
 import json, sys
 m = json.load(open(sys.argv[1]))
 names = {r["artifact"] for r in m["releases"]}
@@ -94,52 +67,15 @@ expected = {
     "mirv-agent-setup-0.5.0-x64.exe", "mirv-agent-0.5.0-x64.msi",
     "mirv-agent-0.5.0-legacy-x64.msi",
 }
+fields = {"version", "artifact", "os", "arch", "sha256", "size", "min_version", "published_at"}
 if m.get("schema_version") != 1 or len(m["releases"]) != 11 or names != expected:
     raise SystemExit(f"unexpected artifacts: {sorted(names)}")
+for release in m["releases"]:
+    if set(release) != fields:
+        raise SystemExit(f"unexpected release fields: {sorted(release)}")
 PY
 [ ! -e "$repo/$work/context/.work" ] || fail "build context includes .work"
-python3 - "$repo/$work/keys/test.key" "$repo/$work/release" "$repo/$work/context" <<'PY' || fail "private key leaked into release or context"
-import os, sys
-secret = open(sys.argv[1], encoding="utf-8").read().strip().encode()
-for root in sys.argv[2:]:
-    for dirpath, _, names in os.walk(root):
-        for name in names:
-            if name == "test.key":
-                raise SystemExit("key file copied into release")
-            path = os.path.join(dirpath, name)
-            if os.path.basename(path) in ("manifest.json", "install.sh", "install.ps1", "Dockerfile", "build-agent.sh"):
-                if secret and secret in open(path, "rb").read():
-                    raise SystemExit("private key content leaked")
-PY
-pass "all 11 artifacts built, signed and staged"
-
-# Signature/artifact negative checks against the signed catalog.
-"$sign" verify --keyring "$repo/$work/keyring-public.json" \
-  --manifest "$repo/$work/release/manifest.json" --artifacts "$repo/$work/release" >/dev/null
-cp "$repo/$work/release/manifest.json" "$repo/$work/tampered-manifest.json"
-python3 - "$repo/$work/tampered-manifest.json" <<'PY'
-import json, sys
-path = sys.argv[1]
-m = json.load(open(path))
-sig = m["releases"][0]["signature"]
-pos = 10
-m["releases"][0]["signature"] = sig[:pos] + ("A" if sig[pos] != "A" else "B") + sig[pos + 1:]
-json.dump(m, open(path, "w"), separators=(",", ":"))
-PY
-if "$sign" verify --keyring "$repo/$work/keyring-public.json" --manifest "$repo/$work/tampered-manifest.json" >/dev/null 2>&1; then
-  fail "tampered manifest signature accepted"
-fi
-"$sign" keygen --key-id test-release-key --private-key "$repo/$work/keys/other.key" >/dev/null
-"$sign" public-key --key-id test-release-key --private-key "$repo/$work/keys/other.key" > "$repo/$work/other-keyring.json"
-if "$sign" verify --keyring "$repo/$work/other-keyring.json" --manifest "$repo/$work/release/manifest.json" --artifacts "$repo/$work/release" >/dev/null 2>&1; then
-  fail "manifest accepted under wrong public key"
-fi
-cp -a "$repo/$work/release" "$repo/$work/release-missing"
-rm "$repo/$work/release-missing/0.5.0/mirv-agent-linux-amd64"
-if "$sign" verify --keyring "$repo/$work/keyring-public.json" --manifest "$repo/$work/release-missing/manifest.json" --artifacts "$repo/$work/release-missing" >/dev/null 2>&1; then
-  fail "missing artifact accepted"
-fi
-pass "tampered signature, wrong key and missing artifact rejected"
+pass "all 11 artifacts built and catalog staged without publisher keys"
 
 # Build the server image from the staged exact catalog and verify it serves it.
 tag="v0.5.0"
@@ -153,18 +89,58 @@ pass "release image built from staged catalog"
 MIRV_AGENT_RELEASE_ONLY=1 MIRV_TEST_IMAGE="$image" MIRV_EXPECT_VERSION="$tag" \
   MIRV_COMMIT="$sha" MIRV_BUILT_AT=2026-01-01T00:00:00Z \
   MIRV_EXPECT_AGENT_MANIFEST="$repo/$work/release/manifest.json" \
-  MIRV_EXPECT_AGENT_KEYRING="$repo/$work/keyring-public.json" \
   ./tests/compose-smoke.sh
-pass "exact release image serves signed manifest, artifacts and public key"
+pass "exact release image serves manifest, artifacts and unsigned scripts"
 
 # A mismatched manifest must be rejected for the same exact image.
+python3 - "$repo/$work/release/manifest.json" "$repo/$work/tampered-manifest.json" <<'PY'
+import json, sys
+m = json.load(open(sys.argv[1]))
+m["releases"][0]["sha256"] = "0" * 64
+json.dump(m, open(sys.argv[2], "w"), separators=(",", ":"))
+PY
 if MIRV_AGENT_RELEASE_ONLY=1 MIRV_TEST_IMAGE="$image" MIRV_EXPECT_VERSION="$tag" \
   MIRV_COMMIT="$sha" MIRV_BUILT_AT=2026-01-01T00:00:00Z \
   MIRV_EXPECT_AGENT_MANIFEST="$repo/$work/tampered-manifest.json" \
-  MIRV_EXPECT_AGENT_KEYRING="$repo/$work/keyring-public.json" \
   ./tests/compose-smoke.sh >/dev/null 2>&1; then
   fail "exact image accepted mismatched manifest"
 fi
 pass "exact image verification rejects mismatched manifest"
 
-echo "PASS: MIRV Agent release signing smoke suite"
+# Install the exact built release artifact from the configured server without keys.
+name="mirv-release-install-$$"
+containers+=("$name")
+cat > "$repo/$work/install-test.sh" <<'CONTAINER'
+set -eu
+apt-get update -qq >/dev/null
+apt-get install -y -qq --no-install-recommends curl python3 ca-certificates passwd init-system-helpers procps >/dev/null
+W="/work/WORKDIR"
+python3 /work/tests/mirv-agent-fake-server.py --artifacts "$W/release" --port-file /tmp/port >/tmp/fake.log 2>&1 &
+FAKE=$!
+for i in $(seq 1 50); do [ -s /tmp/port ] && break; sleep 0.1; done
+PORT=$(cat /tmp/port)
+KEY=mirvk_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+sh "$W/release/install.sh" --url "http://127.0.0.1:$PORT" --key "$KEY" --format binary >/tmp/install.log
+for i in $(seq 1 60); do
+  STATE=$(curl -fsS "http://127.0.0.1:$PORT/__state")
+  echo "$STATE" | grep -q '"snapshots": 1' && break
+  sleep 0.5
+done
+echo "$STATE" | grep -q '"enroll": 1'
+echo "$STATE" | grep -q '"snapshots": 1'
+[ "$(/opt/mirv-agent/mirv-agent version | awk '{print $1}')" = "0.5.0" ]
+[ "$(stat -c %a /etc/mirv-agent/config.json)" = 600 ]
+[ "$(stat -c %U /etc/mirv-agent/config.json)" = mirv-agent ]
+ps -eo user:20,args | grep -Eq '^mirv-agent +/opt/mirv-agent/mirv-agent run'
+kill $FAKE || true
+echo "release install passed"
+CONTAINER
+sed -i "s#WORKDIR#$work#" "$repo/$work/install-test.sh"
+if ! docker run --rm -u 0:0 --name "$name" -v "$repo:/work" -w /work "$AGENT_IMAGE" sh "/work/$work/install-test.sh" 2>&1 | tee "$repo/$work/install.log" | tail -40; then
+  tail -80 "$repo/$work/install.log" >&2
+  fail "release artifact install failed"
+fi
+grep -q "release install passed" "$repo/$work/install.log" || fail "release artifact install incomplete"
+pass "all artifacts available via built catalog; exact built release installs and enrolls without keys"
+
+echo "PASS: MIRV Agent release build/serve/install smoke suite"

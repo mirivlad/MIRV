@@ -79,10 +79,12 @@ test "$(owner_sql -c "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.o
 test "$(owner_sql -c "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='mirv_agent' AND c.relkind='r' AND NOT EXISTS (SELECT 1 FROM pg_policies p WHERE p.schemaname='mirv_agent' AND p.tablename=c.relname)")" = 0
 test "$(owner_sql -c "SELECT count(*) FROM information_schema.columns WHERE table_schema='mirv_agent' AND (column_name LIKE '%secret%' OR (column_name LIKE '%token%' AND column_name NOT LIKE '%digest%'))")" = 0
 test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.schedules WHERE scope_type='global' AND kind='time' AND time_of_day='03:00' AND timezone='UTC' AND jitter_seconds=300")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM information_schema.columns WHERE table_schema='mirv_agent' AND table_name='artifact_releases' AND column_name IN ('key_id','signature')")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM information_schema.columns WHERE table_schema='mirv_agent' AND table_name='artifact_releases'")" = 9
 echo 'PASS: agent fail-closed RLS, no direct sequence grants, digest-only columns and default global schedule'
 
 "${dc[@]}" run --rm --no-deps migrate
-test "$(owner_sql -c 'SELECT count(*) FROM public.mirv_schema_migrations')" = 50
+test "$(owner_sql -c 'SELECT count(*) FROM public.mirv_schema_migrations')" = 51
 test "$(owner_sql -c 'SELECT count(*) FROM mirv.users')" = 4
 echo 'PASS: repeat migration preserved data'
 owner_sql -c 'ALTER ROLE mirv_runtime BYPASSRLS'
@@ -98,10 +100,10 @@ if "${dc[@]}" run --rm --no-deps migrate; then echo 'Modified migration accepted
 owner_sql -c "UPDATE public.mirv_schema_migrations SET checksum='$checksum' WHERE version=1"
 curl --fail --silent "$base/readyz" >/dev/null
 echo 'PASS: modified migration history rejected by migration and readiness'
-owner_sql -c "INSERT INTO public.mirv_schema_migrations(version,checksum) VALUES(51,'future')"
+owner_sql -c "INSERT INTO public.mirv_schema_migrations(version,checksum) VALUES(52,'future')"
 if "${dc[@]}" run --rm --no-deps migrate; then echo 'Future schema accepted' >&2; exit 1; fi
 test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$base/readyz")" = 503
-owner_sql -c "DELETE FROM public.mirv_schema_migrations WHERE version=51"
+owner_sql -c "DELETE FROM public.mirv_schema_migrations WHERE version=52"
 curl --fail --silent "$base/readyz" >/dev/null
 echo 'PASS: future schema refused by older binary'
 # Agent schedule hardening SQL checks (task 220)
@@ -661,8 +663,8 @@ INSERT INTO mirv_agent.agents(id,org_id,hostname,os,arch,agent_version,capabilit
  ('50000000-0000-4000-8000-000000000195','50000000-0000-4000-8000-000000000095','req-agent','linux','amd64','1.0.0','["self_update_v1"]'::jsonb,now());
 INSERT INTO mirv_agent.agent_credentials(org_id,agent_id,digest,state) VALUES
  ('50000000-0000-4000-8000-000000000095','50000000-0000-4000-8000-000000000195',sha256(convert_to('req-cred','UTF8')),'active');
-INSERT INTO mirv_agent.artifact_releases(version,artifact,os,arch,sha256,size_bytes,min_version,key_id,signature,manifest_sha256,published_at) VALUES
- ('9.9.9','mirv-agent-linux-amd64','linux','amd64',sha256(convert_to('artifact','UTF8')),123,'0.1.0','k1','sig',sha256(convert_to('manifest','UTF8')),'2026-01-01 00:00:00+00');
+INSERT INTO mirv_agent.artifact_releases(version,artifact,os,arch,sha256,size_bytes,min_version,manifest_sha256,published_at) VALUES
+ ('9.9.9','mirv-agent-linux-amd64','linux','amd64',sha256(convert_to('artifact','UTF8')),123,'0.1.0',sha256(convert_to('manifest','UTF8')),'2026-01-01 00:00:00+00');
 DO $$
 DECLARE
  tok bytea:=sha256(convert_to('req-token','UTF8'));
@@ -745,7 +747,7 @@ BEGIN
  IF mirv_agent.agent_config(cred,1) IS NOT NULL THEN RAISE EXCEPTION 'canceled request was returned by poll'; END IF;
  -- Update request idempotency retry must replay after the update became running.
  up_payload:=jsonb_build_object('version','9.9.9','artifact','mirv-agent-linux-amd64','os','linux','arch','amd64',
-  'sha256',encode(sha256(convert_to('artifact','UTF8')),'hex'),'size',123,'min_version','0.1.0','key_id','k1','signature','sig');
+  'sha256',encode(sha256(convert_to('artifact','UTF8')),'hex'),'size',123,'min_version','0.1.0');
  out:=mirv_agent.request_create(tok,agent,'update','manual',up_payload,'upd-create');
  upid:=(out->>'request_id')::uuid;
  cfg:=mirv_agent.agent_config(cred,1);
@@ -801,9 +803,9 @@ BEGIN
  cfg:=mirv_agent.agent_config(cred,1);
  IF cfg IS NULL OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(cfg->'requests') r WHERE (r->>'request_id')::uuid=upid4 AND r->>'kind'='update')
  THEN RAISE EXCEPTION 'failed-outcome update request not delivered'; END IF;
- out:=mirv_agent.request_result(cred,upid4,'succeeded',jsonb_build_object('version','9.9.9','outcome','failed','detail_code','signature_invalid'),NULL,NULL);
+ out:=mirv_agent.request_result(cred,upid4,'succeeded',jsonb_build_object('version','9.9.9','outcome','failed','detail_code','checksum_mismatch'),NULL,NULL);
  IF out->>'state'<>'failed'
-  OR NOT EXISTS(SELECT 1 FROM mirv_agent.requests WHERE id=upid4 AND state='failed' AND error_code='signature_invalid')
+  OR NOT EXISTS(SELECT 1 FROM mirv_agent.requests WHERE id=upid4 AND state='failed' AND error_code='checksum_mismatch')
  THEN RAISE EXCEPTION 'failed update outcome recognized as success: %',out; END IF;
  IF mirv_agent.agent_config(cred,1) IS NOT NULL THEN RAISE EXCEPTION 'terminal update returned by poll'; END IF;
 END $$;

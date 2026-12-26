@@ -36,7 +36,7 @@ var (
 // `.previous` backup, restarts the service and confirms the target health.
 // On failure the previous executable is restored and the persisted update
 // state is marked failed or rolled_back.
-func ApplyHandoff(requestPath, installedPath string, parentPID int, verifier Verifier) (Handoff, error) {
+func ApplyHandoff(requestPath, installedPath string, parentPID int) (Handoff, error) {
 	handoff, err := ReadHandoff(requestPath)
 	if err != nil {
 		return Handoff{}, err
@@ -66,18 +66,6 @@ func ApplyHandoff(requestPath, installedPath string, parentPID int, verifier Ver
 	if err := RecoverInstalledBinary(installedPath); err != nil {
 		return fail("installed_binary_unavailable", err)
 	}
-	if verifier == nil {
-		return fail("signature_verification_unavailable", ErrVerificationUnavailable)
-	}
-	if err := verifier.Verify(manifest); err != nil {
-		code := "signature_invalid"
-		if errors.Is(err, ErrVerificationUnavailable) {
-			code = "signature_verification_unavailable"
-		} else if errors.Is(err, ErrVersionBelowFloor) {
-			code = "version_below_floor"
-		}
-		return fail(code, err)
-	}
 	installedOutput, err := runInstalledVersionHook(installedPath)
 	if err != nil {
 		return fail("installed_version_unavailable", err)
@@ -97,7 +85,7 @@ func ApplyHandoff(requestPath, installedPath string, parentPID int, verifier Ver
 		// a previous helper run may have been interrupted after the
 		// atomic install but before the service restart. Do not
 		// restore .previous and do not reinstall; verify the
-		// installed file against the signed manifest and confirm
+		// installed file against the update manifest and confirm
 		// the target version is active.
 		if err := verifyFile(installedPath, manifest); err != nil {
 			return fail("installed_checksum_mismatch", err)

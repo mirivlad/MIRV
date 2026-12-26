@@ -1,13 +1,13 @@
 # ADR 0021 — Independent MIRV Agent, protocol v1 and data ownership
 
-Status: accepted by the owner and implemented through TMS stages #216–#225
-(server migrations 035–050 on the current branch, including the `mirv_agent`
-foundation 035–048 and Inventory identity 049–050, agent module, installers,
-admin UI/MCP and stage 10 verification/documentation). This ADR supersedes the Agent direction in
+Status: accepted by the owner and implemented through TMS stages #216–#225;
+TMS #300 revised 27.12.2026 removes mandatory publisher signing and makes the
+configured MIRV server the trust source (current branch schema 51, including
+the `mirv_agent` foundation 035–048, Inventory identity 049–050 and unsigned
+artifact catalog migration 051). This ADR supersedes the Agent direction in
 ADR 0009, including the former remote activation and MirvMon integration
-direction. No 0.5.0 release or production signing key has been published;
-release publication remains an explicit owner gate. Related tasks: #213, #215,
-#216–#225.
+direction. No 0.5.0 release has been published; release publication remains an
+explicit owner gate. Related tasks: #213, #215, #216–#225, #300.
 
 ## Owner decisions recorded
 
@@ -34,8 +34,13 @@ release publication remains an explicit owner gate. Related tasks: #213, #215,
    credentials are individual.
 6. MCP agent management is part of v1 with ACL and audit, and never exposes
    secret values or credentials.
-7. Updates are signed only with Ed25519, verified before installation, and
-   support rollback.
+7. Updates are accepted only from the agent's configured MIRV server over
+   TLS (or explicit loopback development), with size/SHA-256/platform/version
+   checks and rollback. The server is the trusted update source; no publisher
+   PKI, developer/instance keys, key rotation or signing secrets are used
+   (owner decision 27.12.2026). Compromise of the server is an accepted risk
+   for distributing updates; administrators trust the MIRV image they deploy
+   and control its updates.
 8. Remote activation through MirvMon and any integration with MirvMon are
    completely excluded. MirvMon is only a source-code donor; its runtime,
    server, agent and API are not used or shared.
@@ -92,8 +97,10 @@ routes:
   idempotency and revision checks. Roles: owner/admin/editor write; viewer
   reads; instance administration alone grants no access to another
   organization's assets or agents.
-- `/api/v1/mirv-agent/artifacts/*` — read-only signed installer/package
-  downloads and generic installer scripts/manifest. Generated install
+- `/api/v1/mirv-agent/artifacts/*` — read-only installer/package
+  downloads and generic installer scripts/manifest. The configured MIRV
+  server is the trust source; the catalog contains versions, sizes and
+  SHA-256 digests without publisher signatures. Generated install
   commands embed the server URL and a one-time registration key only in the
   authenticated key-creation response, never in a server GET URL or log.
 
@@ -195,19 +202,26 @@ The complete endpoint, payload and error contract is in
 
 ### Updates
 
-Only signed updates are accepted. CI/offline custody signs a manifest with
-Ed25519; the agent embeds only public keys, verifies the manifest signature,
-artifact SHA-256 and size (<= 128 MiB), checks version/min-version and
-reports through the update request result with the actual running version. If
-the actual version is already the target, the agent does not reinstall;
-otherwise installation is atomic, keeps `.previous`, restarts via the service
-manager, confirms the running version and rolls back automatically on failure.
-The server recognizes update success only when the reported actual version
-matches the request target; a mismatch is terminal failure requiring a fresh
-request, never an infinite automatic retry loop. A separate privileged helper
-revalidates the manifest before applying it. Signing private keys never enter the
-image, database, logs or agent. Key rotation is supported. MirvMon is not an
-update source.
+Updates are accepted from the configured MIRV server only; there is no
+publisher signature or embedded public key. The server catalog supplies one
+manifest entry per artifact with version, artifact, OS, architecture, size,
+min-version, SHA-256 and publication time. The unprivileged agent downloads
+only from the configured origin over verified TLS with bounded size/time,
+verifies artifact SHA-256, size, platform, artifact name, semantic version and
+min-version, stages the candidate with private permissions and writes the
+protected handoff request/marker. A narrow privileged helper revalidates the
+handoff, staged file ownership/permissions, size/SHA-256, installed/candidate
+identity and version; it keeps `.previous`, atomically replaces the binary,
+restarts the service and confirms fresh target-version health. Any failure
+restores `.previous`, restarts and confirms the previous version before
+reporting `rolled_back`/`rollback_completed`; inability to restore confirms
+`failed`/`rollback_failed`. Already-installed target skips reinstall; version
+mismatch is terminal failure requiring a new request (no retry loop). The
+server recognizes update success only when the reported actual version
+matches the target. MirvMon is not an update source. Existing signed-build
+agents that still require publisher signatures cannot consume the unsigned
+catalog and require a manual reinstall/package upgrade; their config,
+identity and credentials are preserved by the new installer where supported.
 
 ### MCP and UX
 
@@ -235,41 +249,44 @@ update source.
 
 The full model is in [docs/agent.md](../agent.md). Primary mitigations:
 individual least-privilege credentials and hashed storage; separate agent
-API middleware; TLS with verified same-origin redirect limits; signed
-Ed25519 updates with rollback; bounded fixed collectors and redaction; size,
-rate and request/rate-limit limits; explicit org scope plus RLS/SECURITY DEFINER;
+API middleware; TLS with verified same-origin redirect limits; server-trusted
+updates verified by size/SHA-256/platform/version with atomic install and
+rollback; bounded fixed collectors and redaction; size, rate and
+request/rate-limit limits; explicit org scope plus RLS/SECURITY DEFINER;
 append-only audit; no secrets in snapshots, logs, diagnostics, MCP or offline
-JSON; no arbitrary execution or host listeners. Residual risks include
-a compromised server reading inventory metadata (not Vault secrets), a
-compromised host with agent credential until revocation, and loss of local
-unsent data if the host disk is destroyed; backups and restore are required.
+JSON; no arbitrary execution or host listeners. Residual risks include a
+compromised MIRV server distributing updates or reading inventory metadata
+(not Vault secrets), a compromised host with agent credential until
+revocation, and loss of local unsent data if the host disk is destroyed;
+backups and restore are required. Owner accepts the server-compromise update
+risk in exchange for no publisher key infrastructure.
 
 ## Consequences and gates
 
 - ADR 0009 is superseded; architecture, roadmap and README must not describe a
   shared MirvMon agent, remote activation or MirvMon integration.
 - Implementation was split into separately approved tasks (server schema/API,
-  agent module, collectors/import, requests/schedules, signed updates,
+  agent module, collectors/import, requests/schedules, server-trusted updates,
   installers/e2e, admin UI/MCP, verification/docs). Stage 10 (TMS #225)
   records the verification matrix and results in
   [docs/agent-verification.md](../agent-verification.md), operator
   installation/operations/recovery in
   [docs/agent-operations.md](../agent-operations.md), and validated examples
   in [`agent/examples/`](../../agent/examples/README.md).
-- Automated coverage includes migration upgrade/restore, ACL/cross-tenant
-  negatives, offline queue/retry/dedup, matching/conflicts, signed
-  update/rollback, Linux installer/package/script install-upgrade-uninstall
-  and MirvMon path/service coexistence, and browser UX checks in both
-  themes/locales. Real runtime checks on unavailable target OSes (including
-  Windows 7/8/8.1 and Server 2008 R2/2012/2012 R2, modern Windows, and arm64
+- Automated coverage includes migration upgrade/restore (through schema 51),
+  ACL/cross-tenant negatives, offline queue/retry/dedup, matching/conflicts,
+  unsigned update/rollback and full install/update path, Linux
+  installer/package/script install-upgrade-uninstall and MirvMon
+  path/service coexistence, and browser UX checks in both themes/locales.
+  Real runtime checks on unavailable target OSes (including Windows
+  7/8/8.1 and Server 2008 R2/2012/2012 R2, modern Windows, and arm64
   hosts) are declared, not confirmed, and are post-release owner practical
   tests per TMS #225.
-- Release publication (production Ed25519 signing key provisioning in secret
-  custody, tags/images/GitHub release) requires explicit owner approval. The
-  manual `workflow_dispatch` release workflow integrates the existing build,
-  `mirv-agentsign`, catalog and signature verification: it signs all agent
-  artifacts with the `AGENT_SIGNING_KEY` secret, embeds the public key/catalog
-  into the image and verifies the exact published image, failing closed on
-  missing/invalid key or signature. No release is published by branch pushes
-  or ordinary CI; key setup/backup is in
+- Release publication (tags/images/GitHub release) requires explicit owner
+  approval. The manual `workflow_dispatch` release workflow (TMS #300)
+  builds all supported agent artifacts, embeds the unsigned catalog/installers
+  in the image, verifies the exact published image and publishes the release
+  without signing keys or GitHub secrets. No release is published by branch
+  pushes or ordinary CI. Compatibility limits with earlier signed-build agents
+  and bootstrap files are documented in
   [agent-operations.md](../agent-operations.md).

@@ -1,6 +1,7 @@
-// Package update provides signed agent self-update verification, bounded
-// staging, the durable local state machine and privileged replacement with
-// rollback. No unverified artifact is ever installed.
+// Package update provides bounded agent self-update staging, the durable
+// local state machine and privileged replacement with rollback. The configured
+// MIRV server is the trust source; artifacts are verified by size, SHA-256,
+// platform, artifact name and version before installation.
 package update
 
 import (

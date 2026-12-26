@@ -505,14 +505,14 @@ func TestDiagnosticsRequestAndRedactedCollectionError(t *testing.T) {
 func TestUpdateRequestScaffoldOutcomes(t *testing.T) {
 	manifest := protocol.UpdateManifest{
 		Version: "0.6.0", Artifact: "linux-amd64", OS: "linux", Arch: "amd64",
-		SHA256: strings.Repeat("a", 64), Size: 10, MinVersion: "0.5.0", KeyID: "k1", Signature: "sig",
+		SHA256: strings.Repeat("a", 64), Size: 10, MinVersion: "0.5.0",
 	}
 	raw, err := json.Marshal(manifest)
 	if err != nil {
 		t.Fatal(err)
 	}
 	request := protocol.Request{RequestID: testRequestID, Kind: "update", Reason: "manual", Payload: raw}
-	updater := updateManagerStub{result: update.Result{Version: "0.6.0", Outcome: "failed", DetailCode: "signature_verification_unavailable"}}
+	updater := updateManagerStub{result: update.Result{Version: "0.6.0", Outcome: "failed", DetailCode: "download_failed"}}
 	environment := newEnvironment(t, nil, nil, updater)
 	environment.api.pullFn = func(_ context.Context, _ int) (protocol.RemoteConfig, bool, error) {
 		return remoteConfig(2, request), true, nil
@@ -523,7 +523,7 @@ func TestUpdateRequestScaffoldOutcomes(t *testing.T) {
 	if len(environment.api.resultStates) != 1 || environment.api.resultStates[0] != "succeeded" {
 		t.Fatalf("update request state = %+v", environment.api.resultStates)
 	}
-	if !strings.Contains(string(environment.api.resultBodies[0]), "signature_verification_unavailable") {
+	if !strings.Contains(string(environment.api.resultBodies[0]), "download_failed") {
 		t.Fatalf("update result = %s", environment.api.resultBodies[0])
 	}
 

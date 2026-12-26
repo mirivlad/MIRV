@@ -42,12 +42,11 @@ func main() {
 }
 
 var (
-	activateEnrollment              = enroll.Activate
-	writeSnapshotOutput             = atomicfile.Write
-	applyUpdateHandoff              = update.ApplyHandoff
-	recoverUpdateHandoff            = update.PlatformRecoverHandoff
-	defaultUpdateVerifier           = update.DefaultVerifier
-	workerInput           io.Reader = os.Stdin
+	activateEnrollment             = enroll.Activate
+	writeSnapshotOutput            = atomicfile.Write
+	applyUpdateHandoff             = update.ApplyHandoff
+	recoverUpdateHandoff           = update.PlatformRecoverHandoff
+	workerInput          io.Reader = os.Stdin
 )
 
 func execute(arguments []string, stdout, stderr io.Writer) int {
@@ -231,7 +230,7 @@ func executeApplyUpdate(arguments []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "invalid update request")
 		return exitInvalid
 	}
-	_, applyErr := applyUpdateHandoff(*requestPath, *installedPath, *parentPID, defaultUpdateVerifier())
+	_, applyErr := applyUpdateHandoff(*requestPath, *installedPath, *parentPID)
 	update.RemoveHandoff(*requestPath)
 	if applyErr != nil {
 		if recoverErr := recoverUpdateHandoff(*installedPath, *parentPID); recoverErr != nil {
@@ -286,7 +285,6 @@ func executeConfigured(arguments []string, stderr io.Writer) int {
 	manager := update.Manager{
 		Store:            update.NewStore(configuration.QueuePath),
 		Downloader:       update.Downloader{Client: api},
-		Verifier:         defaultUpdateVerifier(),
 		InstalledVersion: buildinfo.Version,
 		Artifact:         buildinfo.Artifact,
 		OS:               runtime.GOOS,

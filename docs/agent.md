@@ -2,7 +2,8 @@
 
 Status: stage 1 design approved in TMS #216; server foundation, simplified
 request control plane through migration 042 (revised TMS #230), agent
-collectors/control plane, signed self-update/rollback (stage 6), universal
+collectors/control plane, self-update/rollback (stage 6, server-trusted per
+TMS #300), universal
 Linux/Windows installer packaging (stage 8, TMS #223), the authenticated
 admin browser UI (stage 9, TMS #224), Inventory matching/manual resolution/
 primary inventory/discrepancy history/stock suggestions (stage 7, TMS #222,
@@ -11,11 +12,12 @@ implemented in this repository. Automated checks, cross-compilation and
 installer tests are documented in [agent-verification.md](agent-verification.md);
 operator installation/operations/recovery is in
 [agent-operations.md](agent-operations.md) and configuration examples are in
-[`agent/examples/`](../agent/examples/README.md). Production signing key
-provisioning and release approval remain explicit owner gates; the manual
-release workflow builds, signs, embeds and verifies agent artifacts when the
-key secret is configured, and no 0.5.0 release is published by this stage.
-Real target-OS runtime checks that are
+[`agent/examples/`](../agent/examples/README.md). The configured MIRV
+server is the trust source; no publisher signing keys or GitHub signing
+secrets are used. Release publication remains an explicit owner gate; the
+manual release workflow builds, embeds and verifies the unsigned artifact
+catalog, and no 0.5.0 release is published by this stage. Real target-OS
+runtime checks that are
 unavailable on tomas (legacy Windows and other real-host scenarios) are
 declared, not confirmed, and become post-release owner tests per TMS #225. The
 decision record is [ADR 0021](adr/0021-mirv-agent.md); TMS #213 is the parent
@@ -40,7 +42,7 @@ polls and executes supported requests sequentially, and reports one result.
 | Scheduling | Simple schedule (interval or time of day) plus CRON; snapshot history is kept for the lifetime of the PC agent record with no time-based snapshot retention (owner decision 25.12; other data retention unchanged). |
 | Keys | Registration keys at instance scope and organization scope; individual credentials per agent. |
 | MCP | Agent management is in v1 with ACL and audit; no secret values or credentials through MCP. |
-| Updates | Ed25519-signed updates only, verified before install, with rollback. |
+| Updates | Server-trusted updates from the configured MIRV server only; TLS, source, size, SHA-256, platform and version checks, atomic install and rollback; no publisher PKI/keys (owner revision 27.12.2026). |
 | MirvMon | Remote activation through MirvMon and every MirvMon integration are excluded. MirvMon is only a source-code donor; its runtime, server, agent and APIs are not used. |
 
 ### 1.1 Verified MirvMon v0.10.2 donor baseline (sources and CI)
@@ -215,7 +217,7 @@ The schedule is the resolved effective schedule cached locally as fallback.
 result is reported. A pending request becomes `running` when delivered and
 stays active until the agent reports a terminal result; there is no lease,
 renewal, expiry, acknowledgement or redelivery token. `update` payloads carry
-only the signed manifest fields, never an unsigned URL. The agent enforces
+only the manifest fields, never an arbitrary URL. The agent enforces
 the negotiated limits locally: uploads are bounded by
 `min(snapshot_bytes, 4 MiB)` and request results by
 `min(result_bytes, 64 KiB)`. A stored snapshot that exceeds a newly
@@ -237,8 +239,9 @@ event reason `coalesced`. Running requests are never replaced or canceled by
 coalescing. Request kinds are fixed and validated (`inventory`, `config`,
 `diagnostics`, `update`); there is no arbitrary shell, path, environment or
 flag. An update request is rejected while another update is running and
-requires a signed active artifact for the agent's os/arch and capability
-`self_update_v1`. At most 50 pending/running requests are allowed per agent.
+requires an active artifact catalog entry for the agent's os/arch and
+capability `self_update_v1`. At most 50 pending/running requests are allowed
+per agent.
 Manual and bulk creates are idempotent by `request_key`.
 
 The agent executes delivered requests sequentially and reports one terminal
@@ -286,7 +289,7 @@ Request payloads are fixed and validated: `inventory` reason
 `enroll|schedule|manual|bulk`; `config` empty; `diagnostics` fixed checks
 `version|config_hash|server_reachable|queue_size|last_errors`; `update`
 manifest fields `version`, `artifact`, `os`, `arch`, `sha256`, `size`,
-`min_version`, `key_id`, `signature`.
+`min_version`.
 
 ### 4.4 Snapshot upload
 
@@ -459,11 +462,12 @@ confirm `accepted` delivery metadata without a stored payload.
 
 `GET /api/v1/mirv-agent/updates/{request_id}/{artifact}` (Bearer). The server
 checks that `request_id` is an active `update` request (`pending` or
-`running`) for this agent, artifact/version matches the signed manifest,
-size <= 128 MiB and serves the immutable artifact bytes with
+`running`) for this agent, artifact/version matches the embedded unsigned
+catalog entry, size <= 128 MiB and serves the immutable artifact bytes with
 `Content-Length`, `ETag`/`sha256` and `Cache-Control: no-store`. The agent
-verifies SHA-256, Ed25519 signature and artifact version before installation.
-There is no MirvMon update endpoint.
+downloads only from the configured server over verified TLS, verifies
+SHA-256/size, platform/artifact and version/min_version before installation.
+There is no publisher signature, embedded key or MirvMon update endpoint.
 
 ### 4.6 Diagnostics and health
 
@@ -512,8 +516,9 @@ organization filter default all accessible organizations.
   redaction come from the validated v1 payload.
 - `POST /api/v1/agents/{id}/requests` — create one fixed request
   (`inventory|config|diagnostics|update`) with `request_key`; `update`
-  requires a signed release for the agent's os/arch and active capability
-  `self_update_v1`, and is rejected while another update is running.
+  requires a matching active artifact catalog entry for the agent's os/arch
+  and active capability `self_update_v1`, and is rejected while another update
+  is running.
 - `POST /api/v1/agents/{id}/revoke` — revoke active credentials and block
   agent API (`request_key`); `POST /api/v1/agents/{id}/rotate-credential` —
   issue a new individual credential (returned once) with optional bounded
@@ -709,27 +714,25 @@ error_message, timestamps and version.
 
 Artifacts group (section 6):
 
-- `GET /api/v1/mirv-agent/artifacts/manifest.json` — signed immutable release
-  manifest (version, os, arch, artifact filename, sha256, size, min_version,
-  key_id, signature, published_at).
+- `GET /api/v1/mirv-agent/artifacts/manifest.json` — immutable release
+  catalog manifest (version, os, arch, artifact filename, sha256, size,
+  min_version, published_at).
 - `GET /api/v1/mirv-agent/artifacts/install.sh` and `/install.ps1` — generic
   bootstrap scripts that accept `--url/--key/--org/--department/--location`
   (or PowerShell parameters `-ServerUrl/-Key/-Org/-Department/-Location` and
-  MSI/EXE properties `URL/KEY/ORG/DEPARTMENT/LOCATION`), verify the trusted
-  Ed25519 manifest signature with a public key embedded in the script before
-  downloading or executing the artifact, verify the artifact checksum/size
-  and pass the signed release fields into enrollment verification by the
-  installed agent; they contain no embedded registration secret. The shell
-  script also supports `--uninstall` with explicit
-  `--preserve-credentials|--revoke-credentials`; the PowerShell script supports
-  `-Uninstall -Credentials preserve|revoke`. Credential removal on uninstall is
-  local only: it removes the local configuration/state and never claims that
-  the server credential was revoked. The existing server-side revocation is
-  the administrator browser API `POST /api/v1/agents/{id}/revoke`; there is no
-  agent-authenticated self-revoke API in v1. The shell verifier uses OpenSSL
-  Ed25519 (`pkeyutl -rawin`) with a stdlib-only Python 3 fallback for older
-  OpenSSL (for example Ubuntu 20.04 / Debian 11) and fails closed when neither
-  is available.
+  MSI/EXE properties `URL/KEY/ORG/DEPARTMENT/LOCATION`), rely on the configured
+  MIRV server over verified TLS as the trust source, select the matching
+  platform/artifact from the catalog, verify artifact size/SHA-256 before
+  execution, write a protected enrollment bootstrap and invoke the native
+  installer; they contain no embedded registration secret and require no
+  publisher/signing keys. The shell script also supports `--uninstall` with
+  explicit `--preserve-credentials|--revoke-credentials`; the PowerShell script
+  supports `-Uninstall -Credentials preserve|revoke`. Credential removal on
+  uninstall is local only: it removes the local configuration/state and never
+  claims that the server credential was revoked. The existing server-side
+  revocation is the administrator browser API
+  `POST /api/v1/agents/{id}/revoke`; there is no agent-authenticated
+  self-revoke API in v1.
 - Linux packages: `agent/packaging/linux/build-packages.sh` builds DEB and RPM
   for amd64/arm64. Both packages use `/etc/mirv-agent/bootstrap.json` (0600)
   as the noninteractive preseed enrollment file; upgrade preserves existing
@@ -748,8 +751,9 @@ Artifacts group (section 6):
   hides secret/deferred-action properties from MSI logs, and deferred custom
   actions receive parameters through immediate `CustomActionData` setters and
   fail installation/uninstallation on non-zero exit. The PowerShell script
-  downloads the signed artifact, verifies its manifest signature in managed
-  code and writes the enrollment bootstrap with a SYSTEM/Administrators ACL.
+  downloads the artifact from the configured server, verifies its size and
+  SHA-256 in managed code and writes the enrollment bootstrap with a
+  SYSTEM/Administrators ACL.
   Installers create `%ProgramFiles%\MIRV\Agent`, `%ProgramData%\MIRV\Agent`,
   and service `MirvAgent`; the bootstrap file is removed after enrollment.
   The Windows service currently runs under SCM LocalSystem because the
@@ -824,7 +828,7 @@ endpoints in `web/src/Agents.tsx`, `AgentKeys.tsx`, `AgentSchedules.tsx`,
 - Registration keys (org/instance scopes, optional directory bindings,
   expiry/use limits), one-time secret + server-generated Linux/Windows install
   commands, copy/dismiss and confirmed revocation; installation screen with
-  shell/DEB/RPM/EXE/MSI/PowerShell tabs and signed artifact manifest status.
+  shell/DEB/RPM/EXE/MSI/PowerShell tabs and unsigned artifact catalog status.
 - Agent card with status, effective schedule, active requests, version
   history, audit/request history and confirmed server-side actions (manual
   inventory/config/diagnostics request, credential rotation with one-time
@@ -863,99 +867,64 @@ actions are hidden for viewers and instance administration grants no implicit
 organization access. Browser coverage lives in `web/agents-smoke.mjs` and
 runs in `tests/compose-smoke.sh` (Chromium and, when enabled, Firefox).
 
-## 6. Artifacts and signed updates
+## 6. Artifacts and server-trusted updates
 
-- CI builds `agent/` as a separate module and provides packaging build scripts
-  for Linux DEB/RPM/shell and Windows EXE/MSI (including mandatory legacy
-  Windows build); `manifest.json` carries per-artifact
-  version/os/arch/sha256/size/min_version and immutable artifacts + public
-  verification keys are embedded into the MIRV image by the manual release
-  workflow (`workflow_dispatch` only) after the owner configures the signing
-  secret and approves publication. The default repository catalog remains
-  empty and fail-closed; branch pushes never publish it.
-- The manifest is signed with Ed25519 in CI/offline custody. Signature
-  format and canonicalization are versioned and tested (`mirv-agent-update-
-  manifest-v1`, length-prefixed fields including `key_id`; signature and
-  server-only `published_at` are excluded); public keys are embedded by
-  `key_id` with optional `not_before`/`not_after` validity windows and
-  revocation, and can be rotated with overlap. A compiled-in minimum version
-  floor rejects signed but vulnerable old releases. The same manifest
-  validates installer packages, enrollment bootstrap fields and agent
-  updates. `agent/cmd/mirv-agentsign` generates offline/CI Ed25519 keys
-  (private key written only to a `0600` file), derives public keyring JSON,
-  signs artifact manifest entries and verifies signed manifests/artifacts
-  (`verify`); release builds inject the production public keyring and floor
-  with `-X` overrides on `agent/internal/update` without storing private keys
-  in the repository. The manual release workflow builds, signs, embeds and
-  verifies the exact published image; see
-  [agent-operations.md](agent-operations.md). No private signing key is built
-  into the agent or server.
-- Update request payload contains only signed manifest fields. The agent
-  downloads from the same origin over HTTPS with size/time limits, verifies
-  manifest signature, artifact SHA-256 and size, checks semantic version and
-  min_version, atomically installs, keeps `.previous`, restarts, confirms
-  the new version and rolls back to `.previous` on failure. Local update
-  states are `pending -> accepted -> downloading -> installing ->
-  awaiting_restart -> succeeded|failed|rolled_back`. There is no lease or
-  terminal-result queue: after a successful apply the request remains active
-  (`running` on the server) while the agent reports nothing until startup
-  reconciliation against the actually running version/artifact/SHA-256
-  finishes; the next regular API cycle then reports the reconciled result.
-  Repeated requests report the reconciled state without re-applying. Results
-  always carry the actual running version; an agent already at the target
-  version skips reinstall and reports `succeeded/already_installed`, and the
-  server accepts update success only when that actual version equals the
-  request target. A mismatched or non-succeeded result is terminal `failed`
-  (`version_mismatch` or the reported detail code) and requires a new request,
-  so no automatic retry loop can occur.
-  The unprivileged agent verifies the signed manifest against embedded public
-  keys before any artifact download, stages the artifact in the state
-  directory with bounded size/time and SHA-256 verification, persists local
-  progress, and writes the fixed protected handoff request plus an atomic
-  `update-handoff` marker. A narrow root/system privileged helper
-  (`mirv-agent apply-update --config ... --request ... --installed ...`,
-  invoked by the Linux `mirv-agent-update.path`/`.service` units or the SysV
-  `mirv-agent-updater` watcher, and by a protected helper copy on Windows)
-  re-reads the request, re-verifies signature, floor, installed/candidate
-  identity, upgrade/min-version, private staged file ownership/permissions,
-  size and SHA-256. It copies the installed binary to `.previous` and
-  atomically replaces the installed path with the candidate, so the installed
-  binary is never absent between renames; if an interrupted legacy operation
-  left it missing, the Linux systemd/SysV watcher restores it from
-  `.previous` before invoking the helper, and the helper/recovery path also
-  restores `.previous` on Linux and Windows before probing the installed
-  version. If the installed version already equals the target version, the
-  helper does not restore `.previous` or reinstall the staged candidate; it
-  verifies the installed file against the signed manifest (SHA-256 and
-  size) and confirms the target version.
-  It requests `awaiting_restart`, restarts the service and confirms a fresh
-  target-version health status written after restart. Any failure before or
-  after restart restores `.previous`, restarts the old service, confirms a
-  fresh old-version health status after that restart and only then records
-  `rolled_back`/`rollback_completed`; failure to restore or confirm the
-  previous service records `failed`/`rollback_failed`. Recovery also restarts
-  the unchanged service if a helper fails while the service is stopped. All
-  external version probes and Linux service/watcher commands have hard timeout
-  and output bounds aligned with the update service timeout. Linux service
-  starts fail closed if no update watcher is active. The helper preserves the
-  state file owner.
-  Wrong signature/hash, wrong key, oversize/short download, old/incompatible
-  version, unsafe staged file, key rotation/revocation, security floor,
-  replaced/corrupted install, service restart/health failure and `.previous`
-  rollback are covered by mandatory tests for Linux amd64/arm64 and Windows
-  modern/legacy builds. A real Windows 7/10/11 runtime apply/rollback check
-  remains declared, not confirmed, and is a post-release owner practical test
-  per TMS #225 (not a blocker for the 0.5.0 release decision).
-- The embedded artifact catalog is fail-closed: the repository ships an empty
-  manifest and no private keys, so no update can succeed until a signed
-  release is built and its verified immutable artifacts are embedded. The
-  committed default public key is a placeholder with no private key; before
-  publishing an agent release the owner provisions the Ed25519 key pair in
-  secret custody, configures the GitHub Actions secret `AGENT_SIGNING_KEY` and
-  optional key id, and runs the manual release workflow per
-  [agent-operations.md](agent-operations.md). Private keys stay out of images,
-  repository, database and logs; missing/invalid keys or signatures fail
-  release closed.
+- The configured MIRV server is the trust source for installers and updates
+  (owner decision 27.12.2026). There is no publisher PKI, developer/instance
+  signing key, key ring, rotation/revocation or GitHub Actions signing secret.
+  The administrator trusts the deployed MIRV image and controls its updates;
+  server compromise is an accepted risk for update distribution. The
+  repository default catalog is empty/fail-closed; branch pushes never publish
+  a release.
+- CI builds `agent/` as a separate module and provides packaging build
+  scripts for Linux DEB/RPM/shell and Windows EXE/MSI (including mandatory
+  legacy Windows build). The manual release workflow
+  (`workflow_dispatch` only) builds all 11 supported artifacts, writes
+  `manifest.json` entries with version, artifact, os, arch, sha256, size,
+  min_version and published_at, and embeds the manifest, installers and
+  immutable artifacts into the MIRV image. The image serves
+  `/api/v1/mirv-agent/artifacts/manifest.json`, `install.sh`, `install.ps1`
+  and `/{version}/{artifact}` from the exact verified build.
+- Update request payload contains only manifest fields
+  (`version`, `artifact`, `os`, `arch`, `sha256`, `size`, `min_version`).
+  The agent downloads only from its configured server over verified TLS with
+  size/time limits (loopback HTTP is development-only), checks platform,
+  artifact name, SHA-256, size, semantic version and min_version, stages the
+  artifact with private permissions and writes the protected handoff request
+  plus atomic `update-handoff` marker. No artifact is installed before these
+  checks.
+- A narrow privileged helper (`mirv-agent apply-update --config ... --request
+  ... --installed ...`, invoked by the Linux `mirv-agent-update.path`/
+  `.service` units or SysV `mirv-agent-updater` watcher, and by a protected
+  helper copy on Windows) re-reads the handoff and revalidates staged file
+  ownership/permissions, size/SHA-256, installed/candidate identity,
+  version/min_version and upgrade direction. It copies the installed binary to
+  `.previous` and atomically replaces the installed path with the candidate,
+  so the installed binary is never absent between renames; interrupted
+  recovery restores `.previous` before probing the installed version. It
+  requests `awaiting_restart`, restarts the service and confirms fresh
+  target-version health after restart. Failure before/after restart restores
+  `.previous`, restarts and confirms the old version, reporting
+  `rolled_back`/`rollback_completed`; inability to restore/confirm reports
+  `failed`/`rollback_failed`. Already-at-target skips reinstall and verifies
+  installed size/SHA-256. External version/service/watcher commands have hard
+  timeout/output bounds. Linux update readiness works when the unprivileged
+  agent checks the root-owned watcher status (PID liveness via `/proc` when
+  signaling is not permitted) and fails closed when no watcher is active.
+- Update results report the actually running version; startup reconciliation
+  verifies version/artifact/binary SHA-256 and diagnoses mismatch instead of
+  trusting local state. The server accepts update success only when reported
+  actual version matches target; mismatch/non-succeeded is terminal `failed`
+  requiring a fresh request (no automatic retry loop). Local update states are
+  `pending -> accepted -> downloading -> installing -> awaiting_restart ->
+  succeeded|failed|rolled_back` with no lease/expiry/command journal.
+- Tests cover wrong/missing/oversized/short artifact, hash/size mismatch,
+  platform/version/min_version errors, unsafe staged file, replaced/corrupted
+  install, service restart/health failure and `.previous` rollback for Linux
+  amd64/arm64 and Windows modern/legacy builds, plus full unsigned catalog
+  build/serve/install/update e2e. Compatibility with earlier signed-build
+  agents/bootstrap files and migration 051 are described in
+  [agent-operations.md](agent-operations.md).
 
 ## 7. Snapshot JSON Schema v1
 
@@ -1066,10 +1035,9 @@ details may refine column names without changing contracts):
 - **037 `agent_snapshots_observations`**: `snapshots`, `observations`,
   `observation_identifiers`, `observation_assets`, `discrepancies`,
   `stock_suggestions`, `agent_policies`, import/validation functions.
-- **038 `agent_artifacts_audit`**: `artifact_releases` metadata (from signed
-  manifest; public keys remain in application configuration), audit/retention
-  cleanup indexes/functions and MCP integration functions. No private keys in
-  DB.
+- **038 `agent_artifacts_audit`**: initial `artifact_releases` metadata and
+  audit/retention cleanup/MCP integration functions (signature columns and
+  functions later removed by 051).
 - **039 `agent_schedule_hardening`**: historical command expiry/delivery
   materialization (superseded by 042); strict cron/timezone validators;
   classic DOM/DOW OR day matching, Sunday `0/7` union, ten-year rare-date
@@ -1100,8 +1068,8 @@ details may refine column names without changing contracts):
   merges jitter into `scheduled_for`, coalesces pending/running scheduled
   inventory and pending manual/bulk inventory, and cancels stale pending
   scheduled requests with `schedule_changed` events. Requests are capped at
-  50 pending/running per agent; updates require a matching signed artifact
-  and reject a second running update. Request idempotency keys are
+  50 pending/running per agent; updates require a matching active artifact
+  entry and reject a second running update. Request idempotency keys are
   `agent.request.create`, `agent.request.bulk`, `agent.request.cancel` and
   `agent.request.cancel_bulk`; audit object is `agent_request`.
 - **043 `agent_snapshot_history`**: owner decision 25.12. Adds
@@ -1224,6 +1192,14 @@ Core tables and invariants:
   multiplicity matching, manual-link precedence/conflict and remove-confirm
   completeness/ignored presence checks. Replaces `primary_inventory` to honor
   `no_reuse` for acceptance of additional serial-less components.
+- **051 `agent_unsigned_artifacts`**: TMS #300 revised 27.12.2026. Removes
+  publisher signing columns/functions from `artifact_releases`,
+  `artifact_release_json`, `artifact_sync` and `request_payload_valid`,
+  updates `artifact_for_update`, clears derived artifact rows for re-sync of
+  the unsigned embedded catalog and drops `key_id`/`signature`. Existing
+  agents, credentials, snapshots, requests and Inventory data are preserved;
+  normal inventory/config works without update payload changes and old update
+  payloads with `key_id`/`signature` are rejected/require recreation.
 - **050 `inventory_identity_review_fixes`**: TMS #296 review e734499.
   Recalculates conflict flags for all remaining cards in old/new identity
   groups atomically after serial/inventory/type/manufacturer/organization
@@ -1278,9 +1254,8 @@ Core tables and invariants:
   updated_by/at)`; `retention_days` is retained for API compatibility but
   no longer deletes snapshot history.
 - `artifact_releases(version, artifact, os, arch, sha256, size_bytes,
-  min_version, key_id, signature, manifest_sha256, published_at, PRIMARY KEY
-  (version, artifact))` loaded from verified embedded manifest; no private
-  key.
+  min_version, manifest_sha256, published_at, PRIMARY KEY (version, artifact))`
+  loaded from the embedded unsigned manifest (schema 51); no publisher key.
 
 Roles, RLS and SECURITY DEFINER:
 
@@ -1355,12 +1330,12 @@ Organization lifecycle:
 | Stolen agent credential | own agent requests/snapshots, metadata | 256-bit secret stored only as SHA-256; owner-only file ACL (0600/Windows ACL); rotation/revocation, archive blocks API; agent cannot access Vault/Runbooks/other agents/orgs; TLS; no logging; negative tests. |
 | Leaked registration key | new enrollments into target org | Shown once, digest only, org/instance binding, expiry/max uses/revocation, directory/org validation, rate limit by IP/key, audit, secret not in GET URLs/logs. |
 | Replay/impostor enrollment or request result | agent identity, request state | TLS origin check, nonce in enroll, digest lookup, request state machine with UUID idempotency, idempotent sample_id/result hash, audit. |
-| Compromised update channel / malicious binary | all hosts running agent | Ed25519 manifest signature with built-in public key, sha256/size/version checks, immutable embedded artifacts, no private key on server/agent, atomic install + `.previous` rollback, privileged helper revalidates, key rotation/revocation; tests bad signature/hash/version/rollback. |
+| Compromised update channel / malicious binary | all hosts running agent | Configured server is trust source over verified TLS; same-origin download, size/SHA-256/platform/version checks, immutable embedded catalog, atomic install + `.previous` rollback, privileged helper revalidates; tests bad hash/size/version/rollback. Server compromise risk for updates accepted by owner (no publisher PKI). |
 | Cross-tenant or ACL bypass | other org data/assets/keys | Separate middleware prefixes, explicit org scope, composite integrity checks, RLS forced, SECURITY DEFINER fixed search_path, no direct runtime grants, live membership checks, MCP scope ∩ role, negative API/DB tests. |
-| Host privilege escalation / arbitrary execution | host, data | Fixed request set/no shell, bounded collectors/timeouts, daemon runs unprivileged except narrow update helper which verifies signature/manifest; no local listener; diagnostics fixed safe fields; no arbitrary paths. |
+| Host privilege escalation / arbitrary execution | host, data | Fixed request set/no shell, bounded collectors/timeouts, daemon runs unprivileged except narrow update helper which revalidates manifest/staged file/version; no local listener; diagnostics fixed safe fields; no arbitrary paths. |
 | Sensitive data leakage in snapshots/logs | secrets, documents, license keys, PII | Allowlisted collectors, explicit exclusion list, redaction, strict schema/size limits, gzip storage, no license keys/process command lines/arbitrary files; logs/config never contain credential; snapshots not in MCP secret surfaces; backup access controlled. |
 | Availability abuse / queue flooding | server, agent disk, DB | Rate limits enroll/poll/snapshot/import, fixed payload/size limits, pending coalescing/cancel, active-request cap, scheduler advisory lock/idempotent unique keys, jitter, bounded backoff <= 5 min, request/rate-limit cleanup (snapshot history permanent). |
-| Compromised MIRV server | inventory metadata, integration keys | Agent has no Vault/Runbooks access and stores no update signing key; signed updates limit code injection; fixed requests limit host action; server DB secrets hashed; root/backups protected. Residual: server can read snapshots/requests for its org scope. |
+| Compromised MIRV server | inventory metadata, integration keys, update distribution | Agent has no Vault/Runbooks access; fixed requests limit host action; server DB secrets hashed; root/backups protected. Residual (accepted by owner 27.12.2026): server compromise can read snapshots/requests for its org scope and distribute updates; no publisher signature boundary. |
 | MirvMon/namespace collision | joint host operation | Distinct names/paths/services/packages/ports/API/schema/keys; no runtime or remote activation; joint-install test required. |
 | Offline snapshot loss/corruption | current snapshot | The agent stores only the single actual snapshot (one snapshot envelope in `queue.json`), replaced atomically via rename (0600, fsync); the commit point is the atomic rename: pre-commit failures preserve the previous snapshot on disk and in memory, while post-commit directory-sync warnings are applied to memory and reported so Store/lastCollection/config/enroll/update/health/CLI never hide `CommittedError` or diverge from disk. Diagnostics are safe (redacted, no secrets) and never claim durability when post-rename sync failed. Legacy FIFO `queue.json` JSON arrays are migrated atomically to the newest valid snapshot (empty array to an empty store; corrupt/oversized input is rejected unchanged); no quantity limit and no quarantine. Pending delivery never blocks a due/forced collection: a new snapshot replaces the pending one and multi-day offline recovery delivers only the latest actual snapshot. Redelivery repeats the current snapshot while the server is unreachable and never creates duplicates by sample_id (idempotent update). Confirmed acceptance is persisted in `snapshot-delivery.json` keyed by sample_id and content digest, so a delivered snapshot is not uploaded again after restart while an undelivered one is redelivered with the same sample_id; a crash before the delivery record is written safely falls back to redelivery. Mandatory `Once(require_delivery)` succeeds only after a confirmed acceptance, not on permanent/local-limit rejection or failed inventory request. last collection time is persisted before memory updates in `last-collection.json`; negotiated snapshot/result limits are enforced locally; health file no secrets. |
 | Resource exhaustion via large/weird snapshots | server/DB | Server-side schema/size/string/array limits, 4 MiB JSON cap, compression bomb checks (uncompressed/gzip limits), gzip safe, rate limit, 413/422, bounded recursion, SQL parameterization. |
@@ -1423,9 +1398,9 @@ node tests/agent-prototype-smoke.mjs
 Stage 2 server checks are automated by `tests/agent-smoke.py`,
 `tests/schema-smoke.sh`, `tests/org-upgrade-smoke.sh`,
 `tests/restore-smoke.sh` and `tests/compose-smoke.sh`. Stage 10 (TMS #225)
-verification is recorded in
+and the revised TMS #300 verification are recorded in
 [agent-verification.md](agent-verification.md); automated agent, installer,
-signed-update and available Linux/container checks are implemented, while
+unsigned update and available Linux/container checks are implemented, while
 real target-OS runtime checks unavailable on tomas remain declared, not
 confirmed, and are post-release owner tests (not a blocker for the 0.5.0
 release decision). The list below is the verification coverage map.
@@ -1452,7 +1427,7 @@ release decision). The list below is the verification coverage map.
   (path-scoped service fields, observed IPs, boot time, diagnostics and
   unordered collections normalized; OS/package install dates, hardware/software
   changes and unknown fields change hash; A-B-A); offline collect/import;
-  Ed25519/sha256/size/rollback; worker-isolated real blocking/timeout and
+  SHA-256/size/platform/version checks and rollback; worker-isolated real blocking/timeout and
   repeated-cancellation leak checks, output bounds, strict snapshot
   validation, degraded-state blocking and recovery; update awaiting_restart
   crash/restart reconciliation and mismatch diagnosis; registry partial-EOF
@@ -1483,15 +1458,17 @@ release decision). The list below is the verification coverage map.
   Inventory changes, backup/restore with non-empty agent data.
 - System/e2e: Linux DEB/RPM/shell install-upgrade-uninstall in isolated
   VM/container (`tests/agent-installer-smoke.sh` covers binary/DEB/RPM with
-  test-signed manifests, negative signature, preseed 0600, service user,
-  first snapshot, preserve/revoke uninstall and MirvMon path/service
-  coexistence); Windows MSI/EXE/legacy build and PowerShell verifier compile/
-  package checks, with real Windows MSI/EXE silent install/service/update/
-  rollback marked declared, not confirmed until post-release owner tests
-  (not a blocker for the 0.5.0 release decision per TMS #225);
+  unsigned catalogs, malformed/checksum negatives, preseed 0600, service user,
+  first snapshot, unsigned self-update/rollback backup, preserve/revoke
+  uninstall and MirvMon path/service coexistence); release smoke covers all 11
+  artifacts, exact image serving and install from built catalog; Windows
+  MSI/EXE/legacy build and PowerShell script parse/selection compile/package
+  checks, with real Windows MSI/EXE silent install/service/update/rollback
+  marked declared, not confirmed until post-release owner tests (not a blocker
+  for the 0.5.0 release decision per TMS #225);
   joint install with MirvMon Agent on one host;
   server outage redelivery of the current snapshot without duplicates; first
-  snapshot after enroll; bulk request/cancel; rotate/revoke; signed
+  snapshot after enroll; bulk request/cancel; rotate/revoke; unsigned
   update good/bad; rollback; offline JSON import; matching/manual resolve/
   stock suggestions (#222); browser checks in both themes/locales/
   mobile/keyboard (`web/agents-smoke.mjs` in `tests/compose-smoke.sh`,
@@ -1515,8 +1492,9 @@ release decision). The list below is the verification coverage map.
 - The stage 10 verification matrix, available-environment results, AC
   checklist and explicitly unverified scenarios are in
   [agent-verification.md](agent-verification.md).
-- Release publication (including owner provisioning of the signing key in
-  secret custody, tags/images/GitHub release) is permitted only after explicit
-  owner approval. The manual `workflow_dispatch` release workflow builds,
-  signs, embeds and verifies agent artifacts using that secret; branch pushes
-  and ordinary CI runs never publish a release.
+- Release publication (tags/images/GitHub release) is permitted only after
+  explicit owner approval. The manual `workflow_dispatch` release workflow
+  builds all 11 artifacts, embeds the unsigned manifest/catalog and installers
+  in the image, verifies the exact published image and publishes without
+  publisher keys or GitHub signing secrets; branch pushes and ordinary CI
+  runs never publish a release.

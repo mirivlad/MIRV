@@ -27,7 +27,7 @@ curl --fail --silent "$base/api/v1/build" | python3 -c 'import json,os,sys; x=js
 test "$( "${dc[@]}" exec -T app id -u )" = 65532
 echo 'PASS: health, PostgreSQL readiness, build metadata and non-root user'
 if [[ -n "${MIRV_EXPECT_AGENT_MANIFEST:-}" ]]; then
-  python3 tests/agent-release-image-smoke.py "$base" "$MIRV_EXPECT_AGENT_MANIFEST" "${MIRV_EXPECT_AGENT_KEYRING:-}"
+  python3 tests/agent-release-image-smoke.py "$base" "$MIRV_EXPECT_AGENT_MANIFEST"
   if [[ "${MIRV_AGENT_RELEASE_ONLY:-0}" = 1 ]]; then
     exit 0
   fi

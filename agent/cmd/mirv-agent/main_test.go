@@ -194,7 +194,7 @@ func TestApplyUpdateArgumentsAndInvalidHandoff(t *testing.T) {
 	configPath := validTestConfig(t, "https://mirv.example.test")
 	manifest := protocol.UpdateManifest{
 		Version: "0.6.0", Artifact: "linux-amd64", OS: runtime.GOOS, Arch: runtime.GOARCH,
-		SHA256: strings.Repeat("a", 64), Size: 10, MinVersion: "0.5.0", KeyID: "k1", Signature: "sig",
+		SHA256: strings.Repeat("a", 64), Size: 10, MinVersion: "0.5.0",
 	}
 	directory := t.TempDir()
 	requestPath := filepath.Join(directory, "update-request.json")
@@ -233,7 +233,7 @@ func TestApplyUpdateInvokesHelperAndPropagatesFailures(t *testing.T) {
 	configPath := validTestConfig(t, "https://mirv.example.test")
 	manifest := protocol.UpdateManifest{
 		Version: "0.6.0", Artifact: "linux-amd64", OS: runtime.GOOS, Arch: runtime.GOARCH,
-		SHA256: strings.Repeat("a", 64), Size: 10, MinVersion: "0.5.0", KeyID: "k1", Signature: "sig",
+		SHA256: strings.Repeat("a", 64), Size: 10, MinVersion: "0.5.0",
 	}
 	directory := t.TempDir()
 	requestPath := filepath.Join(directory, "update-request.json")
@@ -244,10 +244,9 @@ func TestApplyUpdateInvokesHelperAndPropagatesFailures(t *testing.T) {
 	var applyCalls, recoverCalls int
 	var gotRequest, gotInstalled string
 	var gotParent int
-	var gotVerifier update.Verifier
-	applyUpdateHandoff = func(request, installed string, parent int, verifier update.Verifier) (update.Handoff, error) {
+	applyUpdateHandoff = func(request, installed string, parent int) (update.Handoff, error) {
 		applyCalls++
-		gotRequest, gotInstalled, gotParent, gotVerifier = request, installed, parent, verifier
+		gotRequest, gotInstalled, gotParent = request, installed, parent
 		return update.Handoff{RequestID: testRequestID, Manifest: manifest}, nil
 	}
 	recoverUpdateHandoff = func(string, int) error { recoverCalls++; return nil }
@@ -258,8 +257,8 @@ func TestApplyUpdateInvokesHelperAndPropagatesFailures(t *testing.T) {
 	if code != exitSuccess {
 		t.Fatalf("apply success code=%d stderr=%q", code, stderr)
 	}
-	if applyCalls != 1 || recoverCalls != 0 || gotRequest != requestPath || gotInstalled != installedPath || gotParent != 42 || gotVerifier == nil {
-		t.Fatalf("helper call apply=%d recover=%d request=%q installed=%q parent=%d verifier=%v", applyCalls, recoverCalls, gotRequest, gotInstalled, gotParent, gotVerifier)
+	if applyCalls != 1 || recoverCalls != 0 || gotRequest != requestPath || gotInstalled != installedPath || gotParent != 42 {
+		t.Fatalf("helper call apply=%d recover=%d request=%q installed=%q parent=%d", applyCalls, recoverCalls, gotRequest, gotInstalled, gotParent)
 	}
 	if _, err := os.Stat(requestPath); !os.IsNotExist(err) {
 		t.Fatalf("handoff request was not removed: %v", err)
@@ -268,7 +267,7 @@ func TestApplyUpdateInvokesHelperAndPropagatesFailures(t *testing.T) {
 		t.Fatalf("handoff marker was not removed: %v", err)
 	}
 
-	applyUpdateHandoff = func(string, string, int, update.Verifier) (update.Handoff, error) {
+	applyUpdateHandoff = func(string, string, int) (update.Handoff, error) {
 		return update.Handoff{}, update.ErrRolledBack
 	}
 	if err := update.WriteHandoff(requestPath, update.Handoff{RequestID: testRequestID, Manifest: manifest}); err != nil {
@@ -283,7 +282,7 @@ func TestApplyUpdateInvokesHelperAndPropagatesFailures(t *testing.T) {
 		t.Fatal("apply-update stderr leaked credential")
 	}
 
-	applyUpdateHandoff = func(string, string, int, update.Verifier) (update.Handoff, error) {
+	applyUpdateHandoff = func(string, string, int) (update.Handoff, error) {
 		return update.Handoff{}, errors.New("apply failed " + strings.TrimPrefix(testCredential, "mirva_"))
 	}
 	if err := update.WriteHandoff(requestPath, update.Handoff{RequestID: testRequestID, Manifest: manifest}); err != nil {

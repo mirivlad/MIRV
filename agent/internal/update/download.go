@@ -15,7 +15,7 @@ import (
 )
 
 // ErrChecksumMismatch reports a downloaded artifact that does not match the
-// signed manifest size or SHA-256 digest.
+// manifest size or SHA-256 digest.
 var ErrChecksumMismatch = errors.New("update checksum mismatch")
 
 // ArtifactClient is the authenticated transport boundary used by Downloader.

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Minimal loopback MIRV Agent API test server.
 
-Serves a signed artifact manifest and artifact files from --artifacts, accepts
-enrollment, delivers one immediate inventory request, records request results
-and snapshot uploads. Used only by installer smoke tests; no production code.
+Serves an unsigned artifact catalog and artifact files from --artifacts,
+accepts enrollment, delivers inventory and optional update requests, records
+request results and snapshot uploads. Used only by smoke tests; no production
+code.
 """
 import argparse
 import base64
@@ -28,6 +29,9 @@ STATE = {
     "pending": None,
     "snapshot_sample": None,
     "requests": [],
+    "active_update": None,
+    "update_downloads": 0,
+    "update_reported": False,
 }
 
 
@@ -87,6 +91,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return
             self.send_json(404, {"error": "not_found"})
             return
+        if path.startswith("/api/v1/mirv-agent/updates/"):
+            if not self.authorized():
+                self.send_json(401, {"error": "invalid_credential"})
+                return
+            parts = path[len("/api/v1/mirv-agent/updates/"):].split("/")
+            if len(parts) != 2 or "/" in parts[1]:
+                self.send_json(404, {"error": "not_found"})
+                return
+            request_id, artifact = parts
+            with LOCK:
+                active = STATE["active_update"]
+                if (active is None or active["request_id"] != request_id or
+                        artifact != self.server.update_artifact or not self.server.update_version):
+                    self.send_json(404, {"error": "not_found"})
+                    return
+                STATE["update_downloads"] += 1
+            self.serve_file(os.path.join(self.server.update_version, artifact))
+            return
         if path == "/api/v1/mirv-agent/config":
             if not self.authorized():
                 self.send_json(401, {"error": "invalid_credential"})
@@ -98,6 +120,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     requests.append(STATE["pending"])
                     STATE["requests"].append(STATE["pending"])
                     STATE["pending"] = None
+                if STATE["active_update"] is not None and not STATE["update_reported"]:
+                    requests.append(STATE["active_update"])
             self.send_json(200, {
                 "config_revision": 1,
                 "server_time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -167,8 +191,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not self.authorized():
                 self.send_json(401, {"error": "invalid_credential"})
                 return
+            request_id = path[len("/api/v1/mirv-agent/requests/"):-len("/result")].strip("/")
             with LOCK:
                 STATE["results"] += 1
+                if STATE["active_update"] is not None and STATE["active_update"]["request_id"] == request_id:
+                    STATE["update_reported"] = True
             self.send_json(200, {"replayed": False, "state": "succeeded"})
             return
         if path == "/api/v1/mirv-agent/snapshots":
@@ -184,6 +211,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with LOCK:
                 STATE["snapshots"] += 1
                 STATE["snapshot_sample"] = sample_id
+                if (self.server.update_payload is not None and STATE["active_update"] is None
+                        and not STATE["update_reported"]):
+                    STATE["active_update"] = {
+                        "request_id": new_uuid(),
+                        "kind": "update",
+                        "reason": "manual",
+                        "payload": self.server.update_payload,
+                    }
             self.send_json(201, {"sample_id": sample_id, "status": "accepted"})
             return
         if path == "/api/v1/mirv-agent/diagnostics":
@@ -201,9 +236,25 @@ def main():
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--artifacts", required=True)
     parser.add_argument("--port-file", default="")
+    parser.add_argument("--update-version", default="")
+    parser.add_argument("--update-artifact", default="")
     args = parser.parse_args()
+    if bool(args.update_version) != bool(args.update_artifact):
+        parser.error("--update-version and --update-artifact must be used together")
     server = http.server.ThreadingHTTPServer((args.listen, args.port), Handler)
     server.artifacts = args.artifacts
+    server.update_version = args.update_version
+    server.update_artifact = args.update_artifact
+    server.update_payload = None
+    if args.update_version:
+        manifest = json.load(open(os.path.join(args.artifacts, "manifest.json"), encoding="utf-8"))
+        for release in manifest.get("releases", []):
+            if release.get("version") == args.update_version and release.get("artifact") == args.update_artifact:
+                server.update_payload = {key: release[key] for key in
+                                         ("version", "artifact", "os", "arch", "sha256", "size", "min_version")}
+                break
+        if server.update_payload is None:
+            raise SystemExit("update release not found in manifest")
     if args.port_file:
         with open(args.port_file, "w") as handle:
             handle.write(str(server.server_address[1]))

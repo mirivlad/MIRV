@@ -11,18 +11,18 @@ The authoritative protocol, API, schema, ACL, update and verification contract
 is [`docs/agent.md`](../docs/agent.md) with [ADR 0021](../docs/adr/0021-mirv-agent.md).
 The module implements the stage-3 scaffold, the stage-4 full host
 inventory collectors and snapshot v1 format, the simplified request
-control plane (revised TMS #230), signed updater/rollback implementation
-(stage 6), universal Linux/Windows installer packaging (stage 8), and stage
-10 verification/documentation (TMS #225). Operator installation, operations,
-backup/restore and troubleshooting are in
+control plane (revised TMS #230), self-update/rollback implementation
+(stage 6, server-trusted per TMS #300), universal Linux/Windows installer
+packaging (stage 8), and stage 10 verification/documentation (TMS #225).
+Operator installation, operations, backup/restore and troubleshooting are in
 [`docs/agent-operations.md`](../docs/agent-operations.md); validated
 configuration/bootstrap examples are in [`examples/`](examples/README.md);
 verification results and declared/unconfirmed scenarios are in
 [`docs/agent-verification.md`](../docs/agent-verification.md). The manual
-release workflow builds, signs, embeds and verifies the signed artifact
-catalog when the owner configures the signing key secret; production key
-provisioning and owner acceptance/publication approval remain explicit owner
-steps; no 0.5.0 release or production key is published by branch pushes.
+release workflow builds, embeds and verifies the unsigned artifact catalog
+without publisher keys or signing secrets; owner acceptance/publication
+approval remains an explicit owner step, and no 0.5.0 release is published by
+branch pushes.
 
 ## Stage 3 and 4 scope
 
@@ -102,15 +102,15 @@ Implemented:
   DOM/DOW OR and `0/7` Sunday union, ten-year rare-date search (including
   2096-2104), DST gap skips and overlap enumeration, and deterministic MD5
   jitter identical to the server SQL implementation.
-- Signed self-update and rollback: state machine (`pending -> accepted ->
+- Self-update and rollback: state machine (`pending -> accepted ->
   downloading -> installing -> awaiting_restart -> succeeded|failed|
-  rolled_back`), bounded authenticated same-origin download with size/time
-  and SHA-256 verification, semantic version/min-version and security-floor
-  checks, and Ed25519 manifest verification before download. The manifest
-  canonical format is versioned and unambiguous; the embedded public keyring
-  supports `not_before`/`not_after` overlap rotation and revocation. A
+  rolled_back`), bounded authenticated same-origin download from the
+  configured MIRV server over verified TLS with size/time and SHA-256
+  verification, platform/artifact/semantic-version/min-version checks. The
+  configured server is the trust source (owner decision 27.12.2026); there
+  is no publisher signature, embedded public key or key rotation. A
   privileged `apply-update` helper revalidates the protected handoff request,
-  staged file ownership/mode, signature, version and candidate identity,
+  staged file ownership/mode, size/SHA-256, version and candidate identity,
   copies the installed binary to `.previous` and atomically replaces the
   installed path (never leaving it absent between renames; the Linux
   systemd/SysV watcher and helper/CLI recovery restore `.previous` on Linux
@@ -136,14 +136,10 @@ Implemented:
   `already_installed`, and the server accepts success only when the actual
   version matches the target (mismatch or non-succeeded outcomes become
   terminal failure without an automatic retry loop). Success depends on the
-  actual running identity, never on a lease or expiry. No private signing key
-  is embedded in the agent; `agent/cmd/mirv-agentsign` supports offline/CI
-  key generation and manifest signing, and release builds can inject the
-  production public keyring and floor with `-X` overrides.
+  actual running identity, never on a lease or expiry.
 - Secret-safe health state and diagnostics redaction.
 - CLI: `run`, `check`, `once`, `enroll`, `collect`, `install`, `uninstall`,
-  `apply-update`, `version`; offline signing tool `mirv-agentsign` (`keygen`,
-  `public-key`, `sign`, `verify`).
+  `apply-update`, `version`.
 - Linux service/updater templates: `packaging/linux/mirv-agent.service`
   (systemd), `mirv-agent-update.path`/`mirv-agent-update.service` (root
   oneshot watcher on the atomic `update-handoff` marker), and SysV
@@ -156,9 +152,9 @@ Implemented:
   `uninstall` command stops/removes the service and explicitly preserves or
   removes local credentials/state (local removal only; server credential
   revocation remains the administrator API `POST /api/v1/agents/{id}/revoke`).
-  The remote bootstrap installer verifies the
-  signed manifest before executing downloaded code and delegates to this
-  native installer.
+  The remote bootstrap installer verifies the artifact size/SHA-256 from the
+  configured server catalog before executing downloaded code and delegates to
+  this native installer.
 
 Explicitly absent: monitoring, metrics, website probes, service/process
 management, arbitrary shell execution, inbound listeners/ports, and MirvMon
@@ -238,36 +234,37 @@ agent/packaging/windows/build-packages.sh --version 0.5.0 --output dist \
   --legacy dist/mirv-agent-windows-legacy-amd64.exe
 ```
 
-Stage 10 (TMS #225) adds verification/docs/examples; TMS #300 integrates the
-existing build, `mirv-agentsign`, catalog and signature verification into the
+Stage 10 (TMS #225) adds verification/docs/examples; TMS #300 (revised
+27.12.2026) integrates the existing build and unsigned catalog into the
 manual release workflow (`workflow_dispatch`): it builds all supported
-artifacts, signs the manifest using the owner-provided `AGENT_SIGNING_KEY`
-secret, embeds the public keyring/catalog in the image, verifies the exact
-published image and fails closed on missing/invalid key or signature. Owner
-key provisioning, secret setup/backup and release publication remain explicit
-owner decisions; branch pushes never publish a release and the preview release
-workflow stays manual (`workflow_dispatch`).
+artifacts, embeds the manifest with versions/sizes/SHA-256 and installers in
+the image, verifies the exact published image, and publishes the release
+without publisher keys or GitHub signing secrets. Owner acceptance and
+release publication remain explicit owner decisions; branch pushes never
+publish a release and the preview release workflow stays manual
+(`workflow_dispatch`).
 
 ## Tests
 
-The installer smoke test `tests/agent-installer-smoke.sh` builds test-signed
-artifacts, packages and runs isolated Linux containers covering signed-manifest
-verification (including a tampered-manifest negative check), binary/DEB/RPM
-install, upgrade, uninstall with credential preserve/revoke, preseed bootstrap
-0600, service account/health/first snapshot, and coexistence with MirvMon
+The installer smoke test `tests/agent-installer-smoke.sh` builds unsigned
+test artifacts, packages and runs isolated Linux containers covering manifest
+and artifact checksum negatives, binary/DEB/RPM install, unsigned update from
+the configured server (version/hash/restart/backup and preserved config),
+upgrade, uninstall with credential preserve/revoke, preseed bootstrap 0600,
+service account/health/first snapshot, and coexistence with MirvMon
 paths/services. It also checks statically that the agent has no inbound
 listener, no MirvMon runtime dependency/import and no MirvMon agent/management
 API namespace. The release smoke test `tests/agent-release-smoke.sh` (CI job
-`agent-release`) exercises the release build with a disposable test key: all
-11 artifacts, manifest signing, public-key embedding in scripts/binaries/
-catalog, exact image manifest/artifact verification, and negative missing/
-invalid key, tampered signature, wrong-key and missing-artifact rejection.
-Signing key setup and backup are documented in
-[`docs/agent-operations.md`](../docs/agent-operations.md); production keys are
-never generated in CI or on instances. The Windows PowerShell Ed25519 verifier
-is tested when `pwsh` is available; real Windows MSI/EXE/legacy runtime install
-and rollback remain declared, not confirmed, until post-release owner
-practical tests. The full verification matrix is in
+`agent-release`) exercises the release build without keys: all 11 artifacts,
+manifest/catalog validation, exact image serving, install from the built
+server catalog, and negative mismatch/missing/invalid scenarios.
+Compatibility with earlier signed-build agents and bootstrap files is
+documented in
+[`docs/agent-operations.md`](../docs/agent-operations.md); no publisher keys
+are generated in CI or on instances. The Windows PowerShell script parse and
+installer selection check runs when `pwsh` is available; real Windows
+MSI/EXE/legacy runtime install and rollback remain declared, not confirmed,
+until post-release owner practical tests. The full verification matrix is in
 [`docs/agent-verification.md`](../docs/agent-verification.md); configuration
 examples (`examples/config-*.json`, `examples/bootstrap-*.json`) are validated
 by `go test ./...` (`examples/examples_test.go`).

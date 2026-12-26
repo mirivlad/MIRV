@@ -135,7 +135,7 @@ func TestRequestValidation(t *testing.T) {
 	}
 	update := base
 	update.Kind = "update"
-	update.Payload = json.RawMessage(`{"version":"1.2.3","artifact":"linux-amd64","os":"linux","arch":"amd64","sha256":"` + strings.Repeat("a", 64) + `","size":10,"min_version":"1.0.0","key_id":"k1","signature":"sig"}`)
+	update.Payload = json.RawMessage(`{"version":"1.2.3","artifact":"linux-amd64","os":"linux","arch":"amd64","sha256":"` + strings.Repeat("a", 64) + `","size":10,"min_version":"1.0.0"}`)
 	if err := update.Validate(); err != nil {
 		t.Fatalf("valid update request rejected: %v", err)
 	}
@@ -143,16 +143,21 @@ func TestRequestValidation(t *testing.T) {
 	if update.Validate() == nil {
 		t.Fatal("incomplete update manifest accepted")
 	}
+	legacySigned := update
+	legacySigned.Payload = json.RawMessage(`{"version":"1.2.3","artifact":"linux-amd64","os":"linux","arch":"amd64","sha256":"` + strings.Repeat("a", 64) + `","size":10,"min_version":"1.0.0","key_id":"k1","signature":"sig"}`)
+	if legacySigned.Validate() == nil {
+		t.Fatal("legacy publisher-signed update payload accepted")
+	}
 	for _, artifact := range []string{"mirv-agent-linux-amd64", "mirv-agent-windows-amd64.exe", "mirv-agent-windows-legacy-amd64.exe"} {
 		valid := update
-		valid.Payload = json.RawMessage(`{"version":"1.2.3","artifact":"` + artifact + `","os":"windows","arch":"amd64","sha256":"` + strings.Repeat("a", 64) + `","size":10,"min_version":"1.0.0","key_id":"k1","signature":"sig"}`)
+		valid.Payload = json.RawMessage(`{"version":"1.2.3","artifact":"` + artifact + `","os":"windows","arch":"amd64","sha256":"` + strings.Repeat("a", 64) + `","size":10,"min_version":"1.0.0"}`)
 		if err := valid.Validate(); err != nil {
 			t.Fatalf("valid artifact name %q rejected: %v", artifact, err)
 		}
 	}
 	for _, artifact := range []string{"../agent.exe", "-agent.exe", "dir/agent.exe"} {
 		invalid := update
-		invalid.Payload = json.RawMessage(`{"version":"1.2.3","artifact":"` + artifact + `","os":"linux","arch":"amd64","sha256":"` + strings.Repeat("a", 64) + `","size":10,"min_version":"1.0.0","key_id":"k1","signature":"sig"}`)
+		invalid.Payload = json.RawMessage(`{"version":"1.2.3","artifact":"` + artifact + `","os":"linux","arch":"amd64","sha256":"` + strings.Repeat("a", 64) + `","size":10,"min_version":"1.0.0"}`)
 		if invalid.Validate() == nil {
 			t.Fatalf("unsafe artifact name %q accepted", artifact)
 		}

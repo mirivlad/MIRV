@@ -5,10 +5,11 @@ included in this repository, version line `0.5.x`. The protocol, API, schema,
 security model and threat model are authoritative in [`agent.md`](agent.md)
 and [ADR 0021](adr/0021-mirv-agent.md). Verification evidence and the list of
 scenarios still awaiting a real target host are in
-[`agent-verification.md`](agent-verification.md). No `0.5.0` release or signed
-production artifact is published; the manual release workflow is integrated
-and ready for owner provisioned signing custody and explicit publication
-approval.
+[`agent-verification.md`](agent-verification.md). No `0.5.0` release is
+published; the manual release workflow builds/embeds/verifies the unsigned
+artifact catalog and is ready for explicit owner publication approval. The
+configured MIRV server is the trust source; no publisher signing keys are
+used.
 
 MIRV Agent is not MirvMon and has no remote activation or runtime integration
 with MirvMon. It installs disjoint paths, services, packages, keys and API
@@ -20,7 +21,7 @@ namespaces and can coexist with an existing MirvMon Agent on the same host.
 |---|---|---|
 | Linux amd64 (systemd and SysV fallback) | `mirv-agent-linux-amd64`, DEB, RPM, `install.sh` | Built and unit-tested with Go 1.26.12; binary/DEB/RPM/shell install, upgrade, uninstall, service account, first snapshot and MirvMon-path coexistence tested in isolated Linux containers. |
 | Linux arm64 | `mirv-agent-linux-arm64`, DEB, RPM | Cross-compiled and unit-tested; DEB/RPM packages built. Runtime install/service checks remain post-release owner acceptance because no arm64 host is available on `tomas`. |
-| Modern Windows x64 (Windows 10/11, Server 2016/2019/2022/2025) | `mirv-agent-windows-amd64.exe`, EXE, MSI | Cross-compiled and Windows-tagged tests compiled with Go 1.26.12; EXE/MSI packages built and inspected; Ed25519 PowerShell verifier tested in CI when `pwsh` is available. Real silent install, service, update and rollback runtime tests are **declared, not confirmed** until practical owner tests after release. |
+| Modern Windows x64 (Windows 10/11, Server 2016/2019/2022/2025) | `mirv-agent-windows-amd64.exe`, EXE, MSI | Cross-compiled and Windows-tagged tests compiled with Go 1.26.12; EXE/MSI packages built and inspected; PowerShell script parse and installer selection checked when `pwsh` is available. Real silent install, service, update and rollback runtime tests are **declared, not confirmed** until practical owner tests after release. |
 | Legacy Windows x64 (Windows 7 SP1, 8, 8.1, Server 2008 R2 SP1, 2012, 2012 R2) | `mirv-agent-windows-legacy-amd64.exe`, legacy MSI | Cross-compiled and Windows-tagged tests compiled with pinned Go 1.20.14, matching the MirvMon v0.10.2 legacy toolchain baseline. Runtime install/service/update/rollback on legacy Windows is **declared, not confirmed** until practical owner tests after release. |
 | Unsupported Windows | none | Windows Server 2008 without R2, 32-bit/x86 Windows and Windows 7 without SP1 are unsupported. |
 
@@ -32,11 +33,12 @@ VM or test stand.
 
 ## Requirements
 
-- MIRV server with migrations through the current schema (schema 50 on this
-  branch: agent foundation 035–048 and Inventory identity 049–050) and a valid
-  HTTPS public origin (`MIRV_PUBLIC_ORIGIN`). The embedded artifact catalog must contain
-  signed artifacts before web/script/package downloads and updates can
-  succeed; the repository default is fail-closed.
+- MIRV server with migrations through the current schema (schema 51 on this
+  branch: agent foundation 035–048, Inventory identity 049–050 and unsigned
+  artifact catalog 051) and a valid HTTPS public origin
+  (`MIRV_PUBLIC_ORIGIN`). The embedded artifact catalog must contain published
+  artifacts before web/script/package downloads and updates can succeed; the
+  repository default is empty and fail-closed.
 - Outbound HTTPS (443) from the agent host to the MIRV origin. No inbound
   port, broker, local database or new server service is required.
 - Linux: root for installation, systemd or SysV init with the packaged
@@ -69,16 +71,17 @@ dismissing it only metadata remains. The server generates:
   `curl -fsSL https://<origin>/api/v1/mirv-agent/artifacts/install.sh | sh -s -- --url https://<origin> --key <mirvk_...> [--org UUID] [--department UUID] [--location UUID] [--format binary|deb|rpm]`
 - Windows PowerShell script:
   `Invoke-WebRequest https://<origin>/api/v1/mirv-agent/artifacts/install.ps1 -OutFile install.ps1; .\install.ps1 -ServerUrl https://<origin> -Key <mirvk_...> [-Org UUID] [-Department UUID] [-Location UUID]`
-- Direct DEB/RPM/EXE/MSI downloads from the signed manifest/artifact catalog
+- Direct DEB/RPM/EXE/MSI downloads from the artifact catalog
   (`/api/v1/mirv-agent/artifacts/manifest.json` and
   `/api/v1/mirv-agent/artifacts/<version>/<artifact>`).
 
-The generic scripts verify the embedded-trusted Ed25519 manifest signature
-before downloading or executing an artifact, verify the artifact SHA-256 and
-size, write a protected one-time bootstrap file, and invoke the native
-installer. They fail closed when verification or Ed25519 tooling is
-unavailable (the shell script uses OpenSSL Ed25519 with a stdlib-only Python 3
-fallback). The key is never placed in a GET URL.
+The configured MIRV server is the trust source. The generic scripts select the
+matching platform/artifact from the server manifest, download it over TLS
+(loopback HTTP only for development), verify the artifact size and SHA-256,
+write a protected one-time bootstrap file, and invoke the native installer.
+They fail closed on malformed metadata, unsupported platform or checksum/size
+mismatch. No publisher key or signature tooling is required. The registration
+key is never placed in a GET URL.
 
 ### Native binary installer
 
@@ -215,7 +218,7 @@ CLI commands and exit codes:
 | `collect --output PATH` | Offline snapshot v1 without URL, credential, service, config or queue. | 0 ok, 1 collection failure, 2 invalid; writes `0600` output (or stdout). |
 | `enroll --config BOOTSTRAP [--output-config PATH] [--queue-path PATH]` | Consume a protected bootstrap and write native config atomically. | 0 ok, 1 runtime/committed-warning, 2 invalid. |
 | `install ...` / `uninstall ...` | Native installer/uninstaller described above. | 0 ok, 1 failure, 2 invalid. |
-| `apply-update --config PATH --request PATH --installed PATH [--parent PID]` | Narrow privileged update helper invoked by watcher; re-verifies signed manifest, staged file and version, replaces atomically, restarts and rolls back on failure. | 0 ok, 1 apply/rollback failure, 2 invalid. |
+| `apply-update --config PATH --request PATH --installed PATH [--parent PID]` | Narrow privileged update helper invoked by watcher; re-verifies staged file ownership/mode, size/SHA-256, installed/candidate identity and version, replaces atomically, restarts and rolls back on failure. | 0 ok, 1 apply/rollback failure, 2 invalid. |
 | `version` | Print build metadata. | 0. |
 
 Do not invoke `apply-update` manually except for controlled recovery; the update
@@ -307,99 +310,90 @@ reason (where applicable), optimistic version/request key and recheck through
 the existing Inventory lifecycle. Full contract: [`agent.md`](agent.md) §5.5,
 §5.6, §7–§8.
 
-## Signed updates and rollback
+## Updates and rollback
 
-The server sends an `update` request only for agents with
-`self_update_v1`, from the signed artifact manifest. The agent verifies the
-Ed25519 manifest signature against embedded public keys (with
-`not_before`/`not_after` rotation windows and revocation), checks minimum
-version/security floor, downloads from the same HTTPS origin with size/time
-limits, verifies SHA-256/size and version, stages the candidate with protected
-permissions, and writes the protected handoff marker/request. The privileged
-helper re-verifies everything, keeps `.previous`, atomically replaces the
-binary without an absent interval, restarts the service and requires fresh
-target-version health written after restart. Any failure restores `.previous`,
-restarts and confirms the old version before reporting
-`rolled_back`/`rollback_completed`; inability to restore/confirm reports
-`failed`/`rollback_failed`. A target already installed is reported
-`already_installed` without reinstalling; restart version mismatch becomes
-`failed/version_mismatch` and requires a new request (no retry loop).
+The configured MIRV server is the trust source for updates. Publisher
+signatures, embedded public keys, key rings, rotation/revocation and GitHub
+Actions signing secrets are not used (owner decision 27.12.2026). Compromise of
+the server is an accepted risk for distributing updates; the administrator
+trusts the MIRV image they deploy and controls its updates.
 
-Signing private keys never exist in the repository, server image, database,
-logs or agent. The repository ships an empty artifact catalog and placeholder
-public key so downloads/updates fail closed until the owner provisions an
-Ed25519 key pair in secret custody and runs the manual release workflow. The
-workflow (`workflow_dispatch` only) builds/signs/embeds/verifies the artifacts;
-branch pushes and ordinary CI never publish a release or require the secret.
+The server sends an `update` request only for agents with `self_update_v1`,
+using the artifact catalog (version, artifact, os, arch, size, min_version,
+SHA-256, published_at). The agent downloads only from its configured server
+over HTTPS with verified certificates (the loopback HTTP development exception
+is unchanged), enforces size/time limits, verifies the artifact SHA-256 and
+size, checks platform/architecture, artifact name, semantic version and
+min_version, stages the candidate with private permissions, and writes the
+protected handoff marker/request. The privileged helper re-verifies the
+handoff, staged file ownership/mode, size/SHA-256, installed/candidate identity
+and version, keeps `.previous`, atomically replaces the binary without an
+absent interval, restarts the service and requires fresh target-version health
+written after restart. Any failure restores `.previous`, restarts and confirms
+the old version before reporting `rolled_back`/`rollback_completed`; inability
+to restore/confirm reports `failed`/`rollback_failed`. A target already
+installed is reported `already_installed` without reinstalling; restart
+version mismatch becomes `failed/version_mismatch` and requires a new request
+(no retry loop). Configuration, `agent_id` and credentials are preserved.
 
-## Release signing setup, key backup and manual publication
+An installed agent updates only from its configured server through the
+existing managed request/update mechanism (administrator request or standard
+update policy); there is no new update mode or publisher channel. Linux
+readiness checks the installed systemd path unit or SysV watcher without
+requiring root privileges to signal the root-owned watcher. The repository
+default artifact catalog is empty and fail-closed; branch pushes and ordinary
+CI never publish a release.
 
-The release workflow reuses `mirv-agentsign`, the existing packaging scripts,
-the embedded artifact catalog loader and Ed25519 verification; no new signing
-service or runtime architecture is introduced. Private keys are never generated
-on a MIRV instance or in CI, never committed, never placed in the build context
-or image and never logged.
+## Release build and manual publication
 
-### One-time owner setup (outside CI)
+The manual release workflow (`.github/workflows/preview-release.yml`,
+`workflow_dispatch` on `main` only) reuses the extension build/packaging
+scripts, the embedded artifact catalog loader and the current verification
+tests; no new architecture or signing infrastructure is introduced:
 
-1. On a trusted offline machine with protected storage, create one Ed25519
-   developer key pair with the existing tool (this is an owner action; do not
-   run it on a server instance or in agent CI):
-   `mirv-agentsign keygen --key-id mirv-agent-2026-01 --private-key /secure/path/release.key > keyring.json`.
-   The private file is a single base64 seed line with `0600` permissions; the
-   public key/key-id JSON is public.
-2. Add the private key file contents as a GitHub Actions repository secret
-   named `AGENT_SIGNING_KEY` (never paste it into an issue, PR, build log or
-   committed file). Optionally set repository variable
-   `AGENT_SIGNING_KEY_ID`; it defaults to `mirv-agent-2026-01` and must match
-   the key id used for signing and embedded in the release.
-3. Restrict repository/release administration and secret access to the owner.
-   The workflow requires the secret for `publish`; if it is missing, malformed
-   or stored with unsafe permissions, release fails before build/push.
-
-### Safe key backup and rotation
-
-- Keep at least two encrypted offline backups of the private key seed (for
-  example separate protected media or password-manager/escrow records) with
-  access limited to the owner; keep the backup separate from database backups.
-  Verify recovery by decrypting/importing into a temporary protected location
-  and deriving the same public key with `mirv-agentsign public-key`, then
-  remove the temporary copy.
-- Never store the private key in the repository, CI artifacts, container
-  images, PostgreSQL, Vault records, logs or chat. Do not regenerate/replace the
-  production key in CI or on a MIRV instance.
-- Losing the key prevents signing releases trusted by agents built with its
-  embedded public key. If rotation is needed, add the new public key with an
-  overlap window using the existing keyring/policy mechanism, update the secret
-  and key id, publish a release signed by the new key, and retire/revoke the
-  old key only after the overlap; keep old backups until no supported release
-  needs the old key.
-
-### Manual release behavior (`workflow_dispatch` on `main`)
-
-- `publish` requires a successful CI push run for the exact commit, a new
-  release tag allowed by the existing tag policy, and `AGENT_SIGNING_KEY`.
+- `publish` requires a successful CI push run for the exact commit and a new
+  release tag allowed by the tag policy. It requires no signing secret or key.
   It builds all 11 supported artifacts (Linux amd64/arm64 binaries and
-  DEB/RPM, Windows modern/legacy binaries, EXE and modern/legacy MSI) with the
-  derived public keyring and minimum-version floor embedded in the binaries.
-  It signs one manifest for every artifact with `mirv-agentsign`, substitutes
-  the public key into `install.sh`/`install.ps1`, stages the catalog without
-  the private key, and verifies signatures, sizes and SHA-256 digests with
-  `mirv-agentsign verify`.
+  DEB/RPM, Windows modern/legacy binaries, EXE and modern/legacy MSI), writes
+  the unsigned manifest with version/os/arch/size/min_version/SHA-256/
+  published_at for every artifact, and stages the catalog with `install.sh`
+  and `install.ps1` for the image build context.
 - It builds the server image from that staged catalog, runs the existing
   Docker Compose smoke suite against the exact locally built image, and
-  additionally verifies the image serves the exact signed manifest, all
-  artifacts, and install scripts with the expected public key. It then pushes
+  verifies the image serves the exact manifest, all 11 artifacts and the
+  scripts (with size/SHA-256 and no publisher-key assumptions). It then pushes
   the image, pulls the registry digest and requires the pulled image ID and
-  revision/version labels to match the tested image before creating the GitHub
-  release with Compose assets, signed manifest, install scripts and artifacts,
-  and before promoting `latest`. Any missing/invalid key or signature, missing
-  or mismatched artifact, image/catalog mismatch or digest mismatch fails
-  closed before publication.
+  revision/version labels to match the tested image before creating the
+  GitHub release with Compose assets, manifest, install scripts and all
+  artifacts, and before promoting `latest`. Missing or mismatched artifacts,
+  manifest/catalog tampering and image/digest mismatch fail closed.
 - `repair-latest` only repairs the `latest` alias for the newest already
   published release after checking the release, digest and image labels; it
-  neither rebuilds nor signs artifacts. Branch pushes never trigger the
+  neither rebuilds nor changes artifacts. Branch pushes never trigger the
   workflow and never publish images, releases or agent artifacts.
+
+### Compatibility with earlier agents and bootstrap files
+
+- Existing registered agents keep their server records, configuration,
+  `agent_id`, credentials, schedules and snapshot history. The new agent and
+  installer preserve the installed `config.json` and credentials on upgrade;
+  no re-enrollment is required for normal inventory/config/update behavior.
+- Agents built from the earlier signed-catalog revision still verify
+  Ed25519 signatures against embedded placeholder/public keys. They cannot
+  consume the unsigned manifest/catalog for self-update or new-installer
+  verification; update them by manually installing the new package/binary
+  (or running the existing-deployment upgrade path) before relying on
+  self-update. Their existing credential/config state is retained.
+- Old one-time enrollment bootstrap files containing the removed
+  `artifact`, `version`, `min_version`, `key_id`, `signature`, `sha256` or
+  `size` fields are rejected by the new strict bootstrap parser; regenerate
+  the bootstrap with the current installer or `mirv-agent install --url
+  --key`.
+- Server schema migration 051 replaces artifact catalog functions and clears
+  old derived artifact metadata so the unsigned catalog is synchronized at
+  startup; old update requests carrying `key_id`/`signature` payload fields
+  are not valid new update requests and must be recreated. Registration keys,
+  agent credentials, snapshots, audit and Inventory data are unchanged.
 
 ## Backup, restore and upgrade
 
@@ -416,9 +410,12 @@ matches, discrepancies, suggestions, policies and audit, but no plaintext
 registration keys or agent credentials. Protect backups accordingly.
 
 Before any schema upgrade, take a fresh dump and keep the Vault root-key backup
-separate. Migrations 035–050 are forward-only and additive (agent foundation
-035–048, Inventory identity 049–050); never start an older binary on a newer
-schema. The supported rollback is restoring the pre-upgrade dump with the
+separate. Migrations 035–051 are forward-only and additive (agent foundation
+035–048, Inventory identity 049–050, unsigned artifact catalog 051); never
+start an older binary on a newer schema. Migration 051 removes publisher
+signing columns/functions and clears derived artifact rows for re-sync of the
+unsigned embedded catalog; existing agent records, credentials, snapshots and
+Inventory data are preserved. The supported rollback is restoring the pre-upgrade dump with the
 matching old image; do not downgrade in place.
 Upgrades from v0.4.0-rc.2 (schema 34) and earlier supported releases are
 covered by CI. Restoring an older dump reverts agent records/credentials to
@@ -456,18 +453,19 @@ secret/state after revoking server-side.
 ### Upgrade paths
 
 - Server: use the standard Docker Compose/Portainer migration job; it runs
-  migrations through the current schema (035–050 on this branch) and then
+  migrations through the current schema (035–051 on this branch) and then
   starts the app only after readiness. Verify `/healthz`, `/readyz`, agent
   auth, and a scheduled/manual inventory request.
 - Linux agent: install newer DEB/RPM or re-run `install.sh`/`mirv-agent
   install`; config/credentials are preserved and service restarts. Package
   removal preserves local data unless purge/revoke is explicit.
-- Windows agent: run newer signed EXE/MSI; upgrade preserves config and
-  credentials. Verify service `MirvAgent` and local health after upgrade.
-- Signed self-update: use the admin request/update flow with signed artifacts
-  only; check request result and `health.json` version, test rollback in a
-  non-critical host before fleet rollout. Real update/rollback on Windows and
-  arm64 is a post-release owner check (see compatibility table).
+- Windows agent: run newer EXE/MSI; upgrade preserves config and credentials.
+  Verify service `MirvAgent` and local health after upgrade.
+- Self-update: use the admin request/update flow from the configured server
+  catalog; check request result and `health.json` version, test rollback in a
+  non-critical host before fleet rollout. Earlier signed-build agents require
+  a manual reinstall/package upgrade first (see compatibility notes above).
+  Real update/rollback on Windows and arm64 is a post-release owner check.
 
 ## Troubleshooting and safety
 
@@ -487,17 +485,20 @@ secret/state after revoking server-side.
   and redelivers with the same sample ID after connectivity returns. Multi-day
   offline recovery delivers only the latest snapshot; `queue_limit` is ignored.
 - Update failed/rolled back: inspect `update-state.json` and request result,
-  verify manifest signature/key id/floor and artifact SHA-256/size, service
-  health after restart and `.previous`; do not manually replace binaries while
-  the watcher is active.
+  verify the configured server, artifact size/SHA-256, platform/version and
+  min_version, service health after restart and `.previous`; do not manually
+  replace binaries while the watcher is active.
 - Windows LocalSystem note: the current accepted helper requires the service
   token and SYSTEM/Administrators ACLs; treat this as documented residual
   design decision until an approved unprivileged split exists. Do not loosen
   permissions as a workaround.
-- Security: no private signing keys, registration keys or agent credentials
-  in logs, snapshots, diagnostics, MCP, exports, backups beyond protected
-  storage, or repository. No remote activation through MirvMon or MirvMon
-  runtime/API integration exists; do not add one.
+- Security: registration keys and agent credentials never appear in logs,
+  snapshots, diagnostics, MCP, exports, backups beyond protected storage, or
+  repository. No publisher signing keys or GitHub signing secrets are used.
+  Update trust relies on the configured server over verified TLS and artifact
+  size/SHA-256/platform/version checks; protect the server image and registry
+  accordingly. No remote activation through MirvMon or MirvMon runtime/API
+  integration exists; do not add one.
 - Verification and release: run the automated matrix in
   [`agent-verification.md`](agent-verification.md) and require green CI for the
   exact commit. Owner acceptance after release starts with a non-critical host

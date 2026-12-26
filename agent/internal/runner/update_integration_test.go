@@ -221,7 +221,7 @@ func newSelfUpdateFixture(t *testing.T) *selfUpdateFixture {
 	manifest := protocol.UpdateManifest{
 		Version: "0.6.0", Artifact: "linux-amd64", OS: "linux", Arch: "amd64",
 		SHA256: hex.EncodeToString(digest[:]), Size: int64(len(artifact)),
-		MinVersion: "0.5.0", KeyID: "integration-key", Signature: "integration-signature",
+		MinVersion: "0.5.0",
 	}
 	payload, err := json.Marshal(manifest)
 	if err != nil {
@@ -265,7 +265,6 @@ func (fixture *selfUpdateFixture) manager(version string, apply func(context.Con
 	return update.Manager{
 		Store:            update.NewStore(fixture.queuePath),
 		Downloader:       update.Downloader{Client: fixture.client},
-		Verifier:         update.VerifierFunc(func(protocol.UpdateManifest) error { return nil }),
 		InstalledVersion: version, Artifact: "linux-amd64", OS: "linux", Arch: "amd64",
 		RunningSHA256: digest, Apply: apply, Now: now,
 	}

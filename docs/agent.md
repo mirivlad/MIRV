@@ -6,7 +6,7 @@ collectors/control plane, signed self-update/rollback (stage 6), universal
 Linux/Windows installer packaging (stage 8, TMS #223), the authenticated
 admin browser UI (stage 9, TMS #224) and Inventory matching/manual resolution/
 primary inventory/discrepancy history/stock suggestions (stage 7, TMS #222,
-migrations 044–047) are present in the working branch. Production signing/release automation remains
+migrations 044–048) are present in the working branch. Production signing/release automation remains
 #225; host/VM system tests, owner acceptance and release remain future gates;
 no release is published by this stage. The decision record is
 [ADR 0021](adr/0021-mirv-agent.md); TMS #213 is the parent task and #215 is
@@ -380,7 +380,23 @@ stales previous suggestions; confirmation rechecks observation/serial/facts,
 stock item state/balance/name match and host availability, marks stale and
 rejects with conflict if changed, otherwise calls the existing Inventory
 lifecycle `extract` transaction (FIFO/selected lot, optional host attach) with
-request key/version and idempotent replay.
+request key/version and idempotent replay. Incomplete snapshots
+(`summary.errors` non-empty or `collector.%` warnings, same criterion as
+discrepancy diff) never prove absence: reconciliation creates no
+`remove_component`, preserves existing proposals, and confirm of a removal
+proposal refuses on an incomplete current snapshot until a complete snapshot
+recalculates it. Ignored/unlinked observed components still count as present
+when checking removal. Known-PC reconciliation matches explicit manual links
+first, then unique strong IDs, then remaining serial-less observations to
+remaining host children by normalized `primary_component_payload` name/locator,
+tracks occupied asset IDs and compares identical multiplicity groups (equal
+counts produce no accept/remove and no arbitrary individual links; only net
+surplus/deficit is proposed; acceptance confirmation enforces occupancy and
+creates a truly additional serial-less card instead of reusing an accounted
+child). A confirmed manual link takes precedence over automatic candidates,
+is preserved across snapshots, yields install/move proposals for the selected
+asset when its parent differs, and becomes explicit conflict if the selected
+asset or identifiers become invalid.
 
 Migration 043 backfills existing pre-release `snapshots.state_sha256` with
 `content_sha256` instead of reparsing stored payloads. An upgraded
@@ -1172,6 +1188,13 @@ Core tables and invariants:
   (no automatic movement/duplicates), target-PC binding recheck in
   `stock_suggestion_resolve`, and manual host rebind mismatch detection
   (`accounting` discrepancy and component conflict; Inventory unchanged).
+- **048 `agent_incomplete_multiplicity_manual`**: review 26.12 after 561f895.
+  Adds `snapshot_incomplete`, `component_payload_key`,
+  `observation_asset_compatible`; updates `reconcile_system` for incomplete
+  snapshot absence safety, occupied-asset tracking, serial-less group
+  multiplicity matching, manual-link precedence/conflict and remove-confirm
+  completeness/ignored presence checks. Replaces `primary_inventory` to honor
+  `no_reuse` for acceptance of additional serial-less components.
 - **047 `agent_composition_reconciliation`**: owner clarification 26.12.
   Adds `inventory_suggestions(id, org_id, system_observation_id,
   component_observation_id, operation 'install_asset|move_component|

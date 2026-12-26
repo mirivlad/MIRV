@@ -92,7 +92,7 @@ kind asset/runbook, action add/remove, and request_key for mutation. Both source
 and target scope must allow access; standalone Runbooks require outside scope.
 Vault links (even labels) are deliberately excluded from MCP.
 
-## Agent tools (035–047)
+## Agent tools (035–048)
 
 Agent tools require an explicit organization UUID and intersect the token
 scope with current membership role. Read-only tools: list_agents, get_agent,

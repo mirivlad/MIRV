@@ -213,7 +213,7 @@ update source.
   and the #222 discovered-device/matching/stock design. The stage 9 production
   admin UI in `web/` implements agents, registration keys, installation,
   schedules, addressed requests, offline JSON import, changed-state raw
-  snapshot list/section/JSON/download and (TMS #222, migrations 044–047)
+  snapshot list/section/JSON/download and (TMS #222, migrations 044–048)
   discovered-device matching, primary inventory of host/components, manual
   resolution, discrepancies, organization policy and strict stale-checked
   stock suggestions plus persisted composition reconciliation proposals

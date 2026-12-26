@@ -535,7 +535,7 @@ func (s *identity) agentInventorySuggestionResolve(w http.ResponseWriter, r *htt
 	var result struct {
 		Status string `json:"status"`
 	}
-	if json.Unmarshal(out, &result) == nil && result.Status == "stale" {
+	if json.Unmarshal(out, &result) == nil && (result.Status == "stale" || result.Status == "incomplete_snapshot") {
 		failure(w, 409, "lifecycle_conflict")
 		return
 	}

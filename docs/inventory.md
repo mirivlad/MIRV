@@ -311,3 +311,15 @@ withdrawn basis becomes stale, and destination/source/identifiers/versions are
 rechecked on confirmation. Confirmation executes the existing Inventory
 lifecycle/stock/primary transaction (never a parallel accounting path), is
 idempotent and audited; rejection/stale decisions never move Inventory property.
+
+Migration 048 tightens composition reconciliation: incomplete snapshots never
+produce removal proposals or stale existing ones and removal confirmation
+refuses while the current snapshot is incomplete; ignored/unlinked observed
+components remain present for removal checks. Serial-less components on a known
+re-registered PC match remaining children by normalized primary payload
+name/locator, with occupied-asset tracking and multiplicity-group comparison
+(equal counts require no arbitrary individual link; only net surplus/deficit is
+proposed; additional acceptance never reuses an accounted child). Confirmed
+manual component links take precedence over automatic candidates, survive
+subsequent snapshots and remain attached to install/move proposals for the
+chosen asset, while invalid links surface as explicit conflict.

@@ -1266,6 +1266,207 @@ assert asset_get(root, asset_mva_host)["component_count"] == 5
 assert any(h["action"] == "component_move" for h in admin(root, "/inventory/assets/" + asset_mv_disk + "/history"))
 print("PASS: component move proposal between PCs confirms via Inventory lifecycle without duplicates")
 
+# 7p. Incomplete snapshots never prove absence; ignored/unlinked observed components
+# remain present for removal checks; confirm rechecks completeness.
+base_is = snapIS5
+rem_full_is = copy.deepcopy(base_is)
+rem_full_is["sections"]["os"]["version"] = "14.1"
+rem_full_is["sections"]["disks"] = []
+rem_full_is["warnings"] = []
+rem_full_is["errors"] = []
+upload_agent(agentIS, authIS, rem_full_is)
+detail_is_rem = admin(root, "/agents/discovered/" + obsIS["id"])
+sug_rem_is = next(s for s in detail_is_rem["inventory_suggestions"]
+                  if s["operation"] == "remove_component" and s["asset_id"] == standalone_is
+                  and s["source_host_id"] == host_is_id and s["status"] == "suggested")
+inc_is = copy.deepcopy(rem_full_is)
+inc_is["sections"]["os"]["version"] = "14.2"
+inc_is["warnings"] = [{"code": "collector.limited", "message": "partial collection", "occurred_at": "2026-12-26T06:00:00Z"}]
+inc_is["errors"] = []
+upload_agent(agentIS, authIS, inc_is)
+sug_list_inc = admin(root, "/agents/inventory-suggestions?org_id=" + orgIS + "&status=suggested")
+inc_row = next(s for s in sug_list_inc if s["id"] == sug_rem_is["id"])
+assert inc_row["status"] == "suggested"
+expect(AP + "/agents/inventory-suggestions/" + sug_rem_is["id"] + "/resolve", 409, "POST", {
+    "action": "confirm", "version": inc_row["version"], "request_key": rkey("incrm")},
+    opener=root, csrf=True, error="lifecycle_conflict")
+row_after_inc = next(s for s in admin(root, "/agents/inventory-suggestions?org_id=" + orgIS)
+                     if s["id"] == sug_rem_is["id"])
+assert row_after_inc["status"] == "suggested" and asset_get(root, standalone_is)["parent_id"] == host_is_id
+full_with_is = copy.deepcopy(base_is)
+full_with_is["sections"]["os"]["version"] = "14.3"
+full_with_is["warnings"] = []
+full_with_is["errors"] = []
+upload_agent(agentIS, authIS, full_with_is)
+row_stale_is = next(s for s in admin(root, "/agents/inventory-suggestions?org_id=" + orgIS)
+                    if s["id"] == sug_rem_is["id"])
+assert row_stale_is["status"] == "stale" and asset_get(root, standalone_is)["parent_id"] == host_is_id
+# Ignored and unlinked observed disk still counts as present for removal checks.
+cur_is = admin(root, "/agents/discovered/" + obsIS["id"])
+admin(root, "/agents/discovered/" + obsIS["id"] + "/match", 200, "POST", {
+    "action": "ignore", "version": cur_is["version"], "request_key": rkey("isignore")})
+assert not [s for s in admin(root, "/agents/inventory-suggestions?org_id=" + orgIS + "&status=suggested")
+            if s["operation"] == "remove_component" and s["asset_id"] == standalone_is]
+cur_is = admin(root, "/agents/discovered/" + obsIS["id"])
+admin(root, "/agents/discovered/" + obsIS["id"] + "/match", 200, "POST", {
+    "action": "link_existing", "asset_id": standalone_is, "version": cur_is["version"], "request_key": rkey("isrelink1")})
+cur_is = admin(root, "/agents/discovered/" + obsIS["id"])
+admin(root, "/agents/discovered/" + obsIS["id"] + "/match", 200, "POST", {
+    "action": "unlink", "version": cur_is["version"], "request_key": rkey("isunlink")})
+assert not [s for s in admin(root, "/agents/inventory-suggestions?org_id=" + orgIS + "&status=suggested")
+            if s["operation"] == "remove_component" and s["asset_id"] == standalone_is]
+cur_is = admin(root, "/agents/discovered/" + obsIS["id"])
+admin(root, "/agents/discovered/" + obsIS["id"] + "/match", 200, "POST", {
+    "action": "link_existing", "asset_id": standalone_is, "version": cur_is["version"], "request_key": rkey("isrelink2")})
+full_no_is = copy.deepcopy(rem_full_is)
+full_no_is["sections"]["os"]["version"] = "14.4"
+upload_agent(agentIS, authIS, full_no_is)
+new_rem_is = next(s for s in admin(root, "/agents/inventory-suggestions?org_id=" + orgIS + "&status=suggested")
+                  if s["operation"] == "remove_component" and s["asset_id"] == standalone_is)
+confirm_rem_is = admin(root, "/agents/inventory-suggestions/" + new_rem_is["id"] + "/resolve", 200, "POST", {
+    "action": "confirm", "version": new_rem_is["version"], "request_key": rkey("isrmfinal")})
+assert confirm_rem_is["status"] == "confirmed"
+assert asset_get(root, standalone_is)["parent_id"] is None and asset_get(root, standalone_is)["allocation"] == "warehouse"
+assert asset_get(root, host_is_id)["component_count"] == 5
+print("PASS: incomplete snapshots and ignored/unlinked observations preserve removal safety")
+
+# 7q. Known PC re-registration matches serial-less components by normalized payload
+# name/locator, compares multiplicity and creates only real surplus/deficit.
+def dimm_snapshot(host, pc_serial, os_version, count, disk_serial=None):
+    snap = copy.deepcopy(linux)
+    snap["host"]["hostname"] = host
+    snap["sections"] = {
+        "system": copy.deepcopy(linux["sections"]["system"]),
+        "smbios": copy.deepcopy(linux["sections"]["smbios"]),
+        "os": copy.deepcopy(linux["sections"]["os"]),
+        "memory": {"modules": []},
+    }
+    snap["sections"]["system"]["hostname"] = host
+    snap["sections"]["smbios"]["serial_number"] = pc_serial
+    snap["sections"]["smbios"]["uuid"] = str(uuid.uuid4())
+    snap["sections"]["smbios"]["asset_tag"] = None
+    snap["sections"]["os"]["version"] = os_version
+    mod = copy.deepcopy(linux["sections"]["memory"]["modules"][0])
+    for k in ("serial_number", "asset_tag", "locator", "model", "name", "bank", "manufacturer", "part_number"):
+        mod.pop(k, None)
+    mod["part_number"] = "Twin DIMM 32G"
+    mod["type"] = "DDR4"
+    mod["size_bytes"] = 34359738368
+    mod["speed_mts"] = 3200
+    snap["sections"]["memory"]["modules"] = [copy.deepcopy(mod) for _ in range(count)]
+    if disk_serial is not None:
+        snap["sections"]["disks"] = [{"model": "Pick Disk", "serial_number": disk_serial,
+            "size_bytes": 512000000000, "media_type": "ssd", "interface": "SATA"}]
+    else:
+        snap["sections"]["disks"] = []
+    snap["warnings"] = []
+    snap["errors"] = []
+    return snap
+
+orgKG = new_org("Group Reconcile")
+agentKG, authKG = enroll(root, orgKG, "group-a-" + SUF)
+host_kg = "group-pc-" + SUF
+host_kg_id = asset_create(root, orgKG, {"name": "Group PC " + SUF, "kind": "pc",
+                                         "serial_number": "GROUP-PC-" + SUF})["id"]
+kg_children = []
+for _ in range(2):
+    cid = asset_create(root, orgKG, {"name": "Twin DIMM 32G", "kind": "component"})["id"]
+    kg_children.append(cid)
+    ch = asset_get(root, cid)
+    hnow = asset_get(root, host_kg_id)
+    admin(root, "/inventory/lifecycle", 200, "POST", {
+        "org_id": orgKG, "id": cid, "action": "move", "version": ch["version"],
+        "request_key": rkey("kgdimm"), "fields": {"target_id": host_kg_id, "target_version": hnow["version"]}})
+snapKG = dimm_snapshot(host_kg, "GROUP-PC-" + SUF, "14.0", 2)
+upload_agent(agentKG, authKG, snapKG)
+assert admin(root, "/agents/inventory-suggestions?org_id=" + orgKG + "&status=suggested") == []
+assert asset_get(root, host_kg_id)["component_count"] == 2
+snapKG2 = dimm_snapshot(host_kg, "GROUP-PC-" + SUF, "14.1", 2)
+snapKG2["sections"]["memory"]["modules"] = list(reversed(snapKG2["sections"]["memory"]["modules"]))
+upload_agent(agentKG, authKG, snapKG2)
+assert admin(root, "/agents/inventory-suggestions?org_id=" + orgKG + "&status=suggested") == []
+assert asset_get(root, host_kg_id)["component_count"] == 2
+assert len([a for a in asset_list(root, orgKG) if a["name"] == "Twin DIMM 32G"]) == 2
+# Third identical serial-less DIMM: exactly one surplus acceptance, no removal.
+upload_agent(agentKG, authKG, dimm_snapshot(host_kg, "GROUP-PC-" + SUF, "14.2", 3))
+sug_kg = admin(root, "/agents/inventory-suggestions?org_id=" + orgKG + "&status=suggested")
+assert sum(1 for s in sug_kg if s["operation"] == "accept_component") == 1
+assert not [s for s in sug_kg if s["operation"] == "remove_component"]
+sug_kg_acc = next(s for s in sug_kg if s["operation"] == "accept_component")
+confirm_kg_acc = admin(root, "/agents/inventory-suggestions/" + sug_kg_acc["id"] + "/resolve", 200, "POST", {
+    "action": "confirm", "version": sug_kg_acc["version"], "request_key": rkey("kgacc")})
+assert confirm_kg_acc["status"] == "confirmed"
+new_kg_asset = confirm_kg_acc["asset_id"]
+assert new_kg_asset not in kg_children
+assert asset_get(root, host_kg_id)["component_count"] == 3
+assert len([a for a in asset_list(root, orgKG) if a["name"] == "Twin DIMM 32G"]) == 3
+# Decrease back to two DIMMs: only one factual deficit removal, no acceptance.
+upload_agent(agentKG, authKG, dimm_snapshot(host_kg, "GROUP-PC-" + SUF, "14.3", 2))
+sug_kg2 = admin(root, "/agents/inventory-suggestions?org_id=" + orgKG + "&status=suggested")
+assert sum(1 for s in sug_kg2 if s["operation"] == "remove_component") == 1
+assert not [s for s in sug_kg2 if s["operation"] == "accept_component"]
+sug_kg_rem = next(s for s in sug_kg2 if s["operation"] == "remove_component")
+confirm_kg_rem = admin(root, "/agents/inventory-suggestions/" + sug_kg_rem["id"] + "/resolve", 200, "POST", {
+    "action": "confirm", "version": sug_kg_rem["version"], "request_key": rkey("kgrem")})
+assert confirm_kg_rem["status"] == "confirmed"
+assert asset_get(root, host_kg_id)["component_count"] == 2
+print("PASS: known PC serial-less DIMM groups preserve multiplicity and only net surplus/deficit")
+
+# 7r. Manual choice among multiple candidates survives reconcile and produces a
+# lifecycle move/install suggestion for the selected asset; contradictory link is conflict.
+cand1 = asset_create(root, orgKG, {"name": "Pick Candidate 1 " + SUF, "kind": "component",
+                                    "serial_number": "PICK-DISK-" + SUF})["id"]
+cand2 = asset_create(root, orgKG, {"name": "Pick Candidate 2 " + SUF, "kind": "component",
+                                    "serial_number": "PICK-DISK-" + SUF})["id"]
+snapPick = dimm_snapshot(host_kg, "GROUP-PC-" + SUF, "14.4", 2, disk_serial="PICK-DISK-" + SUF)
+upload_agent(agentKG, authKG, snapPick)
+obs_pick = next(r for r in discovered(root, orgKG) if r["entity_kind"] == "component"
+                and r["facts"].get("component") == "disk"
+                and (r["facts"].get("serial_number") or "").upper() == ("PICK-DISK-" + SUF).upper())
+assert obs_pick["match_state"] == "ambiguous"
+admin(root, "/agents/discovered/" + obs_pick["id"] + "/match", 200, "POST", {
+    "action": "link_existing", "asset_id": cand2, "version": obs_pick["version"],
+    "request_key": rkey("picklink")})
+pick_detail = admin(root, "/agents/discovered/" + obs_pick["id"])
+assert pick_detail["match_state"] == "matched" and pick_detail["matches"][0]["asset_id"] == cand2
+pick_install = next(s for s in pick_detail["inventory_suggestions"]
+                    if s["operation"] == "install_asset" and s["asset_id"] == cand2
+                    and s["target_host_id"] == host_kg_id and s["status"] == "suggested")
+snapPick2 = dimm_snapshot(host_kg, "GROUP-PC-" + SUF, "14.5", 2, disk_serial="PICK-DISK-" + SUF)
+upload_agent(agentKG, authKG, snapPick2)
+pick_detail2 = admin(root, "/agents/discovered/" + obs_pick["id"])
+assert pick_detail2["match_state"] == "matched" and pick_detail2["matches"][0]["asset_id"] == cand2
+assert any(s["id"] == pick_install["id"] and s["status"] == "suggested"
+           for s in pick_detail2["inventory_suggestions"])
+# Move selected standalone asset to another PC; next snapshot must keep the manual
+# choice and emit a move suggestion for that chosen asset, not ambiguous candidates.
+other_pick_host = asset_create(root, orgKG, {"name": "Other Pick Host " + SUF, "kind": "pc",
+                                             "serial_number": "OTHER-PICK-" + SUF})["id"]
+cand2_now = asset_get(root, cand2)
+other_now = asset_get(root, other_pick_host)
+admin(root, "/inventory/lifecycle", 200, "POST", {
+    "org_id": orgKG, "id": cand2, "action": "move", "version": cand2_now["version"],
+    "request_key": rkey("pickmove"), "fields": {"target_id": other_pick_host,
+    "target_version": other_now["version"]}})
+snapPick3 = dimm_snapshot(host_kg, "GROUP-PC-" + SUF, "14.6", 2, disk_serial="PICK-DISK-" + SUF)
+upload_agent(agentKG, authKG, snapPick3)
+pick_detail3 = admin(root, "/agents/discovered/" + obs_pick["id"])
+assert pick_detail3["match_state"] == "matched" and pick_detail3["matches"][0]["asset_id"] == cand2
+pick_move = next(s for s in pick_detail3["inventory_suggestions"]
+                 if s["operation"] == "move_component" and s["asset_id"] == cand2
+                 and s["source_host_id"] == other_pick_host and s["target_host_id"] == host_kg_id
+                 and s["status"] == "suggested")
+assert pick_move["details"].get("manual_choice") is True
+# Contradictory manual link becomes explicit conflict.
+wrong_pick = asset_create(root, orgKG, {"name": "Wrong Candidate " + SUF, "kind": "component",
+                                         "serial_number": "WRONG-PICK-" + SUF})["id"]
+admin(root, "/agents/discovered/" + obs_pick["id"] + "/match", 200, "POST", {
+    "action": "link_existing", "asset_id": wrong_pick, "version": pick_detail3["version"],
+    "request_key": rkey("pickwrong")})
+pick_conflict = admin(root, "/agents/discovered/" + obs_pick["id"])
+assert pick_conflict["match_state"] == "conflict" and not pick_conflict["matches"]
+print("PASS: manual component choice persists across snapshots and survives move proposals")
+
 # 8. Cross-tenant ACL, Inventory transfer/purge isolation and cleanup.
 orgB = new_org("Match Tenant B")
 owner_b = "match-owner-" + SUF

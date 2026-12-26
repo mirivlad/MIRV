@@ -9,7 +9,7 @@ export MIRV_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0
 export MIRV_PUBLIC_ORIGIN="http://127.0.0.1:$MIRV_PORT"
 export MIRV_TEST_ADMIN_PASSWORD="$(openssl rand -hex 24)"
 export MIRV_BIND=127.0.0.1
-export MIRV_COMMIT="$(git rev-parse HEAD)"
+export MIRV_COMMIT="${MIRV_COMMIT:-$(git rev-parse HEAD)}"
 export MIRV_BUILT_AT="${MIRV_BUILT_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
 dc=(docker compose -p "$project" -f compose.yaml)
 if [[ -z "${MIRV_TEST_IMAGE:-}" ]]; then dc+=(-f compose.dev.yaml); fi
@@ -26,6 +26,12 @@ curl --fail --silent "$base/readyz" | grep -q '"status":"ready"'
 curl --fail --silent "$base/api/v1/build" | python3 -c 'import json,os,sys; x=json.load(sys.stdin); assert x["commit"]==os.environ["MIRV_COMMIT"]; assert x["built_at"]==os.environ["MIRV_BUILT_AT"]; assert x["repository"]=="https://github.com/mirivlad/MIRV"; assert x["version"]==os.environ.get("MIRV_EXPECT_VERSION","development")'
 test "$( "${dc[@]}" exec -T app id -u )" = 65532
 echo 'PASS: health, PostgreSQL readiness, build metadata and non-root user'
+if [[ -n "${MIRV_EXPECT_AGENT_MANIFEST:-}" ]]; then
+  python3 tests/agent-release-image-smoke.py "$base" "$MIRV_EXPECT_AGENT_MANIFEST" "${MIRV_EXPECT_AGENT_KEYRING:-}"
+  if [[ "${MIRV_AGENT_RELEASE_ONLY:-0}" = 1 ]]; then
+    exit 0
+  fi
+fi
 printf '{"username":"rootadmin","password":"%s"}' "$MIRV_TEST_ADMIN_PASSWORD" | "${dc[@]}" run --rm --no-deps -T migrate bootstrap
 if printf '{"username":"another","password":"%s"}' "$MIRV_TEST_ADMIN_PASSWORD" | "${dc[@]}" run --rm --no-deps -T migrate bootstrap; then echo 'Second bootstrap unexpectedly succeeded' >&2; exit 1; fi
 source tests/schema-smoke.sh

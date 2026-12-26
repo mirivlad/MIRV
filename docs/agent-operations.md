@@ -6,8 +6,9 @@ security model and threat model are authoritative in [`agent.md`](agent.md)
 and [ADR 0021](adr/0021-mirv-agent.md). Verification evidence and the list of
 scenarios still awaiting a real target host are in
 [`agent-verification.md`](agent-verification.md). No `0.5.0` release or signed
-production artifact is published by the verification stage; publication
-requires the owner's explicit approval and production signing custody.
+production artifact is published; the manual release workflow is integrated
+and ready for owner provisioned signing custody and explicit publication
+approval.
 
 MIRV Agent is not MirvMon and has no remote activation or runtime integration
 with MirvMon. It installs disjoint paths, services, packages, keys and API
@@ -327,10 +328,78 @@ restarts and confirms the old version before reporting
 Signing private keys never exist in the repository, server image, database,
 logs or agent. The repository ships an empty artifact catalog and placeholder
 public key so downloads/updates fail closed until the owner provisions an
-Ed25519 key pair in secret custody, signs artifacts with `mirv-agentsign`,
-embeds the public keyring/floor and publishes immutable versioned artifacts
-per the release gate. The preview release workflow is manual
-(`workflow_dispatch`) and branch pushes do not publish releases.
+Ed25519 key pair in secret custody and runs the manual release workflow. The
+workflow (`workflow_dispatch` only) builds/signs/embeds/verifies the artifacts;
+branch pushes and ordinary CI never publish a release or require the secret.
+
+## Release signing setup, key backup and manual publication
+
+The release workflow reuses `mirv-agentsign`, the existing packaging scripts,
+the embedded artifact catalog loader and Ed25519 verification; no new signing
+service or runtime architecture is introduced. Private keys are never generated
+on a MIRV instance or in CI, never committed, never placed in the build context
+or image and never logged.
+
+### One-time owner setup (outside CI)
+
+1. On a trusted offline machine with protected storage, create one Ed25519
+   developer key pair with the existing tool (this is an owner action; do not
+   run it on a server instance or in agent CI):
+   `mirv-agentsign keygen --key-id mirv-agent-2026-01 --private-key /secure/path/release.key > keyring.json`.
+   The private file is a single base64 seed line with `0600` permissions; the
+   public key/key-id JSON is public.
+2. Add the private key file contents as a GitHub Actions repository secret
+   named `AGENT_SIGNING_KEY` (never paste it into an issue, PR, build log or
+   committed file). Optionally set repository variable
+   `AGENT_SIGNING_KEY_ID`; it defaults to `mirv-agent-2026-01` and must match
+   the key id used for signing and embedded in the release.
+3. Restrict repository/release administration and secret access to the owner.
+   The workflow requires the secret for `publish`; if it is missing, malformed
+   or stored with unsafe permissions, release fails before build/push.
+
+### Safe key backup and rotation
+
+- Keep at least two encrypted offline backups of the private key seed (for
+  example separate protected media or password-manager/escrow records) with
+  access limited to the owner; keep the backup separate from database backups.
+  Verify recovery by decrypting/importing into a temporary protected location
+  and deriving the same public key with `mirv-agentsign public-key`, then
+  remove the temporary copy.
+- Never store the private key in the repository, CI artifacts, container
+  images, PostgreSQL, Vault records, logs or chat. Do not regenerate/replace the
+  production key in CI or on a MIRV instance.
+- Losing the key prevents signing releases trusted by agents built with its
+  embedded public key. If rotation is needed, add the new public key with an
+  overlap window using the existing keyring/policy mechanism, update the secret
+  and key id, publish a release signed by the new key, and retire/revoke the
+  old key only after the overlap; keep old backups until no supported release
+  needs the old key.
+
+### Manual release behavior (`workflow_dispatch` on `main`)
+
+- `publish` requires a successful CI push run for the exact commit, a new
+  release tag allowed by the existing tag policy, and `AGENT_SIGNING_KEY`.
+  It builds all 11 supported artifacts (Linux amd64/arm64 binaries and
+  DEB/RPM, Windows modern/legacy binaries, EXE and modern/legacy MSI) with the
+  derived public keyring and minimum-version floor embedded in the binaries.
+  It signs one manifest for every artifact with `mirv-agentsign`, substitutes
+  the public key into `install.sh`/`install.ps1`, stages the catalog without
+  the private key, and verifies signatures, sizes and SHA-256 digests with
+  `mirv-agentsign verify`.
+- It builds the server image from that staged catalog, runs the existing
+  Docker Compose smoke suite against the exact locally built image, and
+  additionally verifies the image serves the exact signed manifest, all
+  artifacts, and install scripts with the expected public key. It then pushes
+  the image, pulls the registry digest and requires the pulled image ID and
+  revision/version labels to match the tested image before creating the GitHub
+  release with Compose assets, signed manifest, install scripts and artifacts,
+  and before promoting `latest`. Any missing/invalid key or signature, missing
+  or mismatched artifact, image/catalog mismatch or digest mismatch fails
+  closed before publication.
+- `repair-latest` only repairs the `latest` alias for the newest already
+  published release after checking the release, digest and image labels; it
+  neither rebuilds nor signs artifacts. Branch pushes never trigger the
+  workflow and never publish images, releases or agent artifacts.
 
 ## Backup, restore and upgrade
 

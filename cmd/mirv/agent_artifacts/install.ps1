@@ -191,7 +191,7 @@ function Get-Release($releases, [string]$format, [string]$arch, [bool]$legacy) {
   foreach ($item in $releases) {
     if ([string]$item.os -ne "windows" -or [string]$item.arch -ne $arch) { continue }
     if ($format -eq "msi" -and ([string]$item.artifact) -notlike "*.msi") { continue }
-    if ($format -eq "exe" -and ([string]$item.artifact) -notlike "*.exe") { continue }
+    if ($format -eq "exe" -and ([string]$item.artifact) -notlike "mirv-agent-setup-*.exe") { continue }
     $candidates += $item
   }
   if ($candidates.Count -eq 0) { return $null }

@@ -18,10 +18,11 @@ backup/restore and troubleshooting are in
 [`docs/agent-operations.md`](../docs/agent-operations.md); validated
 configuration/bootstrap examples are in [`examples/`](examples/README.md);
 verification results and declared/unconfirmed scenarios are in
-[`docs/agent-verification.md`](../docs/agent-verification.md). Production
-signing key provisioning, signed artifact embedding/publication and owner
-acceptance/release remain separate owner-gated steps; no 0.5.0 release is
-published by branch pushes.
+[`docs/agent-verification.md`](../docs/agent-verification.md). The manual
+release workflow builds, signs, embeds and verifies the signed artifact
+catalog when the owner configures the signing key secret; production key
+provisioning and owner acceptance/publication approval remain explicit owner
+steps; no 0.5.0 release or production key is published by branch pushes.
 
 ## Stage 3 and 4 scope
 
@@ -142,7 +143,7 @@ Implemented:
 - Secret-safe health state and diagnostics redaction.
 - CLI: `run`, `check`, `once`, `enroll`, `collect`, `install`, `uninstall`,
   `apply-update`, `version`; offline signing tool `mirv-agentsign` (`keygen`,
-  `public-key`, `sign`).
+  `public-key`, `sign`, `verify`).
 - Linux service/updater templates: `packaging/linux/mirv-agent.service`
   (systemd), `mirv-agent-update.path`/`mirv-agent-update.service` (root
   oneshot watcher on the atomic `update-handoff` marker), and SysV
@@ -237,11 +238,15 @@ agent/packaging/windows/build-packages.sh --version 0.5.0 --output dist \
   --legacy dist/mirv-agent-windows-legacy-amd64.exe
 ```
 
-Stage 10 (TMS #225) adds verification/docs/examples; production signing key
-provisioning, embedding signed artifacts into a published server image and
-release publication remain owner-gated steps. Branch pushes never publish a
-release; `.github/workflows/preview-release.yml` stays manual
-(`workflow_dispatch`).
+Stage 10 (TMS #225) adds verification/docs/examples; TMS #300 integrates the
+existing build, `mirv-agentsign`, catalog and signature verification into the
+manual release workflow (`workflow_dispatch`): it builds all supported
+artifacts, signs the manifest using the owner-provided `AGENT_SIGNING_KEY`
+secret, embeds the public keyring/catalog in the image, verifies the exact
+published image and fails closed on missing/invalid key or signature. Owner
+key provisioning, secret setup/backup and release publication remain explicit
+owner decisions; branch pushes never publish a release and the preview release
+workflow stays manual (`workflow_dispatch`).
 
 ## Tests
 
@@ -252,10 +257,17 @@ install, upgrade, uninstall with credential preserve/revoke, preseed bootstrap
 0600, service account/health/first snapshot, and coexistence with MirvMon
 paths/services. It also checks statically that the agent has no inbound
 listener, no MirvMon runtime dependency/import and no MirvMon agent/management
-API namespace. The Windows PowerShell Ed25519 verifier is tested when `pwsh`
-is available; real Windows MSI/EXE/legacy runtime install and rollback remain
-declared, not confirmed, until post-release owner practical tests. The full
-verification matrix is in
+API namespace. The release smoke test `tests/agent-release-smoke.sh` (CI job
+`agent-release`) exercises the release build with a disposable test key: all
+11 artifacts, manifest signing, public-key embedding in scripts/binaries/
+catalog, exact image manifest/artifact verification, and negative missing/
+invalid key, tampered signature, wrong-key and missing-artifact rejection.
+Signing key setup and backup are documented in
+[`docs/agent-operations.md`](../docs/agent-operations.md); production keys are
+never generated in CI or on instances. The Windows PowerShell Ed25519 verifier
+is tested when `pwsh` is available; real Windows MSI/EXE/legacy runtime install
+and rollback remain declared, not confirmed, until post-release owner
+practical tests. The full verification matrix is in
 [`docs/agent-verification.md`](../docs/agent-verification.md); configuration
 examples (`examples/config-*.json`, `examples/bootstrap-*.json`) are validated
 by `go test ./...` (`examples/examples_test.go`).

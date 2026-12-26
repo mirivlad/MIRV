@@ -196,17 +196,36 @@ release, starting with a non-critical host/server:
    post-release check.
 5. **PowerShell Ed25519 verifier** if `pwsh` is unavailable in CI; local run
    skipped it (CI normally provides `pwsh`).
-6. **Production signing/release**: owner must provision Ed25519 private key in
-   secret custody, sign manifest/artifacts with `mirv-agentsign`, embed
-   public keyring/security floor and immutable artifacts into the release
-   image/catalog, then publish release/images only after explicit approval.
-   Repository default catalog/placeholder key remains fail-closed; no release
-   is published by this stage. Publication must not be triggered by branch
-   push (preview workflow is manual).
+6. **Production signing/release**: owner must provision the Ed25519 private
+   key in secret custody, back it up safely, and configure the
+   `AGENT_SIGNING_KEY` GitHub Actions secret as documented in
+   [agent-operations.md](agent-operations.md). The manual release workflow then
+   builds all artifacts, signs the manifest with `mirv-agentsign`, embeds the
+   public keyring/security floor and catalog into the exact verified image, and
+   publishes only after explicit approval. Repository default catalog/key
+   remains fail-closed; no release is published by this stage. Publication is
+   never triggered by branch push (preview workflow is manual).
 7. **Real external network/TLS/proxy conditions**: unit tests cover TLS
    enforcement/redirects/timeouts/proxy/user-agent and local Compose covers DB
    outage recovery; real customer HTTPS/reverse-proxy/PKI/proxy path remains a
    deployment check (documented in `deployment.md`).
+
+## Release signing automation (TMS #300)
+
+The manual release workflow now integrates the existing build scripts,
+`mirv-agentsign`, embedded artifact catalog and Ed25519 verification without
+adding a new service or architecture. One-time owner key setup and safe backup
+are documented in [agent-operations.md](agent-operations.md). Local
+verification with a disposable test key (`tests/agent-release-smoke.sh`, CI
+job `agent-release`) passed on 2026-12-27: all 11 supported artifacts were
+built reproducibly, signed, staged with the derived public key in scripts, and
+served unchanged from the exact server image; missing/malformed/unsafe key,
+tampered signature, wrong key, missing artifact and mismatched image manifest
+were rejected. `mirv-agentsign verify` has dedicated unit coverage. No
+production signing key was generated, no secret was read or changed, and no
+release/image/tag was published; exact final commit CI is tracked in TMS #300
+and PR #10. Owner key provisioning, independent acceptance and explicit
+publication approval remain open.
 
 ## Reproduce the local checks
 
@@ -222,6 +241,7 @@ node --check prototype/agent/agent.js
 node tests/mirv-agent-schema-smoke.mjs
 node tests/agent-prototype-smoke.mjs
 ./tests/agent-installer-smoke.sh
+./tests/agent-release-smoke.sh   # disposable test key; full signing/catalog/image path
 ./tests/compose-smoke.sh          # includes restore/upgrade/agent/matching/browser smoke
 ```
 
@@ -229,7 +249,8 @@ CI on PR #10 (branch `agent-0.5-control`) runs the same required jobs:
 `prototype`, `foundation` (frontend build/audit, root Go test/vet/race/vuln,
 Vault DB integration, Compose smoke incl. upgrades/restore/Firefox browser),
 agent tests (Go 1.26.12 and 1.20.14 with cross-test compilation and modern
-vulnerability scan), reproducible builds for all four artifacts, and installer
-packaging/signature/Linux container e2e. CI result for the final commit is
+vulnerability scan), reproducible builds for all four artifacts, installer
+packaging/signature/Linux container e2e, and release signing/image embedding
+smoke (`agent-release`). CI result for the final commit is
 tracked in TMS #225; task #225 is not closed and no release is published until
 all required checks are green and the owner approves release separately.

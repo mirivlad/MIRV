@@ -265,6 +265,11 @@ unsent data if the host disk is destroyed; backups and restore are required.
   hosts) are declared, not confirmed, and are post-release owner practical
   tests per TMS #225.
 - Release publication (production Ed25519 signing key provisioning in secret
-  custody, signed artifacts/manifest, embedding public keys/floor and
-  immutable artifacts, tags/images/GitHub release) requires explicit owner
-  approval. No release is published by branch pushes or ordinary CI.
+  custody, tags/images/GitHub release) requires explicit owner approval. The
+  manual `workflow_dispatch` release workflow integrates the existing build,
+  `mirv-agentsign`, catalog and signature verification: it signs all agent
+  artifacts with the `AGENT_SIGNING_KEY` secret, embeds the public key/catalog
+  into the image and verifies the exact published image, failing closed on
+  missing/invalid key or signature. No release is published by branch pushes
+  or ordinary CI; key setup/backup is in
+  [agent-operations.md](../agent-operations.md).

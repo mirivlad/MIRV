@@ -121,6 +121,125 @@ func TestKeygenPublicKeyAndSignFlow(t *testing.T) {
 	}
 }
 
+func TestVerifyManifestRejectsTamperingMissingArtifactsAndWrongKeys(t *testing.T) {
+	directory := t.TempDir()
+	keyPath := filepath.Join(directory, "release.key")
+	if code, _, _ := runSigner("keygen", "--key-id", "verify-key", "--private-key", keyPath); code != 0 {
+		t.Fatal("keygen failed")
+	}
+	keyringPath := filepath.Join(directory, "keyring.json")
+	code, keyring, _ := runSigner("public-key", "--key-id", "verify-key", "--private-key", keyPath)
+	if code != 0 {
+		t.Fatal("public-key failed")
+	}
+	if err := os.WriteFile(keyringPath, []byte(keyring), 0600); err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("signed-agent-binary")
+	if err := os.MkdirAll(filepath.Join(directory, "artifacts", "0.6.0"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	artifactPath := filepath.Join(directory, "artifacts", "0.6.0", "mirv-agent-linux-amd64")
+	if err := os.WriteFile(artifactPath, payload, 0644); err != nil {
+		t.Fatal(err)
+	}
+	sourcePath := filepath.Join(directory, "source.bin")
+	if err := os.WriteFile(sourcePath, payload, 0644); err != nil {
+		t.Fatal(err)
+	}
+	code, signed, stderr := runSigner(
+		"sign", "--private-key", keyPath, "--key-id", "verify-key",
+		"--artifact-file", sourcePath, "--artifact", "mirv-agent-linux-amd64",
+		"--version", "0.6.0", "--os", "linux", "--arch", "amd64", "--min-version", "0.5.0",
+		"--published-at", "2026-06-01T00:00:00Z",
+	)
+	if code != 0 || stderr != "" {
+		t.Fatalf("sign failed: %s", stderr)
+	}
+	var release map[string]any
+	if err := json.Unmarshal([]byte(signed), &release); err != nil {
+		t.Fatal(err)
+	}
+	writeManifest := func(name string, releases []map[string]any) string {
+		raw, err := json.Marshal(map[string]any{"schema_version": 1, "releases": releases})
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(directory, name)
+		if err := os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	validVersion := release["version"].(string)
+	single := []map[string]any{release}
+	manifestPath := writeManifest("manifest.json", single)
+	if code, output, stderr := runSigner("verify", "--keyring", keyringPath, "--manifest", manifestPath, "--artifacts", filepath.Join(directory, "artifacts"), "--expected-version", validVersion); code != 0 || stderr != "" || !strings.Contains(output, "1 release") {
+		t.Fatalf("valid manifest rejected: code=%d output=%q stderr=%q", code, output, stderr)
+	}
+	if code, _, _ := runSigner("verify", "--keyring", keyringPath, "--manifest", manifestPath, "--artifacts", filepath.Join(directory, "artifacts"), "--expected-version", "0.7.0"); code != 1 {
+		t.Fatal("expected version mismatch accepted")
+	}
+	tampered := map[string]any{}
+	for key, value := range release {
+		tampered[key] = value
+	}
+	signature := tampered["signature"].(string)
+	replacement := "A"
+	if signature[10] == 'A' {
+		replacement = "B"
+	}
+	tampered["signature"] = signature[:10] + replacement + signature[11:]
+	if code, _, _ := runSigner("verify", "--keyring", keyringPath, "--manifest", writeManifest("tampered.json", []map[string]any{tampered})); code != 1 {
+		t.Fatal("tampered signature accepted")
+	}
+	if code, _, _ := runSigner("verify", "--keyring", keyringPath, "--manifest", writeManifest("empty.json", []map[string]any{})); code != 1 {
+		t.Fatal("empty manifest accepted")
+	}
+	if code, _, _ := runSigner("verify", "--keyring", keyringPath, "--manifest", writeManifest("duplicate.json", []map[string]any{release, release})); code != 1 {
+		t.Fatal("duplicate release entry accepted")
+	}
+	otherDirectory := t.TempDir()
+	otherKey := filepath.Join(otherDirectory, "other.key")
+	if code, _, _ := runSigner("keygen", "--key-id", "verify-key", "--private-key", otherKey); code != 0 {
+		t.Fatal("second keygen failed")
+	}
+	otherKeyring := filepath.Join(otherDirectory, "keyring.json")
+	code, otherRing, _ := runSigner("public-key", "--key-id", "verify-key", "--private-key", otherKey)
+	if code != 0 {
+		t.Fatal("other public-key failed")
+	}
+	if err := os.WriteFile(otherKeyring, []byte(otherRing), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _ := runSigner("verify", "--keyring", otherKeyring, "--manifest", manifestPath); code != 1 {
+		t.Fatal("wrong key accepted")
+	}
+	if err := os.Remove(artifactPath); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _ := runSigner("verify", "--keyring", keyringPath, "--manifest", manifestPath, "--artifacts", filepath.Join(directory, "artifacts")); code != 1 {
+		t.Fatal("missing artifact accepted")
+	}
+	if err := os.WriteFile(artifactPath, []byte("tampered"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _ := runSigner("verify", "--keyring", keyringPath, "--manifest", manifestPath, "--artifacts", filepath.Join(directory, "artifacts")); code != 1 {
+		t.Fatal("tampered artifact accepted")
+	}
+	tamperedPayload := append([]byte{}, payload...)
+	tamperedPayload[0] ^= 0xff
+	if err := os.WriteFile(artifactPath, tamperedPayload, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _ := runSigner("verify", "--keyring", keyringPath, "--manifest", manifestPath, "--artifacts", filepath.Join(directory, "artifacts")); code != 1 {
+		t.Fatal("same-size tampered artifact accepted")
+	}
+	if code, _, _ := runSigner("verify", "--manifest", manifestPath); code != 2 {
+		t.Fatal("missing keyring flag accepted")
+	}
+}
+
 func TestSignerRejectsUnsafeKeyInputsAndMetadata(t *testing.T) {
 	directory := t.TempDir()
 	keyPath := filepath.Join(directory, "release.key")

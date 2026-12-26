@@ -4,7 +4,7 @@
 Free, self-hosted infrastructure memory for administrators of multiple organizations.
 Not an ITSM, RMM or monitoring replacement.
 
-**Status:** 0.4.0-rc.2 is published as the latest development release; see the [0.4.0-rc.2 release notes](docs/release-0.4.0-rc.2.md). The independent MIRV Agent 0.5.0 implementation (agent server schema migrations 035–048 within the current schema 50 branch, agent module, installers, admin UI/MCP) is present and verified for release readiness in [docs/agent-verification.md](docs/agent-verification.md). No 0.5.0 tag, signed production artifact or release has been published yet; release publication requires explicit owner approval. This is early-stage software, not a production-ready release.
+**Status:** 0.4.0-rc.2 is published as the latest development release; see the [0.4.0-rc.2 release notes](docs/release-0.4.0-rc.2.md). The independent MIRV Agent 0.5.0 implementation (agent server schema migrations 035–048 within the current schema 50 branch, agent module, installers, admin UI/MCP) is present and verified for release readiness in [docs/agent-verification.md](docs/agent-verification.md), with the manual release signing/embedding workflow integrated (owner key setup/backup in [docs/agent-operations.md](docs/agent-operations.md)). No 0.5.0 tag, signed production artifact or release has been published yet; release publication requires explicit owner approval. This is early-stage software, not a production-ready release.
 
 - Inventory: assets, components, lifecycle, software and licenses, quantitative stock/lots, cross-organization transfers, portable CSV/XLSX exchange and typed links.
 - Runbooks: Markdown documentation, visual editor, attachments, revisions, templates, search and portable ZIP bundles.

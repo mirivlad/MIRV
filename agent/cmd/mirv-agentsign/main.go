@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
@@ -27,9 +28,12 @@ import (
 const (
 	maxArtifactSize = 128 * 1024 * 1024
 	maxKeyFileSize  = 1024
+	maxManifestSize = 1024 * 1024
 )
 
 var keyIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+var releaseVersionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+var releaseArtifactPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$`)
 
 type keyringEntry struct {
 	KeyID     string `json:"key_id"`
@@ -57,7 +61,7 @@ func main() {
 
 func run(arguments []string, stdout, stderr io.Writer) int {
 	if len(arguments) == 0 {
-		fmt.Fprintln(stderr, "usage: mirv-agentsign <keygen|public-key|sign> [flags]")
+		fmt.Fprintln(stderr, "usage: mirv-agentsign <keygen|public-key|sign|verify> [flags]")
 		return 2
 	}
 	switch arguments[0] {
@@ -67,6 +71,8 @@ func run(arguments []string, stdout, stderr io.Writer) int {
 		return runPublicKey(arguments[1:], stdout, stderr)
 	case "sign":
 		return runSign(arguments[1:], stdout, stderr)
+	case "verify":
+		return runVerify(arguments[1:], stdout, stderr)
 	default:
 		fmt.Fprintln(stderr, "unknown command")
 		return 2
@@ -224,6 +230,129 @@ func runSign(arguments []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+type releaseManifestFile struct {
+	SchemaVersion int            `json:"schema_version"`
+	Releases      []releaseEntry `json:"releases"`
+}
+
+func runVerify(arguments []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("verify", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	keyringPath := flags.String("keyring", "", "public keyring JSON file")
+	manifestPath := flags.String("manifest", "", "signed release manifest JSON file")
+	artifactsDir := flags.String("artifacts", "", "optional directory containing version/artifact files")
+	expectedVersion := flags.String("expected-version", "", "optional required release version")
+	if err := flags.Parse(arguments); err != nil || *keyringPath == "" || *manifestPath == "" || flags.NArg() != 0 {
+		return usageError(stderr, "usage: mirv-agentsign verify --keyring PATH --manifest PATH [--artifacts DIR] [--expected-version V]")
+	}
+	keyringRaw, err := os.ReadFile(*keyringPath)
+	if err != nil || len(keyringRaw) > 64*1024 {
+		fmt.Fprintln(stderr, "invalid keyring")
+		return 1
+	}
+	ring, err := update.ParseKeyringJSON(keyringRaw)
+	if err != nil || len(ring.Keys) == 0 {
+		fmt.Fprintln(stderr, "invalid keyring")
+		return 1
+	}
+	verifier, err := update.NewEd25519Verifier(ring, update.Policy{})
+	if err != nil {
+		fmt.Fprintln(stderr, "invalid keyring")
+		return 1
+	}
+	info, err := os.Stat(*manifestPath)
+	if err != nil || !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > maxManifestSize {
+		fmt.Fprintln(stderr, "invalid manifest")
+		return 1
+	}
+	manifestRaw, err := os.ReadFile(*manifestPath)
+	if err != nil || int64(len(manifestRaw)) != info.Size() {
+		fmt.Fprintln(stderr, "invalid manifest")
+		return 1
+	}
+	parsed, err := parseReleaseManifest(manifestRaw)
+	if err != nil {
+		fmt.Fprintln(stderr, "invalid manifest")
+		return 1
+	}
+	for _, release := range parsed.Releases {
+		if *expectedVersion != "" && release.Version != *expectedVersion {
+			fmt.Fprintln(stderr, "expected version mismatch")
+			return 1
+		}
+		manifest := protocol.UpdateManifest{
+			Version: release.Version, Artifact: release.Artifact, OS: release.OS, Arch: release.Arch,
+			SHA256: release.SHA256, Size: release.Size, MinVersion: release.MinVersion,
+			KeyID: release.KeyID, Signature: release.Signature,
+		}
+		if manifest.Validate() != nil || verifier.Verify(manifest) != nil {
+			fmt.Fprintln(stderr, "manifest signature invalid")
+			return 1
+		}
+		if *artifactsDir != "" {
+			if !verifyReleaseArtifact(*artifactsDir, release) {
+				fmt.Fprintln(stderr, "release artifact verification failed")
+				return 1
+			}
+		}
+	}
+	fmt.Fprintf(stdout, "verified %d release entries\n", len(parsed.Releases))
+	return 0
+}
+
+func parseReleaseManifest(raw []byte) (releaseManifestFile, error) {
+	var parsed releaseManifestFile
+	decoder := json.NewDecoder(strings.NewReader(string(raw)))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&parsed); err != nil {
+		return releaseManifestFile{}, err
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return releaseManifestFile{}, errors.New("trailing manifest data")
+	}
+	if parsed.SchemaVersion != 1 || len(parsed.Releases) == 0 || len(parsed.Releases) > 256 {
+		return releaseManifestFile{}, errors.New("invalid manifest metadata")
+	}
+	seen := make(map[string]bool, len(parsed.Releases))
+	for _, release := range parsed.Releases {
+		if !releaseVersionPattern.MatchString(release.Version) || !releaseArtifactPattern.MatchString(release.Artifact) {
+			return releaseManifestFile{}, errors.New("invalid release path metadata")
+		}
+		if release.PublishedAt == "" || len(release.PublishedAt) > 64 {
+			return releaseManifestFile{}, errors.New("invalid published timestamp")
+		}
+		if _, err := time.Parse(time.RFC3339Nano, release.PublishedAt); err != nil {
+			return releaseManifestFile{}, err
+		}
+		key := release.Version + "/" + release.Artifact
+		if seen[key] {
+			return releaseManifestFile{}, errors.New("duplicate release entry")
+		}
+		seen[key] = true
+	}
+	return parsed, nil
+}
+
+func verifyReleaseArtifact(root string, release releaseEntry) bool {
+	path := filepath.Join(root, release.Version, release.Artifact)
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() != release.Size {
+		return false
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	hash := sha256.New()
+	written, err := io.Copy(hash, io.LimitReader(file, maxArtifactSize+1))
+	if err != nil || written != info.Size() || written > maxArtifactSize {
+		return false
+	}
+	return hex.EncodeToString(hash.Sum(nil)) == release.SHA256
 }
 
 func usageError(stderr io.Writer, message string) int {

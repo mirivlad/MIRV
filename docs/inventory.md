@@ -349,3 +349,13 @@ ambiguity, rechecks duplicates on stock/component suggestion confirmation,
 and never proposes dismantling disputed assets before resolution. Equal
 serial-less interchangeable component groups are compared quantitatively
 without requiring an arbitrary individual card choice.
+
+Migration 050 completes the bridge for existing data: when one card is
+corrected, conflict flags are recalculated for the whole old and new identity
+groups (including type, manufacturer and organization changes) atomically in
+the same transaction, clearing the remaining unique card without another edit.
+Legacy cards with missing manufacturer/component type are filled from active
+confirmed observation links and their stored facts only when unambiguous;
+manual values are preserved, contradictory facts or would-be duplicates remain
+explicit conflicts for manual resolution, and the same guard/normalizers are
+reused with the unique indexes unchanged.

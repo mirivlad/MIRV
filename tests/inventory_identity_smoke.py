@@ -69,10 +69,14 @@ def exercise_identity(req, root, editor, viewer):
                      fields={"name": "Disk dup", "kind": "component", "component_type": "disk",
                              "manufacturer": "seagate", "serial_number": " DSP-1 ", "inventory_number": "C-DISK-3"})
     assert dup_comp.get("error") == "duplicate_serial_number", dup_comp
+    create("Untyped component", kind="component", manufacturer="Seagate",
+           serial_number="UNTYPED-1", inventory_number="C-DISK-4")
     missing_type = write("create", "identity-missing-type", 409,
-                         fields={"name": "Disk no type", "kind": "component",
-                                 "manufacturer": "Seagate", "serial_number": "DSP-1", "inventory_number": "C-DISK-4"})
+                         fields={"name": "Untyped component dup", "kind": "component",
+                                 "manufacturer": "Seagate", "serial_number": "untyped-1", "inventory_number": "C-DISK-5"})
     assert missing_type.get("error") == "duplicate_serial_number", missing_type
+    create("Typed component same serial", kind="component", component_type="disk",
+           manufacturer="Seagate", serial_number="UNTYPED-1", inventory_number="C-DISK-6")
     write("create", "identity-bad-type", 400,
           fields={"name": "Bad type", "kind": "component", "component_type": "not-a-type"})
     write("create", "identity-type-noncomponent", 400,

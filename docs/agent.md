@@ -1198,6 +1198,12 @@ Core tables and invariants:
   multiplicity matching, manual-link precedence/conflict and remove-confirm
   completeness/ignored presence checks. Replaces `primary_inventory` to honor
   `no_reuse` for acceptance of additional serial-less components.
+- **050 `inventory_identity_review_fixes`**: TMS #296 review e734499.
+  Recalculates conflict flags for all remaining cards in old/new identity
+  groups atomically after serial/inventory/type/manufacturer/organization
+  corrections with recursion-safe guard triggers; backfills legacy missing
+  manufacturer/component_type from confirmed active observation links and
+  stored facts without overwriting manual values or creating duplicates.
 - **049 `inventory_identity_uniqueness`**: TMS #296. Adds Inventory
   `manufacturer`, `component_type`, `serial_conflict`, `inventory_conflict`,
   partial unique indexes and a locking identity trigger; flags legacy

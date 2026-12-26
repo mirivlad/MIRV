@@ -1,7 +1,6 @@
-// Package update provides the bounded local state machine and staging
-// scaffold for signed agent self-updates. Cryptographic trust and privileged
-// replacement/rollback belong to the later update stage; this scaffold never
-// installs an unverified artifact.
+// Package update provides signed agent self-update verification, bounded
+// staging, the durable local state machine and privileged replacement with
+// rollback. No unverified artifact is ever installed.
 package update
 
 import (
@@ -29,18 +28,20 @@ const (
 )
 
 var (
-	ErrInvalidCommand    = errors.New("invalid update command")
+	ErrInvalidRequest    = errors.New("invalid update request")
 	ErrUpdateInProgress  = errors.New("another update is in progress")
 	ErrInvalidTransition = errors.New("invalid update transition")
 	detailCodePattern    = regexp.MustCompile(`^[a-z0-9_.-]{1,64}$`)
+	sha256Pattern        = regexp.MustCompile(`^[a-f0-9]{64}$`)
 )
 
 // Record is the durable update state stored beside the queue. It never
 // contains credentials or server URLs.
 type Record struct {
-	CommandID  string `json:"command_id"`
+	RequestID  string `json:"request_id"`
 	Version    string `json:"version"`
 	Artifact   string `json:"artifact"`
+	SHA256     string `json:"sha256,omitempty"`
 	State      string `json:"state"`
 	DetailCode string `json:"detail_code,omitempty"`
 	UpdatedAt  string `json:"updated_at"`
@@ -48,7 +49,8 @@ type Record struct {
 
 // Store owns update-state.json beside the durable queue.
 type Store struct {
-	path string
+	path      string
+	writeFile func(string, []byte, os.FileMode) error
 }
 
 // NewStore returns the fixed update state path beside queuePath.
@@ -76,25 +78,30 @@ func (store Store) Read() (Record, error) {
 }
 
 // Accept records a new authorized update if no other update is in progress.
-func (store Store) Accept(commandID string, manifest protocol.UpdateManifest, now time.Time) (Record, bool, error) {
-	if !protocol.IsUUID(commandID) || manifest.Validate() != nil {
-		return Record{}, false, ErrInvalidCommand
+func (store Store) Accept(requestID string, manifest protocol.UpdateManifest, now time.Time) (Record, bool, error) {
+	if !protocol.IsUUID(requestID) || manifest.Validate() != nil {
+		return Record{}, false, ErrInvalidRequest
 	}
 	current, err := store.Read()
 	if err == nil {
-		if current.CommandID == commandID {
+		if current.RequestID == requestID {
+			if current.Version != manifest.Version || current.Artifact != manifest.Artifact ||
+				(current.SHA256 != "" && current.SHA256 != manifest.SHA256) {
+				return Record{}, false, ErrInvalidRequest
+			}
 			return current, false, nil
 		}
-		if current.State != StateSucceeded && current.State != StateFailed && current.State != StateRolledBack {
+		if !isTerminal(current.State) {
 			return Record{}, false, ErrUpdateInProgress
 		}
 	} else if !os.IsNotExist(err) {
 		return Record{}, false, err
 	}
 	record := Record{
-		CommandID: commandID,
+		RequestID: requestID,
 		Version:   manifest.Version,
 		Artifact:  manifest.Artifact,
+		SHA256:    manifest.SHA256,
 		State:     StateAccepted,
 		UpdatedAt: now.UTC().Format(time.RFC3339),
 	}
@@ -104,19 +111,19 @@ func (store Store) Accept(commandID string, manifest protocol.UpdateManifest, no
 	return record, true, nil
 }
 
-// Advance moves a command through the fixed state machine. Failed and
+// Advance moves a request through the fixed state machine. Failed and
 // rolled_back are terminal from any non-terminal state.
-func (store Store) Advance(commandID, next, detailCode string, now time.Time) error {
+func (store Store) Advance(requestID, next, detailCode string, now time.Time) error {
 	record, err := store.Read()
 	if err != nil {
 		return err
 	}
-	if record.CommandID != commandID {
-		return ErrInvalidCommand
+	if record.RequestID != requestID {
+		return ErrInvalidRequest
 	}
 	if next == StateFailed || next == StateRolledBack {
 		if !detailCodePattern.MatchString(detailCode) {
-			return ErrInvalidCommand
+			return ErrInvalidRequest
 		}
 		if isTerminal(record.State) {
 			return ErrInvalidTransition
@@ -139,9 +146,12 @@ func (store Store) Advance(commandID, next, detailCode string, now time.Time) er
 	return store.write(record)
 }
 
-// ReconcileInstalled terminalizes stale local progress once the host already
-// runs the target or newer version of the same artifact.
-func (store Store) ReconcileInstalled(version, artifact string, now time.Time) error {
+// ReconcileInstalled reconciles persisted update progress with the actually
+// running version and artifact at process startup. Only the observed running
+// identity may confirm an awaiting_restart update as succeeded; an observed
+// mismatch is recorded as a diagnostic failure instead of trusting the state
+// file alone.
+func (store Store) ReconcileInstalled(version, artifact string, now time.Time, runningSHA256 ...string) error {
 	record, err := store.Read()
 	if os.IsNotExist(err) {
 		return nil
@@ -149,13 +159,50 @@ func (store Store) ReconcileInstalled(version, artifact string, now time.Time) e
 	if err != nil {
 		return err
 	}
-	if isTerminal(record.State) || record.Artifact != artifact {
+	if isTerminal(record.State) || record.State != StateAwaitingRestart {
 		return nil
 	}
-	if record.Version != version && !IsUpgrade(version, record.Version) {
-		return nil
+	digest := ""
+	if len(runningSHA256) > 0 {
+		digest = runningSHA256[0]
 	}
-	record.State = StateSucceeded
+	sameArtifact := record.Artifact == artifact
+	sameVersion := record.Version == version
+	sameBinary := sha256Pattern.MatchString(digest) && record.SHA256 != "" && record.SHA256 == digest
+	if sameArtifact && sameVersion && sameBinary {
+		record.State = StateSucceeded
+		record.DetailCode = ""
+		record.UpdatedAt = now.UTC().Format(time.RFC3339)
+		return store.write(record)
+	}
+	record.State = StateFailed
+	switch {
+	case !sameArtifact:
+		record.DetailCode = "artifact_mismatch"
+	case !sameVersion:
+		record.DetailCode = "restart_mismatch"
+	default:
+		record.DetailCode = "binary_mismatch"
+	}
+	record.UpdatedAt = now.UTC().Format(time.RFC3339)
+	return store.write(record)
+}
+
+// SetAwaitingRestart records the verified-and-applied update. No terminal
+// result is persisted before an actual restart; the server keeps the request
+// active until the agent reports it.
+func (store Store) SetAwaitingRestart(requestID string, now time.Time) error {
+	record, err := store.Read()
+	if err != nil {
+		return err
+	}
+	if record.RequestID != requestID {
+		return ErrInvalidRequest
+	}
+	if record.State != StateInstalling {
+		return ErrInvalidTransition
+	}
+	record.State = StateAwaitingRestart
 	record.DetailCode = ""
 	record.UpdatedAt = now.UTC().Format(time.RFC3339)
 	return store.write(record)
@@ -163,21 +210,24 @@ func (store Store) ReconcileInstalled(version, artifact string, now time.Time) e
 
 // Validate checks the persisted record shape.
 func (record Record) Validate() error {
-	if !protocol.IsUUID(record.CommandID) || record.Version == "" || len(record.Version) > 64 ||
+	if !protocol.IsUUID(record.RequestID) || record.Version == "" || len(record.Version) > 64 ||
 		record.Artifact == "" || len(record.Artifact) > 255 {
-		return ErrInvalidCommand
+		return ErrInvalidRequest
 	}
 	switch record.State {
 	case StatePending, StateAccepted, StateDownloading, StateInstalling, StateAwaitingRestart,
 		StateSucceeded, StateFailed, StateRolledBack:
 	default:
-		return ErrInvalidCommand
+		return ErrInvalidRequest
 	}
 	if record.DetailCode != "" && !detailCodePattern.MatchString(record.DetailCode) {
-		return ErrInvalidCommand
+		return ErrInvalidRequest
+	}
+	if record.SHA256 != "" && !sha256Pattern.MatchString(record.SHA256) {
+		return ErrInvalidRequest
 	}
 	if _, err := time.Parse(time.RFC3339, record.UpdatedAt); err != nil {
-		return ErrInvalidCommand
+		return ErrInvalidRequest
 	}
 	return nil
 }
@@ -190,7 +240,14 @@ func (store Store) write(record Record) error {
 	if err != nil {
 		return fmt.Errorf("encode update state: %w", err)
 	}
-	return atomicfile.Write(store.path, contents, 0600)
+	writeFile := store.writeFile
+	if writeFile == nil {
+		writeFile = atomicfile.Write
+	}
+	if err := writeFile(store.path, contents, 0600); err != nil {
+		return fmt.Errorf("write update state: %w", err)
+	}
+	return nil
 }
 
 func isTerminal(state string) bool {

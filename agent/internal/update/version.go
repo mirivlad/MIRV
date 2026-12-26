@@ -25,7 +25,52 @@ func IsUpgrade(installed, target string) bool {
 	if installedPre == "" {
 		return false
 	}
-	return targetPre == "" || targetPre > installedPre
+	if targetPre == "" {
+		return true
+	}
+	return comparePrerelease(targetPre, installedPre) > 0
+}
+
+// comparePrerelease orders pre-release labels: numeric identifiers compare
+// numerically, a numeric identifier is lower than an alphanumeric one,
+// alphanumeric identifiers compare lexically, and a larger identifier
+// set wins when all shared identifiers are equal.
+func comparePrerelease(a, b string) int {
+	aParts := strings.Split(a, ".")
+	bParts := strings.Split(b, ".")
+	for index := range aParts {
+		if index >= len(bParts) {
+			return 1
+		}
+		if aParts[index] == bParts[index] {
+			continue
+		}
+		aNumber, aErr := strconv.Atoi(aParts[index])
+		bNumber, bErr := strconv.Atoi(bParts[index])
+		switch {
+		case aErr == nil && bErr == nil:
+			switch {
+			case aNumber < bNumber:
+				return -1
+			case aNumber > bNumber:
+				return 1
+			}
+			continue
+		case aErr == nil:
+			return -1
+		case bErr == nil:
+			return 1
+		default:
+			if aParts[index] < bParts[index] {
+				return -1
+			}
+			return 1
+		}
+	}
+	if len(aParts) < len(bParts) {
+		return -1
+	}
+	return 0
 }
 
 // SatisfiesMinimum reports whether version is at least minimum.

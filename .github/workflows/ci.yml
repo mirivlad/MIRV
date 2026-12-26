@@ -69,6 +69,7 @@ jobs:
           MIRV_UPGRADE_FROM=v0.3.0-rc.1 ./tests/org-upgrade-smoke.sh
           MIRV_UPGRADE_FROM=v0.3.0 ./tests/org-upgrade-smoke.sh
           MIRV_UPGRADE_FROM=v0.4.0-rc.2 ./tests/org-upgrade-smoke.sh
+          ./tests/agent-requests-upgrade-smoke.sh
   agent:
     name: Agent tests (${{ matrix.toolchain }})
     runs-on: ubuntu-latest
@@ -181,3 +182,14 @@ jobs:
             .work/agent-build/${{ matrix.artifact }}.sha256
           if-no-files-found: error
           retention-days: 7
+  agent-installers:
+    name: Agent installer packaging and e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      AGENT_IMAGE: golang:1.26.6-bookworm@sha256:116d58cbd88c1297624acc6e967a060012422bacf9930927e23fb719189c6f36
+      AGENT_LEGACY_IMAGE: golang:1.20.14-bookworm@sha256:9fa9101141c01e9440216d32eb2b380b3c3079bea07aeab3546020cc91b3662c
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Installer build, signature, package and coexistence smoke
+        run: ./tests/agent-installer-smoke.sh

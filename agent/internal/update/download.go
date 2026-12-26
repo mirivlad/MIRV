@@ -20,19 +20,34 @@ var ErrChecksumMismatch = errors.New("update checksum mismatch")
 
 // ArtifactClient is the authenticated transport boundary used by Downloader.
 type ArtifactClient interface {
-	DownloadUpdate(ctx context.Context, commandID, artifact string, size int64, destination io.Writer) error
+	DownloadUpdate(ctx context.Context, requestID, artifact string, size int64, destination io.Writer) error
 }
 
 // Downloader stages one bounded artifact into the state directory and verifies
-// its size and SHA-256 before exposing it to the (later-stage) installer.
+// its size and SHA-256 before exposing it to the privileged installer.
 type Downloader struct {
 	Client ArtifactClient
 }
 
-// Stage downloads commandID's artifact to destination atomically.
-func (downloader Downloader) Stage(ctx context.Context, commandID string, manifest protocol.UpdateManifest, destination string) (err error) {
-	if downloader.Client == nil || !protocol.IsUUID(commandID) || manifest.Validate() != nil {
-		return ErrInvalidCommand
+type boundedWriter struct {
+	writer  io.Writer
+	limit   int64
+	written int64
+}
+
+func (writer *boundedWriter) Write(data []byte) (int, error) {
+	if writer.written+int64(len(data)) > writer.limit {
+		return 0, ErrChecksumMismatch
+	}
+	n, err := writer.writer.Write(data)
+	writer.written += int64(n)
+	return n, err
+}
+
+// Stage downloads requestID's artifact to destination atomically.
+func (downloader Downloader) Stage(ctx context.Context, requestID string, manifest protocol.UpdateManifest, destination string) (err error) {
+	if downloader.Client == nil || !protocol.IsUUID(requestID) || manifest.Validate() != nil {
+		return ErrInvalidRequest
 	}
 	directory := filepath.Dir(destination)
 	temporary, err := os.CreateTemp(directory, ".mirv-agent-update-*")
@@ -47,9 +62,12 @@ func (downloader Downloader) Stage(ctx context.Context, commandID string, manife
 		}
 	}()
 	hash := sha256.New()
-	writer := io.MultiWriter(temporary, hash)
-	if err := downloader.Client.DownloadUpdate(ctx, commandID, manifest.Artifact, manifest.Size, writer); err != nil {
+	writer := &boundedWriter{writer: io.MultiWriter(temporary, hash), limit: manifest.Size}
+	if err := downloader.Client.DownloadUpdate(ctx, requestID, manifest.Artifact, manifest.Size, writer); err != nil {
 		return fmt.Errorf("download update: %w", err)
+	}
+	if writer.written != manifest.Size {
+		return ErrChecksumMismatch
 	}
 	if hex.EncodeToString(hash.Sum(nil)) != manifest.SHA256 {
 		return ErrChecksumMismatch

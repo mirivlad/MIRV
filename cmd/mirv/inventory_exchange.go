@@ -16,7 +16,7 @@ import (
 	"unicode/utf8"
 )
 
-var portableAssetFields = []string{"name", "kind", "inventory_number", "serial_number", "allocation", "condition", "accounting", "obsolescence", "supplier", "purchased_on", "warranty_until", "software_version", "license_type", "license_seats", "license_until", "notes"}
+var portableAssetFields = []string{"name", "kind", "inventory_number", "serial_number", "manufacturer", "component_type", "allocation", "condition", "accounting", "obsolescence", "supplier", "purchased_on", "warranty_until", "software_version", "license_type", "license_seats", "license_until", "notes"}
 
 const maxExchangeRows = 1000
 const maxExchangeBytes = 6 << 20

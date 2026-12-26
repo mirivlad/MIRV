@@ -14,7 +14,7 @@ Not an ITSM, RMM or monitoring replacement.
 
 See [architecture](docs/architecture.md), [deployment](docs/deployment.md), [decisions](docs/adr/README.md), [design system](docs/design.md), [roadmap](docs/roadmap.md) and [AGENTS.md](AGENTS.md).
 
-Open `prototype/index.html` locally to explore synthetic demonstration data. No backend, authentication or real inventory in the prototype. The MIRV Agent UX prototype is `prototype/agent/index.html` (synthetic data only; design stage).
+Open `prototype/index.html` locally to explore synthetic demonstration data. No backend, authentication or real inventory in the prototype. The MIRV Agent UX prototype is `prototype/agent/index.html` (synthetic data only; design record). The stage 9 production Agent workspace is available inside the authenticated web application (`web/src/Agents.tsx`, `AgentKeys.tsx`, `AgentSchedules.tsx`, `AgentRequests.tsx`, `AgentImport.tsx`, `AgentDiscovered.tsx`) including discovered-device matching with primary host/component Inventory intake, composition reconciliation proposals, discrepancies, organization policy and stock suggestions.
 
 Server/UI: AGPL-3.0-or-later. MIRV Agent is an independent product in this repository and retains MIT notices for code adapted from MirvMon. The existing MirvMon agent remains in its own repository and license; no runtime or remote-activation integration exists.
 

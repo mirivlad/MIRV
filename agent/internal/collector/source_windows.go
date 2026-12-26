@@ -44,6 +44,13 @@ func registryRoot(path string) (registry.Key, string, bool) {
 }
 
 func (source windowsSource) registryValue(path, name string) (registryValue, bool) {
+	return source.registryValueContext(context.Background(), path, name)
+}
+
+func (source windowsSource) registryValueContext(ctx context.Context, path, name string) (registryValue, bool) {
+	if ctx.Err() != nil {
+		return registryValue{}, false
+	}
 	root, subkey, ok := registryRoot(path)
 	if !ok {
 		return registryValue{}, false
@@ -94,6 +101,13 @@ func (source windowsSource) registryValue(path, name string) (registryValue, boo
 }
 
 func (source windowsSource) registrySubkeys(path string) ([]string, bool) {
+	return source.registrySubkeysContext(context.Background(), path)
+}
+
+func (source windowsSource) registrySubkeysContext(ctx context.Context, path string) ([]string, bool) {
+	if ctx.Err() != nil {
+		return nil, false
+	}
 	root, subkey, ok := registryRoot(path)
 	if !ok {
 		return nil, false
@@ -103,14 +117,10 @@ func (source windowsSource) registrySubkeys(path string) ([]string, bool) {
 		return nil, false
 	}
 	defer key.Close()
-	names, err := key.ReadSubKeyNames(-1)
-	if err != nil {
-		return nil, false
-	}
-	if len(names) > maxDirectoryEntries {
-		names = names[:maxDirectoryEntries]
-	}
-	return names, true
+	// Read at most one entry beyond the bound instead of requesting an
+	// unbounded registry listing. Fewer names arrive with io.EOF and are a
+	// complete bounded result.
+	return readBoundedSubKeyNames(key.ReadSubKeyNames, maxDirectoryEntries)
 }
 
 func (windowsSource) interfaceAddresses(string) []string { return nil }

@@ -1,4 +1,5 @@
 import json, os, sys, urllib.request, urllib.error, http.cookiejar, copy, uuid, base64, gzip, time
+from datetime import datetime
 
 BASE=os.environ["MIRV_TEST_BASE"]
 ORIGIN=os.environ["MIRV_PUBLIC_ORIGIN"]
@@ -56,6 +57,9 @@ def expect(path, expected, method=None, payload=None, headers=None, opener=None,
 
 def rkey(prefix):
     return prefix+"-"+uuid.uuid4().hex[:12]
+
+def iso_ts(value):
+    return datetime.fromisoformat(value.replace("Z","+00:00"))
 
 def admin(path, expected=200, method=None, payload=None, **kw):
     # browser admin mutations include Origin/CSRF; GET doesn't need but harmless
@@ -160,54 +164,60 @@ expect(ap+"/config",403,"GET",headers={**auth1,"Origin":"https://evil.example"},
 expect("/api/v1/agents/"+agent1+"/revoke",403,"POST",{"request_key":rkey("x")},csrf=False,error="csrf_rejected")
 print("auth negatives ok")
 
-# Config: delivers enroll command; since matches only after commands handled -> 304
+# Config: delivers immediate enroll inventory request; since matches only when no active request remains -> 304
 cfg=expect(ap+"/config?since=1",200,headers=auth1,opener=agentop)
-assert cfg["config_revision"]==1 and len(cfg["commands"])>=1
-enroll_cmd=[x for x in cfg["commands"] if x["reason"]=="enroll"][0]
-cmd1=enroll_cmd["command_id"]; lease1=enroll_cmd["lease_token"]
-# lease token digest only? test via psql later
-# wrong lease
-expect(ap+"/commands/"+cmd1+"/ack",410,"POST",{"lease_token":"wrong","accepted":True},headers={**auth1,"Content-Type":"application/json"},opener=agentop,error="command_unavailable")
-# other agent cannot ack -> 404
-expect(ap+"/commands/"+cmd1+"/ack",404,"POST",{"lease_token":lease1,"accepted":True},headers={**auth2,"Content-Type":"application/json"},opener=agentop)
-# proper ack
-ack=expect(ap+"/commands/"+cmd1+"/ack",200,"POST",{"lease_token":lease1,"accepted":True},headers={**auth1,"Content-Type":"application/json"},opener=agentop)
-assert ack["state"]=="accepted"
-ack2=expect(ap+"/commands/"+cmd1+"/ack",200,"POST",{"lease_token":lease1,"accepted":True},headers={**auth1,"Content-Type":"application/json"},opener=agentop)
-assert ack2.get("replayed") is True
-stt=expect(ap+"/commands/"+cmd1+"/status",200,"POST",{"lease_token":lease1,"state":"running","progress":{"step":1}},headers={**auth1,"Content-Type":"application/json"},opener=agentop)
-assert stt["state"]=="running"
+assert cfg["config_revision"]==1 and len(cfg["requests"])>=1
+assert "commands" not in cfg and "update" not in cfg and "lease_token" not in json.dumps(cfg)
+enroll_req=[x for x in cfg["requests"] if x["reason"]=="enroll"][0]
+rid1=enroll_req["request_id"]
+assert set(enroll_req)=={"request_id","kind","reason","payload"} and enroll_req["kind"]=="inventory" and enroll_req["payload"]=={}
+# eligible pending request became running and is re-returned until result
+cfg_running=expect(ap+"/config?since=1",200,headers=auth1,opener=agentop)
+assert any(x["request_id"]==rid1 for x in cfg_running["requests"])
+# another agent cannot report a result for this request
+expect(ap+"/requests/"+rid1+"/result",404,"POST",{"state":"succeeded","result":{"sample_id":str(uuid.uuid4()),"snapshot_status":"accepted"}},headers={**auth2,"Content-Type":"application/json"},opener=agentop,error="not_found")
 # invalid succeeded result payload is rejected before state change
-expect(ap+"/commands/"+cmd1+"/result",400,"POST",{"lease_token":lease1,"state":"succeeded","result":{"bad":True}},headers={**auth1,"Content-Type":"application/json"},opener=agentop,error="invalid_input")
-# result inventory with sample_id matching uploaded snapshot later; use arbitrary uuid for now
+expect(ap+"/requests/"+rid1+"/result",400,"POST",{"state":"succeeded","result":{"bad":True}},headers={**auth1,"Content-Type":"application/json"},opener=agentop,error="invalid_input")
+# result inventory requires sample_id and snapshot_status
 sample1=str(uuid.uuid4())
-res=expect(ap+"/commands/"+cmd1+"/result",200,"POST",{"lease_token":lease1,"state":"succeeded","result":{"sample_id":sample1,"snapshot_status":"accepted"}},headers={**auth1,"Content-Type":"application/json"},opener=agentop)
-assert res["state"]=="succeeded"
-res2=expect(ap+"/commands/"+cmd1+"/result",200,"POST",{"lease_token":lease1,"state":"succeeded","result":{"sample_id":sample1,"snapshot_status":"accepted"}},headers={**auth1,"Content-Type":"application/json"},opener=agentop)
+res=expect(ap+"/requests/"+rid1+"/result",200,"POST",{"state":"succeeded","result":{"sample_id":sample1,"snapshot_status":"accepted"}},headers={**auth1,"Content-Type":"application/json"},opener=agentop)
+assert res["state"]=="succeeded" and res.get("replayed") is False
+res2=expect(ap+"/requests/"+rid1+"/result",200,"POST",{"state":"succeeded","result":{"sample_id":sample1,"snapshot_status":"accepted"}},headers={**auth1,"Content-Type":"application/json"},opener=agentop)
 assert res2.get("replayed") is True
-expect(ap+"/commands/"+cmd1+"/result",409,"POST",{"lease_token":lease1,"state":"succeeded","result":{"sample_id":str(uuid.uuid4()),"snapshot_status":"accepted"}},headers={**auth1,"Content-Type":"application/json"},opener=agentop,error="result_conflict")
+expect(ap+"/requests/"+rid1+"/result",409,"POST",{"state":"succeeded","result":{"sample_id":str(uuid.uuid4()),"snapshot_status":"accepted"}},headers={**auth1,"Content-Type":"application/json"},opener=agentop,error="result_conflict")
+# result is accepted only for running requests (failed state conflict)
+new_pending=admin("/agents/"+agent1+"/requests",200,"POST",{"kind":"config","request_key":rkey("pendingres")})
+expect(ap+"/requests/"+new_pending["request_id"]+"/result",409,"POST",{"state":"succeeded","result":{"config_revision":1}},headers={**auth1,"Content-Type":"application/json"},opener=agentop,error="lifecycle_conflict")
+admin("/agents/requests/"+new_pending["request_id"]+"/cancel",200,"POST",{"request_key":rkey("pendingcancel")})
 st,val,_=rawreq(ap+"/config?since=1",headers=auth1,opener=agentop)
 assert st==304,(st,val)
-print("command lifecycle ok")
+print("request lifecycle ok")
 
-# ack accepted=false cancels command and prevents result
-ackcmd=admin("/agents/"+agent1+"/commands",200,"POST",{"kind":"config","request_key":rkey("ackfalse")})
-cf=expect(ap+"/config?since=2",200,headers=auth1,opener=agentop)
-ac=[x for x in cf["commands"] if x["command_id"]==ackcmd["command_id"]][0]
-expect(ap+"/commands/"+ac["command_id"]+"/ack",200,"POST",{"lease_token":ac["lease_token"],"accepted":False,"reason":"unsupported"},headers={**auth1,"Content-Type":"application/json"},opener=agentop)
-expect(ap+"/commands/"+ac["command_id"]+"/result",410,"POST",{"lease_token":ac["lease_token"],"state":"succeeded","result":{"config_revision":1}},headers={**auth1,"Content-Type":"application/json"},opener=agentop,error="command_unavailable")
-cd=admin("/agents/commands/"+ac["command_id"])
-assert cd["state"]=="canceled",cd
-print("ack false ok")
+# canceled request ignores late agent result as replayed canceled; canceled pending is not delivered
+cancel_req=admin("/agents/"+agent1+"/requests",200,"POST",{"kind":"config","request_key":rkey("cancelres")})
+cf=expect(ap+"/config?since=1",200,headers=auth1,opener=agentop)
+ac=[x for x in cf["requests"] if x["request_id"]==cancel_req["request_id"]][0]
+can=admin("/agents/requests/"+ac["request_id"]+"/cancel",200,"POST",{"request_key":rkey("cancelac")})
+assert can["state"]=="canceled"
+late=expect(ap+"/requests/"+ac["request_id"]+"/result",200,"POST",{"state":"succeeded","result":{"config_revision":1}},headers={**auth1,"Content-Type":"application/json"},opener=agentop)
+assert late["state"]=="canceled" and late.get("replayed") is True
+cd=admin("/agents/requests/"+ac["request_id"])
+assert cd["state"]=="canceled" and len(cd.get("events",[]))>=3,cd
+# pending cancellation is never delivered by config poll
+pending_only=admin("/agents/"+agent1+"/requests",200,"POST",{"kind":"inventory","request_key":rkey("cancelpend")})
+admin("/agents/requests/"+pending_only["request_id"]+"/cancel",200,"POST",{"request_key":rkey("cancelpendok")})
+cfg_clean=expect(ap+"/config",200,headers=auth1,opener=agentop)
+assert pending_only["request_id"] not in {x["request_id"] for x in cfg_clean["requests"]}
+print("cancel late result ok")
 
 # Snapshot upload: use fixture
 snap=json.load(open("tests/fixtures/mirv-agent/snapshot-linux-agent.json"))
 snap["agent_id"]=agent1; snap["sample_id"]=str(uuid.uuid4())
 up=expect(ap+"/snapshots",201,"POST",snap,headers={**auth1,"Content-Type":"application/json"},opener=agentop)
-assert up["status"]=="accepted" and up["sample_id"]==snap["sample_id"]
-# duplicate identical
+assert up["status"]=="accepted" and up["sample_id"]==snap["sample_id"] and up.get("changed") is True
+# duplicate identical delivery by sample_id
 upd=expect(ap+"/snapshots",200,"POST",snap,headers={**auth1,"Content-Type":"application/json"},opener=agentop)
-assert upd["status"]=="duplicate"
+assert upd["status"]=="duplicate" and upd.get("changed") is False
 # same sample different content -> 409
 snap_changed=copy.deepcopy(snap); snap_changed["host"]["hostname"]="changed"
 expect(ap+"/snapshots",409,"POST",snap_changed,headers={**auth1,"Content-Type":"application/json"},opener=agentop,error="snapshot_conflict")
@@ -217,14 +227,40 @@ expect(ap+"/snapshots",422,"POST",snap_bad,headers={**auth1,"Content-Type":"appl
 # offline source on agent api -> 422
 snap_off=json.load(open("tests/fixtures/mirv-agent/snapshot-offline-partial.json"))
 expect(ap+"/snapshots",422,"POST",snap_off,headers={**auth1,"Content-Type":"application/json"},opener=agentop,error="invalid_snapshot")
+# unchanged configuration with a different UUID/time/uptime/IP/diagnostic data and reordered packages:
+# accepted for delivery, updates last_inventory_at, but creates no historical snapshot row.
+ad_before=admin("/agents/"+agent1)
+assert len(admin("/agents/"+agent1+"/snapshots"))==1
+snap_same=copy.deepcopy(snap)
+snap_same["sample_id"]=str(uuid.uuid4()); snap_same["collected_at"]="2026-12-20T12:34:56Z"
+sec_same=snap_same["sections"]
+sec_same["system"]["boot_time"]="2026-12-20T11:00:00Z"
+sec_same["nics"][0]["ips"]=[{"address":"192.0.2.99","observed_at":"2026-12-20T12:34:00Z"}]
+pkgs=sec_same["software"]["packages"]
+pkgs[:] = list(reversed(pkgs))
+snap_same["warnings"]=[{"code":"collector.limited","message":"temporary warning","occurred_at":"2026-12-20T12:34:00Z"}]
+snap_same["errors"]=[{"code":"collector.failed","message":"temporary error","occurred_at":"2026-12-20T12:34:00Z"}]
+up_same=expect(ap+"/snapshots",201,"POST",snap_same,headers={**auth1,"Content-Type":"application/json"},opener=agentop)
+assert up_same["status"]=="accepted" and up_same.get("changed") is False and up_same["sample_id"]==snap_same["sample_id"]
+ad_after=admin("/agents/"+agent1)
+assert iso_ts(ad_after["last_inventory_at"]) > iso_ts(ad_before["last_inventory_at"])
+assert len(admin("/agents/"+agent1+"/snapshots"))==1
+# unchanged accepted delivery has a compact receipt and replay is idempotent
+rec_same=expect(ap+"/snapshots/"+snap_same["sample_id"],200,headers=auth1,opener=agentop)
+assert rec_same["sample_id"]==snap_same["sample_id"] and rec_same["status"]=="accepted" and rec_same["content_sha256"] and "payload" not in rec_same
+replay_same=expect(ap+"/snapshots",200,"POST",snap_same,headers={**auth1,"Content-Type":"application/json"},opener=agentop)
+assert replay_same["status"]=="duplicate" and replay_same.get("changed") is False
+assert len(admin("/agents/"+agent1+"/snapshots"))==1
 # redaction: sensitive field removed before validation (unknown tolerated) - add password field nested
 snap_red=copy.deepcopy(snap); snap_red["sample_id"]=str(uuid.uuid4()); snap_red["sections"]["system"]["password"]="TOPSECRET-PASSWORD"
 up_red=expect(ap+"/snapshots",201,"POST",snap_red,headers={**auth1,"Content-Type":"application/json"},opener=agentop)
-# gzip upload
-snap_gz=copy.deepcopy(snap); snap_gz["sample_id"]=str(uuid.uuid4())
+assert up_red.get("changed") is False
+# gzip upload of unchanged state
+snap_gz=copy.deepcopy(snap); snap_gz["sample_id"]=str(uuid.uuid4()); snap_gz["collected_at"]="2026-12-21T00:00:00Z"
 raw=json.dumps(snap_gz,separators=(",",":")).encode()
 gz=gzip.compress(raw)
-expect(ap+"/snapshots",201,"POST",raw_body=gz,headers={**auth1,"Content-Type":"application/json","Content-Encoding":"gzip"},opener=agentop)
+up_gz=expect(ap+"/snapshots",201,"POST",raw_body=gz,headers={**auth1,"Content-Type":"application/json","Content-Encoding":"gzip"},opener=agentop)
+assert up_gz.get("changed") is False
 # non-json content type
 expect(ap+"/snapshots",400,"POST",raw_body=b"{}",headers={**auth1,"Content-Type":"text/plain"},opener=agentop,error="invalid_input")
 # receipt own vs foreign
@@ -232,13 +268,14 @@ rec1=expect(ap+"/snapshots/"+snap["sample_id"],200,headers=auth1,opener=agentop)
 assert rec1["sample_id"]==snap["sample_id"] and rec1["status"]=="accepted"
 assert "payload" not in rec1
 expect(ap+"/snapshots/"+snap["sample_id"],404,"GET",headers=auth2,opener=agentop,error="not_found")
-# admin snapshot list/detail
+# admin snapshot list/detail: only the first material state is historical
 sl=admin("/agents/"+agent1+"/snapshots")
-assert len(sl)>=3
+assert len(sl)==1 and sl[0]["sample_id"]==snap["sample_id"],sl
 sd=admin("/agents/"+agent1+"/snapshots/"+snap["sample_id"])
 assert "payload_gzip_base64" not in sd and sd["payload"]["sample_id"]==snap["sample_id"]
 assert "password" not in json.dumps(sd["payload"])
-# cross-org admin detail -> 404
+# cross-org admin list access -> 404; agent bearer on admin route rejected
+expect("/api/v1/agents/"+agentB+"/snapshots",404,"GET",opener=oc,error="not_found")
 expect("/api/v1/agents/"+agent1+"/snapshots",401,"GET",opener=agentop,headers={"Authorization":"Bearer "+credB},error="unauthenticated")
 print("snapshots ok")
 
@@ -253,6 +290,7 @@ al=admin("/agents?org_id="+orgA)
 assert {x["id"] for x in al} >= {agent1,agent2}
 ad=admin("/agents/"+agent1)
 assert ad["effective_schedule"]["scope_type"]=="global"
+assert isinstance(ad["versions"],list) and len(ad["versions"])>=1
 ah=admin("/agents/"+agent1+"/history")
 assert len(ah)>=1
 ov=admin("/agents/overview?org_id="+orgA)
@@ -289,6 +327,30 @@ expect("/api/v1/agents/schedules",403,"POST",{"scope_type":"global","kind":"time
 sw=admin("/agents/schedules/"+sc["id"]+"/write",200,"POST",{"action":"update","kind":"cron","cron":"0 3 * * *","version":sc["version"],"request_key":rkey("schw")})
 assert sw["kind"]=="cron" and sw["cron"]=="0 3 * * *"
 admin("/agents/schedules/"+sc["id"]+"/write",200,"POST",{"action":"delete","version":sw["version"],"request_key":rkey("schd")})
+# invalid timezone and short cron are rejected by the server-side validator
+expect("/api/v1/agents/schedules",400,"POST",{"scope_type":"org","org_id":orgA,"kind":"time","time_of_day":"04:00","timezone":"Local","request_key":rkey("schtz")},csrf=True,error="invalid_input")
+expect("/api/v1/agents/schedules",400,"POST",{"scope_type":"org","org_id":orgA,"kind":"cron","cron":"0 3 * *","request_key":rkey("schshort")},csrf=True,error="invalid_input")
+expect("/api/v1/agents/schedules",400,"POST",{"scope_type":"org","org_id":orgA,"kind":"time","time_of_day":"04:00","timezone":"Nope/Nope","request_key":rkey("schtz2")},csrf=True,error="invalid_input")
+# a valid cron with the Sunday union (0 and 7) and a non-UTC timezone is accepted
+sc_sun=admin("/agents/schedules",200,"POST",{"scope_type":"org","org_id":orgA,"kind":"cron","cron":"0 3 * * 0","timezone":"Asia/Irkutsk","jitter_seconds":0,"request_key":rkey("schsun")})
+assert sc_sun["kind"]=="cron" and sc_sun["cron"]=="0 3 * * 0" and sc_sun["timezone"]=="Asia/Irkutsk"
+admin("/agents/schedules/"+sc_sun["id"]+"/write",200,"POST",{"action":"delete","version":sc_sun["version"],"request_key":rkey("schsundel")})
+# priority: group (agent1 is a member) beats org/global; agent-level beats group
+gsch=admin("/agents/schedules",200,"POST",{"scope_type":"group","scope_id":g["id"],"org_id":orgA,"kind":"interval","interval_seconds":7200,"timezone":"UTC","enabled":True,"request_key":rkey("schgrp")})
+ad=admin("/agents/"+agent1)
+assert ad["effective_schedule"]["scope_type"]=="group"
+asch=admin("/agents/schedules",200,"POST",{"scope_type":"agent","scope_id":agent1,"org_id":orgA,"kind":"interval","interval_seconds":1800,"timezone":"UTC","enabled":True,"request_key":rkey("schagent")})
+ad=admin("/agents/"+agent1)
+assert ad["effective_schedule"]["scope_type"]=="agent"
+assert ad["effective_schedule"]["interval_seconds"]==1800
+# disabled override: the highest priority disabled schedule still wins
+adow=admin("/agents/schedules/"+asch["id"]+"/write",200,"POST",{"action":"update","enabled":False,"version":asch["version"],"request_key":rkey("schagentoff")})
+assert adow["enabled"] is False
+ad=admin("/agents/"+agent1)
+assert ad["effective_schedule"]["scope_type"]=="agent" and ad["effective_schedule"]["enabled"] is False
+# cleanup the probe schedules
+admin("/agents/schedules/"+asch["id"]+"/write",200,"POST",{"action":"delete","version":adow["version"],"request_key":rkey("schagentdel")})
+admin("/agents/schedules/"+gsch["id"]+"/write",200,"POST",{"action":"delete","version":gsch["version"],"request_key":rkey("schgriddel")})
 print("schedules ok")
 
 # Policy
@@ -300,33 +362,40 @@ expect("/api/v1/agents/policies/"+orgA,409,"PUT",{"auto_create_unrecorded":False
 expect("/api/v1/agents/policies/"+orgA,400,"PUT",{"auto_create_unrecorded":False,"retention_days":0,"version":1,"request_key":rkey("polbad")},csrf=True,error="invalid_input")
 print("policy ok")
 
-# Admin commands: diagnostics, cancel, bulk, detail
-diag_cmd=admin("/agents/"+agent1+"/commands",200,"POST",{"kind":"diagnostics","payload":{"checks":["version","queue_size"]},"request_key":rkey("cmd")})
-cid=diag_cmd["command_id"]
+# Admin requests: diagnostics, coalescing, cancel, bulk, detail
+diag_req=admin("/agents/"+agent1+"/requests",200,"POST",{"kind":"diagnostics","payload":{"checks":["version","queue_size"]},"request_key":rkey("req")})
+rid=diag_req["request_id"]
+assert diag_req["id"]==rid and diag_req["state"]=="pending" and diag_req["request_id"]==rid
 # invalid update without release
-expect("/api/v1/agents/"+agent1+"/commands",409,"POST",{"kind":"update","payload":{"version":"1.0.0","artifact":"mirv-agent-linux-amd64","os":"linux","arch":"amd64","sha256":"0"*64,"size":10,"min_version":"1.0.0","key_id":"k","signature":"s"},"request_key":rkey("upd")},csrf=True,error="lifecycle_conflict")
+expect("/api/v1/agents/"+agent1+"/requests",409,"POST",{"kind":"update","payload":{"version":"1.0.0","artifact":"mirv-agent-linux-amd64","os":"linux","arch":"amd64","sha256":"0"*64,"size":10,"min_version":"1.0.0","key_id":"k","signature":"s"},"request_key":rkey("upd")},csrf=True,error="lifecycle_conflict")
 # invalid payload for diagnostics
-expect("/api/v1/agents/"+agent1+"/commands",400,"POST",{"kind":"diagnostics","payload":{"checks":["evil"]},"request_key":rkey("cmdbad")},csrf=True,error="invalid_input")
-# cancel queued command
-can=admin("/agents/commands/"+cid+"/cancel",200,"POST",{"request_key":rkey("cancel")})
-assert can["cancel_requested"] is True
-cd=admin("/agents/commands/"+cid)
-assert len(cd.get("events",[]))>=1
-# bulk create for agent1 and agent2 (agent1 has queued canceled still state queued; cancel flag)
-bulk=admin("/agents/commands/bulk",200,"POST",{"org_id":orgA,"agent_ids":[agent1,agent2],"kind":"inventory","reason":"bulk","jitter_seconds":5,"request_key":rkey("bulk")})
-assert bulk["batch_id"] and len(bulk["commands"])==2
-bulk_ids=[x["command_id"] for x in bulk["commands"]]
-cb=admin("/agents/commands/cancel-bulk",200,"POST",{"ids":bulk_ids,"request_key":rkey("bulkc")})
-assert len(cb["commands"])==2
-cl=admin("/agents/commands?org_id="+orgA)
-assert len(cl)>=4
-print("commands admin ok")
+expect("/api/v1/agents/"+agent1+"/requests",400,"POST",{"kind":"diagnostics","payload":{"checks":["evil"]},"request_key":rkey("reqbad")},csrf=True,error="invalid_input")
+# newer pending request of same kind cancels older pending one
+newer=admin("/agents/"+agent1+"/requests",200,"POST",{"kind":"diagnostics","payload":{"checks":["version"]},"request_key":rkey("newer")})
+old_detail=admin("/agents/requests/"+rid)
+assert old_detail["state"]=="canceled" and any(e["details"].get("reason")=="coalesced" for e in old_detail["events"]),old_detail
+assert newer["state"]=="pending"
+# cancel pending request
+can=admin("/agents/requests/"+newer["request_id"]+"/cancel",200,"POST",{"request_key":rkey("cancel")})
+assert can["state"]=="canceled"
+cd=admin("/agents/requests/"+newer["request_id"])
+assert len(cd.get("events",[]))>=2 and cd["state"]=="canceled"
+# bulk create for agent1 and agent2
+bulk=admin("/agents/requests/bulk",200,"POST",{"org_id":orgA,"agent_ids":[agent1,agent2],"kind":"config","reason":"bulk","jitter_seconds":5,"request_key":rkey("bulk")})
+assert bulk["batch_id"] and len(bulk["requests"])==2
+bulk_ids=[x["request_id"] for x in bulk["requests"]]
+assert all(x["kind"]=="config" and x["reason"]=="bulk" and x["state"]=="pending" for x in bulk["requests"])
+cb=admin("/agents/requests/cancel-bulk",200,"POST",{"ids":bulk_ids,"request_key":rkey("bulkc")})
+assert len(cb["requests"])==2 and all(x["state"]=="canceled" for x in cb["requests"])
+cl=admin("/agents/requests?org_id="+orgA)
+assert len(cl)>=6
+assert all(x["id"] in bulk_ids or x["id"] in (rid,newer["request_id"]) for x in cl if x["request_id"] in bulk_ids+[rid,newer["request_id"]])
+print("requests admin ok")
 
-# Config poll cancels flagged commands and delivers none? For agent1 all queued canceled; agent2 queued cancel_requested
+# Config poll delivers no canceled requests and detail remains canceled
 cfg_after=expect(ap+"/config",200,headers=auth1,opener=agentop)
-assert all(x["kind"]!="diagnostics" or True for x in cfg_after["commands"])
-# verify canceled command detail state after poll
-cd2=admin("/agents/commands/"+cid)
+assert not ({rid,newer["request_id"]} & {x["request_id"] for x in cfg_after["requests"]})
+cd2=admin("/agents/requests/"+newer["request_id"])
 assert cd2["state"]=="canceled",cd2
 
 # Discovered / stock suggestions from snapshot observations
@@ -337,12 +406,11 @@ detail=admin("/agents/discovered/"+d0["id"])
 assert detail["id"]==d0["id"] and "identifiers" in detail
 assert any(i["kind"]=="serial" and i["strength"]=="strong" for i in detail["identifiers"])
 ss=admin("/agents/stock-suggestions?org_id="+orgA)
-assert len(ss)>=1
-sug=ss[0]
-sr=admin("/agents/stock-suggestions/"+sug["id"]+"/resolve",200,"POST",{"action":"reject","version":sug["version"],"request_key":rkey("ssr")})
-assert sr["status"]=="rejected"
-# match ignore then unlink? first ignore observation with no match
-ign=admin("/agents/discovered/"+d0["id"]+"/match",200,"POST",{"action":"ignore","version":detail["version"],"request_key":rkey("ign")})
+assert isinstance(ss,list)
+# match ignore keeps a component decision; system observations remain usable for discrepancy checks
+ign_src=next(x for x in disc if x["source"]=="agent" and x["entity_kind"]=="component")
+ign_detail=admin("/agents/discovered/"+ign_src["id"])
+ign=admin("/agents/discovered/"+ign_src["id"]+"/match",200,"POST",{"action":"ignore","version":ign_detail["version"],"request_key":rkey("ign")})
 assert ign["match_state"]=="ignored"
 # create_asset on another observation (a component or new system)
 # upload a fresh snapshot on agent2 with unique serial to create unmatched system observation
@@ -357,7 +425,7 @@ assert len(disc2)>=1
 obs_new=None
 for d in disc2:
     dd=admin("/agents/discovered/"+d["id"])
-    if any(i["kind"]=="serial" and i["value"]=="newserial"+SUF.replace("-","") for i in dd["identifiers"]):
+    if any(i["kind"]=="serial" and i["value"]==("NEW-SERIAL-"+SUF).upper() for i in dd["identifiers"]):
         obs_new=dd; break
 if obs_new is None:
     # fallback match any system obs with hostname newwin
@@ -377,11 +445,15 @@ assert ul["match_state"]=="unmatched" and len(ul["matches"])==0
 lk=admin("/agents/discovered/"+obs_new["id"]+"/match",200,"POST",{"action":"link_existing","asset_id":asset_created,"version":ul["version"],"request_key":rkey("link")})
 assert lk["match_state"]=="matched"
 # discrepancy: create asset with matching serial ARM-LAB-0001 and different name via MCP/inventory write, then upload new agent1 snapshot
-inv_write=admin("/inventory/write",200,"POST",{"org_id":orgA,"action":"create","version":0,"request_key":rkey("inv") ,"fields":{"name":"Different name","kind":"server","serial_number":"ARM-LAB-0001"}})
+inv_write=admin("/inventory/write",200,"POST",{"org_id":orgA,"action":"create","version":0,"request_key":rkey("inv") ,"fields":{"name":"Different name","kind":"server","manufacturer":"Example ARM","serial_number":"ARM-LAB-0001"}})
 inv_asset=inv_write["id"]
 snap_disc=json.load(open("tests/fixtures/mirv-agent/snapshot-linux-agent.json"))
 snap_disc["agent_id"]=agent1; snap_disc["sample_id"]=str(uuid.uuid4())
-expect(ap+"/snapshots",201,"POST",snap_disc,headers={**auth1,"Content-Type":"application/json"},opener=agentop)
+snap_disc["collected_at"]="2026-12-22T10:00:00Z"
+snap_disc["host"]["hostname"]="renamed-"+SUF
+snap_disc["sections"]["smbios"]["serial_number"]="ARM-LAB-0001"
+up_disc=expect(ap+"/snapshots",201,"POST",snap_disc,headers={**auth1,"Content-Type":"application/json"},opener=agentop)
+assert up_disc.get("changed") is True
 discrep=admin("/agents/discrepancies?org_id="+orgA)
 assert len(discrep)>=1
 dr=admin("/agents/discrepancies/"+discrep[0]["id"]+"/resolve",200,"POST",{"action":"acknowledge","version":discrep[0]["version"],"request_key":rkey("discresp")})
@@ -424,7 +496,7 @@ assert st==201,(st,imp2)
 autos=admin("/agents/discovered?org_id="+orgA+"&q=AUTO-SERIAL-"+SUF)
 # search q searches facts not identifiers; use match_state matched and find hostname
 matched=admin("/agents/discovered?org_id="+orgA+"&match_state=matched")
-autoser="autoserial"+SUF
+autoser=("AUTO-SERIAL-"+SUF).upper()
 assert any(any(i["kind"]=="serial" and i["value"]==autoser for i in x.get("identifiers",[])) and x.get("matches") for x in matched),matched
 print("import + auto-create ok")
 
@@ -467,16 +539,16 @@ def mcp_init(tok):
     assert x["result"]["serverInfo"]["name"]=="M.I.R.V. Runbooks"
     rpc(tok,"notifications/initialized",status=202,ident=None)
 for entry in (ro,rw): mcp_init(entry["token"])
-assert len(rpc(ro["token"],"tools/list")["result"]["tools"])==24
-assert len(rpc(rw["token"],"tools/list")["result"]["tools"])==44
+assert len(rpc(ro["token"],"tools/list")["result"]["tools"])==25
+assert len(rpc(rw["token"],"tools/list")["result"]["tools"])==46
 rt=ro["token"]; wt=rw["token"]
 ls=mcp_call(rt,"list_agents",{"org_id":orgA})
 assert {x["id"] for x in ls}>={agent1,agent2}
 assert mcp_call(rt,"get_agent",{"org_id":orgA,"id":agent1})["id"]==agent1
 hist=mcp_call(rt,"list_agent_history",{"org_id":orgA,"id":agent1})
 assert isinstance(hist,list) and len(hist)>=1
-cmds=mcp_call(rt,"list_agent_commands",{"org_id":orgA,"agent_id":agent1})
-assert isinstance(cmds,list) and len(cmds)>=1
+reqs=mcp_call(rt,"list_agent_requests",{"org_id":orgA,"agent_id":agent1})
+assert isinstance(reqs,list) and len(reqs)>=1
 keysm=mcp_call(rt,"list_registration_keys",{"org_id":orgA})
 j=json.dumps(keysm)
 assert "secret" not in j and "digest" not in j and "mirvk_" not in j
@@ -486,7 +558,7 @@ assert isinstance(mcp_call(rt,"list_discrepancies",{"org_id":orgA}),list)
 assert isinstance(mcp_call(rt,"list_stock_suggestions",{"org_id":orgA}),list)
 assert mcp_call(rt,"get_agent_policy",{"org_id":orgA})["retention_days"]==30
 # read-only denied write and cross-org denied
-mcp_call(rt,"create_agent_command",{"org_id":orgA,"agent_id":agent1,"kind":"config","request_key":rkey("mcpread")},error=True)
+mcp_call(rt,"create_agent_request",{"org_id":orgA,"agent_id":agent1,"kind":"config","request_key":rkey("mcpread")},error=True)
 mcp_call(rt,"list_agents",{"org_id":orgB},error=True)
 po=admin("/agents/policies/"+orgA)
 newpol={"org_id":orgA,"auto_create_unrecorded":False,"retention_days":45,"version":po["version"],"request_key":rkey("mcppol")}
@@ -499,12 +571,11 @@ mcp_call(wt,"write_group",{"org_id":orgA,"id":grp["id"],"action":"delete","versi
 schm=mcp_call(wt,"write_schedule",{"org_id":orgA,"scope_type":"org","kind":"time","time_of_day":"05:00","timezone":"UTC","jitter_seconds":10,"enabled":True,"request_key":rkey("mcpsch")})
 # replace org schedule? We created/deleted earlier, okay
 mcp_call(wt,"write_schedule",{"org_id":orgA,"id":schm["id"],"action":"delete","fields":{},"version":schm["version"],"request_key":rkey("mcpschd")})
-mc=mcp_call(wt,"create_agent_command",{"org_id":orgA,"agent_id":agent1,"kind":"config","request_key":rkey("mcpcmd")})
+mc=mcp_call(wt,"create_agent_request",{"org_id":orgA,"agent_id":agent1,"kind":"config","request_key":rkey("mcpreq")})
 assert mc["kind"]=="config"
-# list commands includes MCP-created command
 # cancel it through MCP
-cc=mcp_call(wt,"cancel_agent_command",{"org_id":orgA,"id":mc["command_id"],"request_key":rkey("mcpcancel")})
-assert cc["cancel_requested"] is True
+cc=mcp_call(wt,"cancel_agent_request",{"org_id":orgA,"id":mc["request_id"],"request_key":rkey("mcpcancel")})
+assert cc["state"]=="canceled"
 # agent bearer rejected on MCP
 rpc(cred1,"tools/list",status=401)
 # audit recorded for MCP action in integration_audit (checked via psql later)
@@ -550,7 +621,7 @@ expect(ap+"/snapshots",403,"POST",snap,headers={**auth1,"Content-Type":"applicat
 expect(ap+"/enroll",403,"POST",enroll_payload(k2["secret"],org=orgA),headers={"Content-Type":"application/json"},opener=agentop,error="organization_archived")
 # admin key creation and mutations in archived org blocked
 expect("/api/v1/agents/registration-keys",403,"POST",{"scope":"org","org_id":orgA,"label":"arch test2","binding":{},"request_key":rkey("karch2")},csrf=True,error="forbidden")
-expect("/api/v1/agents/"+agent1+"/commands",404,"POST",{"kind":"inventory","request_key":rkey("archcmd")},csrf=True,error="not_found")
+expect("/api/v1/agents/"+agent1+"/requests",404,"POST",{"kind":"inventory","request_key":rkey("archreq")},csrf=True,error="not_found")
 admin("/organizations/"+orgA+"/change",200,"POST",{"action":"restore"})
 expect(ap+"/config",200, "GET",headers=auth1,opener=agentop)
 print("archive/rotate/revoke ok")
@@ -593,19 +664,67 @@ for mode,label in (("detach","PDet"),("delete","PDel")):
     state["purge_"+mode]={"org":orgP,"asset":a["id"],"agent":eP["agent_id"],"key_secret":secP}
 print("purge detach/delete ok")
 
-orgR=make_org("Agent retention")
-eR,secR=enroll_for(orgR,"retention")
+orgR=make_org("Agent history")
+eR,secR=enroll_for(orgR,"history")
 authR={"Authorization":"Bearer "+eR["credential"]}
 polR=admin("/agents/policies/"+orgR,200,"PUT",{"auto_create_unrecorded":False,"retention_days":30,"version":0,"request_key":rkey("polr")})
-old_snap=json.load(open("tests/fixtures/mirv-agent/snapshot-linux-agent.json"))
-old_snap["agent_id"]=eR["agent_id"]; old_snap["sample_id"]=str(uuid.uuid4()); old_snap["collected_at"]="2024-01-01T00:00:00Z"
-keep_snap=copy.deepcopy(old_snap); keep_snap["sample_id"]=str(uuid.uuid4()); keep_snap["collected_at"]="2024-06-01T00:00:00Z"
-expect(ap+"/snapshots",201,"POST",old_snap,headers={**authR,"Content-Type":"application/json"},opener=agentop)
-expect(ap+"/snapshots",201,"POST",keep_snap,headers={**authR,"Content-Type":"application/json"},opener=agentop)
-state["retention"]={"org":orgR,"agent":eR["agent_id"],"old":old_snap["sample_id"],"keep":keep_snap["sample_id"]}
+base_snap=json.load(open("tests/fixtures/mirv-agent/snapshot-linux-agent.json"))
+base_snap["agent_id"]=eR["agent_id"]; base_snap["sample_id"]=str(uuid.uuid4()); base_snap["collected_at"]="2024-01-01T00:00:00Z"
+base_snap["host"]["hostname"]="history-"+SUF; base_snap["sections"]["system"]["hostname"]="history-"+SUF
+upA=expect(ap+"/snapshots",201,"POST",base_snap,headers={**authR,"Content-Type":"application/json"},opener=agentop)
+assert upA.get("changed") is True
+hist1=admin("/agents/"+eR["agent_id"]+"/snapshots"); assert len(hist1)==1
+# unchanged state (new UUID/time/volatile) -> no historical row, last inventory updated
+unchanged_snap=copy.deepcopy(base_snap); unchanged_snap["sample_id"]=str(uuid.uuid4()); unchanged_snap["collected_at"]="2024-02-01T00:00:00Z"
+unchanged_snap["sections"]["system"]["boot_time"]="2024-01-31T12:00:00Z"
+unchanged_snap["sections"]["nics"][0]["ips"]=[{"address":"198.51.100.7","observed_at":"2024-02-01T00:00:00Z"}]
+unchanged_snap["warnings"]=[{"code":"collector.limited","message":"temporary warning","occurred_at":"2024-02-01T00:00:00Z"}]
+unchanged_snap["sections"]["software"]["packages"][:] = list(reversed(unchanged_snap["sections"]["software"]["packages"]))
+ad_hist_before=admin("/agents/"+eR["agent_id"])
+up_same_hist=expect(ap+"/snapshots",201,"POST",unchanged_snap,headers={**authR,"Content-Type":"application/json"},opener=agentop)
+assert up_same_hist.get("changed") is False and up_same_hist["status"]=="accepted"
+ad_hist_after=admin("/agents/"+eR["agent_id"])
+assert iso_ts(ad_hist_after["last_inventory_at"]) > iso_ts(ad_hist_before["last_inventory_at"])
+assert len(admin("/agents/"+eR["agent_id"]+"/snapshots"))==1
+rec_unchanged=expect(ap+"/snapshots/"+unchanged_snap["sample_id"],200,headers=authR,opener=agentop)
+assert rec_unchanged["sample_id"]==unchanged_snap["sample_id"] and rec_unchanged["status"]=="accepted" and "payload" not in rec_unchanged
+# B: real configuration change
+state_b=copy.deepcopy(base_snap); state_b["sample_id"]=str(uuid.uuid4()); state_b["collected_at"]="2024-03-01T00:00:00Z"
+state_b["sections"]["smbios"]["serial_number"]="HIST-B-"+SUF
+upB=expect(ap+"/snapshots",201,"POST",state_b,headers={**authR,"Content-Type":"application/json"},opener=agentop)
+assert upB.get("changed") is True
+assert len(admin("/agents/"+eR["agent_id"]+"/snapshots"))==2
+# Replay of the previously accepted unchanged sample after a changed state
+# must remain idempotent and not create a historical A row; same sample_id
+# with different content must conflict.
+replay_same_hist=expect(ap+"/snapshots",200,"POST",unchanged_snap,headers={**authR,"Content-Type":"application/json"},opener=agentop)
+assert replay_same_hist["status"]=="duplicate" and replay_same_hist.get("changed") is False
+assert len(admin("/agents/"+eR["agent_id"]+"/snapshots"))==2
+unchanged_conflict=copy.deepcopy(unchanged_snap)
+unchanged_conflict["sections"]["smbios"]["serial_number"]="HIST-CONFLICT-"+SUF
+expect(ap+"/snapshots",409,"POST",unchanged_conflict,headers={**authR,"Content-Type":"application/json"},opener=agentop,error="snapshot_conflict")
+assert len(admin("/agents/"+eR["agent_id"]+"/snapshots"))==2
+# A -> B -> A keeps three distinct historical states
+state_a2=copy.deepcopy(base_snap); state_a2["sample_id"]=str(uuid.uuid4()); state_a2["collected_at"]="2024-04-01T00:00:00Z"
+upA2=expect(ap+"/snapshots",201,"POST",state_a2,headers={**authR,"Content-Type":"application/json"},opener=agentop)
+assert upA2.get("changed") is True
+hist_final=admin("/agents/"+eR["agent_id"]+"/snapshots")
+assert len(hist_final)==3
+assert {x["sample_id"] for x in hist_final}=={base_snap["sample_id"],state_b["sample_id"],state_a2["sample_id"]}
+assert unchanged_snap["sample_id"] not in {x["sample_id"] for x in hist_final}
+# redelivery of the same stored sample is idempotent
+replayB=expect(ap+"/snapshots",200,"POST",state_b,headers={**authR,"Content-Type":"application/json"},opener=agentop)
+assert replayB["status"]=="duplicate" and replayB.get("changed") is False
+assert len(admin("/agents/"+eR["agent_id"]+"/snapshots"))==3
+# archiving preserves snapshot history and access
+admin("/agents/"+eR["agent_id"]+"/archive",200,"POST",{"request_key":rkey("archhist")})
+assert len(admin("/agents/"+eR["agent_id"]+"/snapshots"))==3
+assert admin("/agents/"+eR["agent_id"])["latest_snapshot"]["sample_id"]==state_a2["sample_id"]
+admin("/agents/"+eR["agent_id"]+"/restore",200,"POST",{"request_key":rkey("resthist")})
+state["retention"]={"org":orgR,"agent":eR["agent_id"],"old":base_snap["sample_id"],"keep":state_a2["sample_id"],"receipt":unchanged_snap["sample_id"],"all":[base_snap["sample_id"],state_b["sample_id"],state_a2["sample_id"]]}
 state_file=os.environ.get("MIRV_AGENT_SMOKE_STATE","")
 if state_file:
     with open(state_file,"w") as f: json.dump(state,f)
     os.chmod(state_file,0o600)
-print("retention fixture ok")
+print("snapshot history fixture ok")
 

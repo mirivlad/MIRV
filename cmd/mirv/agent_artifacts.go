@@ -283,14 +283,14 @@ func (s *identity) agentUpdateDownload(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	commandID, artifact := r.PathValue("command_id"), r.PathValue("artifact")
-	if !orgIDPattern.MatchString(commandID) || !agentArtifactNameRx.MatchString(artifact) {
+	requestID, artifact := r.PathValue("request_id"), r.PathValue("artifact")
+	if !orgIDPattern.MatchString(requestID) || !agentArtifactNameRx.MatchString(artifact) {
 		failure(w, 400, "invalid_input")
 		return
 	}
 	var raw json.RawMessage
 	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.artifact_for_update($1,$2::uuid,$3)",
-		p.digest, commandID, artifact).Scan(&raw); err != nil {
+		p.digest, requestID, artifact).Scan(&raw); err != nil {
 		kbError(w, err)
 		return
 	}

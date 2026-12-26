@@ -21,7 +21,20 @@ func kbError(w http.ResponseWriter, err error) {
 			failure(w, 400, "invalid_input")
 			return
 		case "23505":
-			failure(w, 409, "request_key_conflict")
+			switch pe.ConstraintName {
+			case "inv_assets_serial_unique":
+				failure(w, 409, "duplicate_serial_number")
+			case "inv_assets_inventory_unique":
+				failure(w, 409, "duplicate_inventory_number")
+			default:
+				failure(w, 409, "request_key_conflict")
+			}
+			return
+		case "M0040":
+			failure(w, 409, "duplicate_serial_number")
+			return
+		case "M0041":
+			failure(w, 409, "duplicate_inventory_number")
 			return
 		case "M0010":
 			failure(w, 404, "not_found")
@@ -45,7 +58,7 @@ func kbError(w http.ResponseWriter, err error) {
 			failure(w, 429, "rate_limited")
 			return
 		case "M0015":
-			failure(w, 410, "command_unavailable")
+			failure(w, 410, "request_unavailable")
 			return
 		case "M0029":
 			failure(w, 409, "ambiguous_stock_destination")

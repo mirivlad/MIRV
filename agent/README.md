@@ -9,16 +9,21 @@ and no remote activation through MirvMon.
 
 The authoritative protocol, API, schema, ACL, update and verification contract
 is [`docs/agent.md`](../docs/agent.md) with [ADR 0021](../docs/adr/0021-mirv-agent.md).
-The module implements the stage-3 scaffold plus the stage-4 full host
-inventory collectors and snapshot v1 format; later stages own
-commands/schedules/credentials, signed updates and installers.
+The module implements the stage-3 scaffold, the stage-4 full host
+inventory collectors and snapshot v1 format, the simplified request
+control plane (revised TMS #230), signed updater/rollback implementation
+(stage 6), and universal Linux/Windows installer packaging (stage 8).
+Production signing/release automation, real host/VM acceptance and release
+remain separate gates (#225).
 
 ## Stage 3 and 4 scope
 
 Implemented:
 
 - Strict JSON configuration (`0600` on Unix; protected SYSTEM/Administrators
-  DACL on Windows), atomic durable config writes, remote schedule/revision
+  DACL on Windows), atomic durable config writes (post-rename sync failures
+  are surfaced as safe `CommittedError` diagnostics without hiding them or
+  diverging memory from the commit point), remote schedule/revision
   application and loopback-only HTTP development exception.
 - Outbound HTTPS transport to `/api/v1/mirv-agent/*`: bearer credential,
   system + embedded Mozilla roots, TLS 1.2+, proxy support, same-origin-only
@@ -26,15 +31,49 @@ Implemented:
   exponential backoff capped at 5 minutes.
 - Enrollment exchange from a protected one-time bootstrap file, atomic config
   write and bootstrap deletion only after durable configuration.
-- Durable bounded FIFO snapshot queue with idempotent enqueue, atomic
-  persistence, corrupt-file preservation, permanent-rejection quarantine with
-  secret redaction, and command journal with duplicate replay.
+- Single actual snapshot store: each new snapshot atomically replaces the
+  current one (atomic rename is the commit point; pre-commit failures keep
+  the previous snapshot, post-commit sync warnings are applied and reported
+  so memory and disk never diverge, 0600), pending delivery never blocks a
+  due collection and a new snapshot replaces the pending one, legacy FIFO
+  `queue.json` arrays migrate atomically to the newest snapshot, confirmed
+  delivery is persisted by sample_id and digest in `snapshot-delivery.json`
+  so restart does not re-upload a confirmed snapshot while undelivered
+  snapshots are redelivered with the same sample_id, upload receipts confirm
+  delivery only when the returned sample_id equals the sent snapshot (a
+  foreign/malformed UUID is a retryable unconfirmed delivery), mandatory
+  `Once` succeeds only after confirmed acceptance, negotiated snapshot/result
+  limits are enforced locally, persisted last collection time, one collection
+  at a time, and only the latest actual snapshot retained while offline (no
+  FIFO).
 - Bounded, redacted snapshot v1 collectors for Linux (amd64/arm64) and Windows
   (modern and legacy amd64): system/SMBIOS/BIOS/baseboard/chassis, CPU, DIMM,
   disks/volumes, GPUs, NICs, EDID monitors, OS, software, USB/Bluetooth/printer
   peripherals and virtualization. Placeholder values are filtered; unknown
   facts stay absent/null; documents, history, passwords, license keys, command
-  lines and arbitrary files are never collected.
+  lines and arbitrary files are never collected. Production collection runs
+  in one short-lived same-binary `collect-worker` child process with a strict
+  startup gate and allowlisted environment (no configuration, credentials,
+  network or recursive startup); the parent owns the real deadline, bounded
+  stdout/stderr, canonical JSON validation and snapshot persistence so the
+  previous snapshot survives failures. Unix workers are separate process
+  groups: termination signals the whole group (`kill(-pgid, SIGKILL)`)
+  and never signals individual scanned PIDs, so a reused PID/PGID cannot
+  be signaled. There is no pidfd-based PID reservation; after the leader is
+  reaped, `/proc` is used only to classify members of the owned process
+  group and `kill(-pgid, 0)` probes group identity, with bounded entries and
+  fail-closed uncertainty. Containment is held until the kernel reports the
+  group gone, an unreapable worker degrades collection and blocks new workers
+  until it exits, and a single bounded reaper (20ms..500ms backoff) drives
+  the wait. Windows
+  workers are assigned to a Job Object with `KILL_ON_JOB_CLOSE` before
+  collection starts, job containment (`ActiveProcesses==0`) is checked
+  before the handle is released, fail closed when isolation fails, and
+  stay Go 1.20 compatible (cross-built, not runtime-verified in CI).
+  Repeated timeouts do not leak goroutines, descriptors, handles or
+  processes. Registry enumeration accepts
+  partial names with `io.EOF`, rejects other errors, caps names, and all
+  directory/source reads and child process trees are bounded.
 - Offline `mirv-agent collect --output` requires no URL or credential, writes
   only the requested `0600` output file and emits `source=offline`.
 - Golden snapshot fixtures for Linux and Windows collector output
@@ -43,18 +82,75 @@ Implemented:
   `tests/mirv-agent-schema-smoke.mjs`; server upload/import
   preview, idempotency, conflict, gzip storage and retention are covered by
   the existing API and smoke tests.
-- Configuration/command polling, fixed command handling (`inventory`,
-  `config`, `diagnostics`, `update` scaffold), ack/status/result lifecycle and
-  authentication pause on 401/403.
-- Self-update scaffold: state machine, bounded authenticated download with
-  size and SHA-256 verification, semantic version checks and fail-closed
-  signature boundary. Signed Ed25519 trust, privileged replacement and
-  rollback belong to stage #221; `apply-update` fails closed in this stage.
+- Configuration/request polling, fixed server-addressed request handling
+  (`inventory`, `config`, `diagnostics`, `update` scaffold), one terminal
+  result per request with UUID idempotency and authentication pause on
+  401/403. Repeated inventory requests, even with the same request UUID,
+  always collect fresh current state and upload a new `sample_id`; no
+  execution result is cached, while server-side delivery idempotency by
+  `sample_id` remains for retries of the same snapshot. There is no lease,
+  renewal, expiry or universal local command journal.
+- Cached schedule evaluation shared with PostgreSQL semantics: classic cron
+  DOM/DOW OR and `0/7` Sunday union, ten-year rare-date search (including
+  2096-2104), DST gap skips and overlap enumeration, and deterministic MD5
+  jitter identical to the server SQL implementation.
+- Signed self-update and rollback: state machine (`pending -> accepted ->
+  downloading -> installing -> awaiting_restart -> succeeded|failed|
+  rolled_back`), bounded authenticated same-origin download with size/time
+  and SHA-256 verification, semantic version/min-version and security-floor
+  checks, and Ed25519 manifest verification before download. The manifest
+  canonical format is versioned and unambiguous; the embedded public keyring
+  supports `not_before`/`not_after` overlap rotation and revocation. A
+  privileged `apply-update` helper revalidates the protected handoff request,
+  staged file ownership/mode, signature, version and candidate identity,
+  copies the installed binary to `.previous` and atomically replaces the
+  installed path (never leaving it absent between renames; the Linux
+  systemd/SysV watcher and helper/CLI recovery restore `.previous` on Linux
+  and Windows if an interrupted legacy state left it missing), stops and
+  restarts the Linux systemd/SysV or Windows service, confirms fresh
+  target-version health written after restart, and restores `.previous` on
+  start/install/confirmation failure. `rolled_back`/`rollback_completed` is
+  reported only after the previous binary is restored, restarted and
+  confirmed with fresh health after that restart; otherwise rollback is
+  recorded as `failed`/`rollback_failed`. External version probes and Linux
+  service/watcher commands are bounded by timeouts and output limits.
+  Interrupted installation after replacement is recovered by restoring
+  `.previous` and re-applying through the verified path. Linux watchers are
+  the `mirv-agent-update.path`/`.service` units or the SysV
+  `mirv-agent-updater`; updates fail closed when no watcher is available.
+  Applying an update persists `awaiting_restart` and reports pending; startup
+  reconciliation verifies the actually running version/artifact/binary
+  SHA-256 before reporting success or diagnosing mismatch, and the reconciled
+  result is reported on the next regular API cycle when the update request is
+  polled again; repeated requests report the reconciled state without
+  re-applying. Update results report the actual running version: an agent
+  already at the target version does not reinstall and reports
+  `already_installed`, and the server accepts success only when the actual
+  version matches the target (mismatch or non-succeeded outcomes become
+  terminal failure without an automatic retry loop). Success depends on the
+  actual running identity, never on a lease or expiry. No private signing key
+  is embedded in the agent; `agent/cmd/mirv-agentsign` supports offline/CI
+  key generation and manifest signing, and release builds can inject the
+  production public keyring and floor with `-X` overrides.
 - Secret-safe health state and diagnostics redaction.
-- CLI: `run`, `check`, `once`, `enroll`, `collect`, `apply-update`, `version`.
-- Linux service templates: `packaging/linux/mirv-agent.service` (systemd) and
-  `packaging/linux/mirv-agent.init` (SysV `/etc/init.d/mirv-agent`). Windows
-  service hosting uses SCM service name `MirvAgent`.
+- CLI: `run`, `check`, `once`, `enroll`, `collect`, `install`, `uninstall`,
+  `apply-update`, `version`; offline signing tool `mirv-agentsign` (`keygen`,
+  `public-key`, `sign`).
+- Linux service/updater templates: `packaging/linux/mirv-agent.service`
+  (systemd), `mirv-agent-update.path`/`mirv-agent-update.service` (root
+  oneshot watcher on the atomic `update-handoff` marker), and SysV
+  `mirv-agent.init`/`mirv-agent-updater.init`; the templates are embedded
+  into the binary as the single source for installers and packages. Windows
+  service hosting uses SCM service name `MirvAgent`. The native `install`
+  command creates the product dirs/user, installs the templates or service,
+  consumes the protected enrollment bootstrap (or fixed URL/key properties),
+  preserves existing credentials on upgrade and starts the service; the
+  `uninstall` command stops/removes the service and explicitly preserves or
+  removes local credentials/state (local removal only; server credential
+  revocation remains the administrator API `POST /api/v1/agents/{id}/revoke`).
+  The remote bootstrap installer verifies the
+  signed manifest before executing downloaded code and delegates to this
+  native installer.
 
 Explicitly absent: monitoring, metrics, website probes, service/process
 management, arbitrary shell execution, inbound listeners/ports, and MirvMon
@@ -70,7 +166,7 @@ runtime integration.
 | Windows install/state | `%ProgramFiles%\MIRV\Agent`, `%ProgramData%\MIRV\Agent` |
 | Windows service | `MirvAgent` |
 | API namespace | `/api/v1/mirv-agent/*` |
-| State files | `queue.json`, `quarantine.json`, `command-journal.json`, `health.json`, `update-state.json` beside `queue_path` |
+| State files | `queue.json` (the single actual snapshot; a legacy FIFO JSON array is migrated to the newest snapshot), `last-collection.json`, `snapshot-delivery.json` (confirmed delivery keyed by sample_id and digest), `health.json`, `update-state.json` beside `queue_path` |
 
 ## Target OS and toolchain baseline
 
@@ -116,18 +212,63 @@ The workflow job `agent-build` builds each artifact twice and compares them
 byte-for-byte before uploading. `.github/workflows/preview-release.yml` remains
 manual (`workflow_dispatch`) and is not triggered by branch pushes.
 
+Installer packages are built from the same reproducible binaries:
+
+```sh
+# Linux DEB/RPM (amd64 + arm64)
+agent/packaging/linux/build-packages.sh --version 0.5.0 --output dist \
+  --amd64 dist/mirv-agent-linux-amd64 --arm64 dist/mirv-agent-linux-arm64
+# Windows EXE (modern+legacy) and modern/legacy MSI
+agent/packaging/windows/build-packages.sh --version 0.5.0 --output dist \
+  --modern dist/mirv-agent-windows-amd64.exe \
+  --legacy dist/mirv-agent-windows-legacy-amd64.exe
+```
+
+Production signing, embedding into the server image and release publication
+belong to #225; no release is triggered by branch pushes.
+
 ## Tests
 
+The installer smoke test `tests/agent-installer-smoke.sh` builds test-signed
+artifacts, packages and runs isolated Linux containers covering signed-manifest
+verification (including a tampered-manifest negative check), binary/DEB/RPM
+install, upgrade, uninstall with credential preserve/revoke, preseed bootstrap
+0600, service account/health/first snapshot, and coexistence with MirvMon
+paths/services. The Windows PowerShell Ed25519 verifier is tested when `pwsh`
+is available; real Windows MSI/EXE/legacy runtime install and rollback remain
+a Windows VM acceptance gate.
+
 Unit tests cover config permissions (`0600`) and Windows ACL compilation,
-strict JSON decoding, atomic replacement, queue bounds/idempotency/corruption/
-quarantine redaction, command journal replay, health/diagnostic redaction,
-transport TLS enforcement, same-origin redirect limits, timeout, backoff,
-response limits, 401/403 negative paths, snapshot status classification,
-enrollment success/failure, collector output, update state/download/version/
-fail-closed manager behavior, runner command/queue/auth flows, and CLI exit
-codes. The Windows ACL test (`internal/config/config_windows_test.go`) is
-build-tagged `windows` and compiled for the Windows targets in CI; runtime
-execution requires a real Windows host.
+strict JSON decoding plus legacy `queue_limit` acceptance, atomic replacement
+with pre-commit/post-commit failure injection and real-file-change checks,
+CommittedError propagation without secret leakage in config/enroll/update/
+health/CLI, single-snapshot
+replacement with fault injection (disk write/delete failures) and legacy FIFO
+JSON-array migration, pending delivery not blocking due collection, multi-day
+offline/restart recovery delivering only the latest snapshot, persisted
+delivery state across restart/crash/replacement with no re-upload of confirmed
+snapshots, upload receipt sample_id mismatch/foreign UUID handling, mandatory
+`Once` rejecting permanent/local limit/inventory failures, redelivery/duplicate
+receipts without duplicate sample_id or duplicate collection for one scheduled
+request, negotiated snapshot/result limits, persisted last collection with
+failure consistency including committed warnings, repeated same-UUID
+inventory requests collecting fresh state with new sample_id, request
+coalescing/cancel/result replay,
+schedule DOM/DOW OR, rare dates 2096-2104, DST gap/overlap and shared jitter
+vectors, health/diagnostic redaction, transport TLS enforcement, same-origin
+redirect limits, timeout, backoff, response limits, 401/403 negative paths,
+snapshot status classification, enrollment success/failure, collector output
+plus worker-isolated real timeout/cancellation, inherited-output and
+output-bound cleanup, repeated-cancellation leak checks, degraded-state
+blocking and recovery, bounded own-PGID `/proc` classification plus
+directory/registry partial-EOF checks,
+update state/download/version/awaiting-restart crash-restart reconciliation
+and mismatch diagnosis, actual-version reporting including already-installed
+and restart-mismatch results, fail-closed manager behavior, runner
+request/delivery/auth flows, and CLI exit codes. The Windows ACL test
+(`internal/config/config_windows_test.go`) is build-tagged `windows` and
+compiled for the Windows targets in CI; runtime execution requires a real
+Windows host.
 
 ## Configuration
 
@@ -135,7 +276,10 @@ execution requires a real Windows host.
 monitoring/probe settings. Required fields include `server_url` (HTTPS origin,
 or loopback HTTP only for development), `agent_id`, `org_id`, `credential`
 (`mirva_` credential), `queue_path`, `config_revision`, `verify_tls` and
-`enabled`. Optional fields: `department_id`, `location_id`, cached `schedule`,
-`queue_limit` (default 1000) and `log_level` (`debug|info|warn|error`).
+`enabled`. Optional fields: `department_id`, `location_id`, cached `schedule`
+and `log_level` (`debug|info|warn|error`). The removed `queue_limit` field is
+accepted on load from existing configuration files (bounded legacy integer
+`1..10000` or `null`), ignored, and never written again; any other unknown
+field is still rejected.
 On Unix the file must be owner-only (`0600`); on Windows the protected DACL
 allows only SYSTEM and Administrators.

@@ -13,6 +13,7 @@ import (
 	"math"
 	"net/http"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,9 +29,8 @@ const (
 	agentSnapshotMaxBytes      = 4 << 20
 	agentSnapshotMaxGzip       = 8 << 20
 	agentSnapshotMaxDepth      = 64
-	agentCommandResultMaxBytes = 65536
+	agentRequestResultMaxBytes = 65536
 	agentDiagnosticsMaxBytes   = 16384
-	agentCommandStatusMaxBytes = 8192
 	agentEnrollMaxBytes        = 16384
 )
 
@@ -72,12 +72,13 @@ type parsedAgentSnapshot struct {
 	CollectorVer  string
 	Canonical     []byte
 	ContentSHA256 []byte
+	StateSHA256   []byte
 	PayloadGzip   []byte
 	PayloadBytes  int
 	Uncompressed  int
 	Summary       json.RawMessage
 	Observations  json.RawMessage
-	Strong        []string
+	Strong        []snapshotIdentifier
 	Data          map[string]any
 }
 
@@ -235,6 +236,10 @@ func parseAgentSnapshotLimit(body []byte, expectedSource, expectedAgentID string
 		return nil, snapshotErr(413, "payload_too_large")
 	}
 	digest := sha256.Sum256(canonicalBytes)
+	stateDigest, err := snapshotStateHash(data)
+	if err != nil {
+		return nil, snapshotErr(422, "invalid_snapshot")
+	}
 	summary, err := snapshotSummary(data, len(canonicalBytes))
 	if err != nil {
 		return nil, snapshotErr(422, "invalid_snapshot")
@@ -246,10 +251,96 @@ func parseAgentSnapshotLimit(body []byte, expectedSource, expectedAgentID string
 	return &parsedAgentSnapshot{
 		SampleID: sampleID, Source: source, AgentID: agentID, CollectedAt: collected,
 		AgentVersion: agentVersion, CollectorVer: collectorVer,
-		Canonical: canonicalBytes, ContentSHA256: digest[:], PayloadGzip: payload,
+		Canonical: canonicalBytes, ContentSHA256: digest[:], StateSHA256: stateDigest,
+		PayloadGzip:  payload,
 		PayloadBytes: len(payload), Uncompressed: len(canonicalBytes),
 		Summary: summary, Observations: observations, Strong: strong, Data: data,
 	}, nil
+}
+
+// snapshotStateHash canonicalizes only the inventory configuration state:
+// delivery metadata, diagnostics, uptime and known service-level observations
+// (observed IP addresses and peripheral connection state) are ignored by their
+// schema path; unordered collections are sorted and null/absent values are
+// normalized. Significant fields such as OS/software install dates and all
+// hardware/software configuration changes still alter the digest.
+func snapshotStateHash(data map[string]any) ([]byte, error) {
+	normalized := normalizeSnapshotStateValue(data, nil)
+	encoded, err := json.Marshal(normalized)
+	if err != nil {
+		return nil, err
+	}
+	digest := sha256.Sum256(encoded)
+	return digest[:], nil
+}
+
+// snapshotStateIgnored scopes exclusions to their schema location. In
+// particular installed_at dates for the OS and software packages remain part
+// of the state, as do all unknown/additional properties.
+func snapshotStateIgnored(path []string, key string) bool {
+	if len(path) == 0 {
+		switch key {
+		case "schema_version", "sample_id", "source", "agent_id", "collected_at",
+			"agent_version", "collector_version", "warnings", "errors":
+			return true
+		}
+		return false
+	}
+	if len(path) == 2 && path[0] == "sections" && path[1] == "system" && key == "boot_time" {
+		return true
+	}
+	if len(path) == 3 && path[0] == "sections" && path[1] == "nics" && path[2] == "[]" && key == "ips" {
+		return true
+	}
+	if len(path) == 3 && path[0] == "sections" && path[1] == "peripherals" && path[2] == "[]" && key == "connected" {
+		return true
+	}
+	return false
+}
+
+type snapshotStateArrayItem struct {
+	key   string
+	value any
+}
+
+func extendSnapshotStatePath(path []string, key string) []string {
+	out := make([]string, len(path)+1)
+	copy(out, path)
+	out[len(path)] = key
+	return out
+}
+
+func normalizeSnapshotStateValue(v any, path []string) any {
+	switch x := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			if val == nil || snapshotStateIgnored(path, k) {
+				continue
+			}
+			out[k] = normalizeSnapshotStateValue(val, extendSnapshotStatePath(path, k))
+		}
+		return out
+	case []any:
+		itemPath := extendSnapshotStatePath(path, "[]")
+		items := make([]snapshotStateArrayItem, 0, len(x))
+		for _, val := range x {
+			if val == nil {
+				continue
+			}
+			normalized := normalizeSnapshotStateValue(val, itemPath)
+			encoded, _ := json.Marshal(normalized)
+			items = append(items, snapshotStateArrayItem{key: string(encoded), value: normalized})
+		}
+		sort.SliceStable(items, func(i, j int) bool { return items[i].key < items[j].key })
+		out := make([]any, len(items))
+		for i := range items {
+			out[i] = items[i].value
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 func validateSnapshotTimes(v any, key string, depth int) error {

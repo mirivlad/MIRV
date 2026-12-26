@@ -19,7 +19,9 @@ activation and MirvMon integration direction. Related tasks: #213, #215, #216.
 3. Newly discovered devices are candidates by default. Auto-create is an
    explicit optional organization policy only.
 4. Scheduling supports a simple form (interval or time of day) plus CRON.
-   Retention defaults to 365 days and is configurable.
+   Snapshot history records only changed inventory states for the full
+   lifetime of the PC agent record with no time-based snapshot retention
+   (owner decision 25.12; other data retention is unchanged).
 5. Registration keys exist at instance and organization scope. Agent
    credentials are individual.
 6. MCP agent management is part of v1 with ACL and audit, and never exposes
@@ -75,7 +77,7 @@ routes:
   individual agent Bearer credential (`mirva_...`). Cookies, browser
   sessions, CSRF headers and MCP/OAuth tokens are rejected there. The
   middleware accepts an agent credential only on this prefix and only for the
-  agent's own registration, commands, snapshots, diagnostics and update
+  agent's own registration, requests, snapshots, diagnostics and update
   downloads.
 - `/api/v1/agents/*` — browser administrator API with the ordinary session,
   exact Origin and `X-MIRV-CSRF` checks, organization ACL, `request_key`
@@ -100,17 +102,29 @@ The complete endpoint, payload and error contract is in
   place; re-enrollment is required.
 - The agent polls `/api/v1/mirv-agent/config` with default 60-second jittered
   intervals. The response carries configuration revision, effective schedule,
-  leased commands, server time, limits and allowed capabilities.
-- Commands are a fixed set (`inventory`, `config`, `diagnostics`, `update`)
-  with cancellable leases, expiry, delivery/ack/status/result transitions and
-  idempotent result delivery. There is no shell or arbitrary path/flag
-  execution.
+  pending/running requests, server time, limits and allowed capabilities.
+- Requests are a fixed set (`inventory`, `config`, `diagnostics`, `update`)
+  with simple `pending|running|succeeded|failed|canceled` states, UUID
+  idempotency and one result per request. There is no lease, renewal, expiry
+  or arbitrary shell/path/flag execution.
 - Snapshots use versioned JSON Schema v1 with `schema_version: 1`, UUIDv4
   `sample_id`, `source` (`agent` or `offline`), timestamps, collector/agent
   versions, sections, warnings and errors. Unknown facts are null or absent,
   never zero or false. Unknown future fields do not break v1; known fields
-  are strictly validated. Server limits, redaction, gzip compression and
-  configurable retention (default 365 days) apply.
+  are strictly validated. Server limits, redaction and gzip compression apply.
+  Per owner decision 25.12 the first agent snapshot is stored, later
+  successful inventories are compared after path-scoped normalization of
+  delivery metadata and known service-level volatile fields (boot time,
+  observed IP addresses, peripheral connection state, diagnostics) and
+  unordered collections; significant fields such as OS/software installation
+  dates remain in the state. Only material hardware/software changes create a
+  new historical snapshot; unchanged inventories update the last inventory
+  time and keep a compact receipt in `agent_requests` so replay stays
+  idempotent and same-sample conflicts are detected without storing full
+  unchanged payloads. History and receipts are permanent for the lifetime of
+  the agent record (including archive); no time-based snapshot retention
+  applies. Migration 043's content-hash backfill may add one extra snapshot
+  on the first collection after upgrading a pre-release database.
 - Offline collection uses the same binary and collectors, requires no
   server URL, key, service, configuration or queue, and produces the same v1
   JSON with `source: offline`. Import validates and previews the file and
@@ -126,7 +140,7 @@ The complete endpoint, payload and error contract is in
   engine. Migrations begin at 035, leave 001–034 untouched, are forward-only
   and are tested as an upgrade from v0.4.0-rc.2.
 - Proposed schema `mirv_agent` owns registration keys, agent registrations,
-  credentials, groups, schedules, commands/events, snapshots, normalized
+  credentials, groups, schedules, requests/events, snapshots, normalized
   observations/identifiers, observation-to-asset matches, discrepancies,
   stock suggestions, import/request idempotency and agent audit.
 - Accounting remains in `mirv_inv.assets` and stock remains in Inventory.
@@ -165,8 +179,8 @@ The complete endpoint, payload and error contract is in
 - Schedule precedence is `individual > group > org > global`; each agent
   belongs to at most one group in v1. A disabled rule is an explicit
   override that suppresses scheduled runs for its scope; deleting it restores
-  inheritance. Jitter is applied server-side when commands materialize.
-- A goroutine in the existing MIRV process materializes scheduled commands
+  inheritance. Jitter is applied server-side when scheduled requests materialize.
+- A goroutine in the existing MIRV process materializes scheduled requests
   using a PostgreSQL advisory lock, with unique `(agent, schedule, due time)`
   keys to prevent duplicates or storms on restart. No new scheduler service
   is introduced.
@@ -176,10 +190,14 @@ The complete endpoint, payload and error contract is in
 Only signed updates are accepted. CI/offline custody signs a manifest with
 Ed25519; the agent embeds only public keys, verifies the manifest signature,
 artifact SHA-256 and size (<= 128 MiB), checks version/min-version and
-reports through command status. Installation is atomic, keeps `.previous`,
-restarts via the service manager, confirms the running version and rolls
-back automatically on failure. A separate privileged helper revalidates the
-command/manifest before applying it. Signing private keys never enter the
+reports through the update request result with the actual running version. If
+the actual version is already the target, the agent does not reinstall;
+otherwise installation is atomic, keeps `.previous`, restarts via the service
+manager, confirms the running version and rolls back automatically on failure.
+The server recognizes update success only when the reported actual version
+matches the request target; a mismatch is terminal failure requiring a fresh
+request, never an infinite automatic retry loop. A separate privileged helper
+revalidates the manifest before applying it. Signing private keys never enter the
 image, database, logs or agent. Key rotation is supported. MirvMon is not an
 update source.
 
@@ -187,16 +205,23 @@ update source.
 
 - MCP in v1 shares the authorized service layer, explicit organization scope,
   idempotency, optimistic versions and audit. Read and permitted management
-  tools for agents/schedules/groups/commands/discovered devices do not expose
+  tools for agents/schedules/groups/requests/discovered devices do not expose
   registration secrets, individual credentials or secret values. Creation or
   rotation of a secret through MCP is not allowed.
 - The UX prototype in `prototype/agent/` covers agents, registration keys,
-  installation, agent card, schedules, command queue, discovered devices and
-  offline JSON import. It is verified before feature implementation on
-  desktop/mobile, light/dark, keyboard/a11y, empty/loading/error states,
-  RU/EN, local per-module organization filters defaulting to all accessible
-  organizations, no global organization selector and no duplicate
-  breadcrumbs.
+  installation, agent card, schedules, addressed requests, offline JSON import
+  and the #222 discovered-device/matching/stock design. The stage 9 production
+  admin UI in `web/` implements agents, registration keys, installation,
+  schedules, addressed requests, offline JSON import, changed-state raw
+  snapshot list/section/JSON/download and (TMS #222, migrations 044–048)
+  discovered-device matching, primary inventory of host/components, manual
+  resolution, discrepancies, organization policy and strict stale-checked
+  stock suggestions plus persisted composition reconciliation proposals
+  (the snapshot-retention setting is removed per owner decision 25.12). Both
+  follow desktop/mobile, light/dark, keyboard/a11y, empty/loading/error
+  states, RU/EN, local per-module organization filters defaulting to all
+  accessible organizations, no global organization selector and no duplicate
+  breadcrumbs; `web/agents-smoke.mjs` covers the production flows.
 
 ## Threat model summary
 
@@ -204,9 +229,9 @@ The full model is in [docs/agent.md](../agent.md). Primary mitigations:
 individual least-privilege credentials and hashed storage; separate agent
 API middleware; TLS with verified same-origin redirect limits; signed
 Ed25519 updates with rollback; bounded fixed collectors and redaction; size,
-rate, queue and retention limits; explicit org scope plus RLS/SECURITY DEFINER;
+rate and request/rate-limit limits; explicit org scope plus RLS/SECURITY DEFINER;
 append-only audit; no secrets in snapshots, logs, diagnostics, MCP or offline
-JSON; no arbitrary command execution or host listeners. Residual risks include
+JSON; no arbitrary execution or host listeners. Residual risks include
 a compromised server reading inventory metadata (not Vault secrets), a
 compromised host with agent credential until revocation, and loss of local
 unsent data if the host disk is destroyed; backups and restore are required.
@@ -216,7 +241,7 @@ unsent data if the host disk is destroyed; backups and restore are required.
 - ADR 0009 is superseded; architecture, roadmap and README must not describe a
   shared MirvMon agent, remote activation or MirvMon integration.
 - Implementation is split into separately approved tasks (server schema/API,
-  agent module, collectors/import, commands/schedules, signed updates,
+  agent module, collectors/import, requests/schedules, signed updates,
   installers/e2e). No code or migration may ship from this design alone.
 - Before implementation the owner approves ADR 0021, `docs/agent.md`, the
   JSON Schema/fixtures and the UX prototype. Before release, tests must cover

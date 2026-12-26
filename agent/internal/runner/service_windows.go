@@ -9,6 +9,7 @@ import (
 	"golang.org/x/sys/windows/svc"
 
 	"github.com/mirivlad/MIRV/agent/internal/paths"
+	"github.com/mirivlad/MIRV/agent/internal/update"
 )
 
 // RunService enters SCM hosting when invoked as a Windows service; command-line
@@ -45,7 +46,7 @@ func (handler serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequ
 			}
 		case err := <-done:
 			statuses <- svc.Status{State: svc.Stopped}
-			if err == nil || errors.Is(err, context.Canceled) {
+			if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, update.ErrRestartRequired) {
 				return false, 0
 			}
 			return false, 1

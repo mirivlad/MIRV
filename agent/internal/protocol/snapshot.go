@@ -218,7 +218,7 @@ func MarshalSnapshot(snapshot Snapshot) ([]byte, error) {
 }
 
 // RedactSnapshot removes credential-shaped keys and values before a snapshot
-// is retained in local quarantine diagnostics.
+// is retained for redaction diagnostics.
 func RedactSnapshot(raw []byte) ([]byte, error) {
 	var value any
 	if err := json.Unmarshal(raw, &value); err != nil {

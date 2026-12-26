@@ -9,3 +9,9 @@
 - REST/MCP share authorized service layer. Explicit tenant scope, independent external ACLs, idempotent mutations, optimistic revision checks, audit. No secret values through MCP.
 - Docker Compose and Portainer Stack with published GHCR images, persistent volumes, healthchecks and non-root app. No host Docker socket. Document and verify restore.
 - Commit migrations, lockfiles, tests and ADRs. Do not claim release, CI success or production readiness without verification.
+
+## Architecture simplicity and review gate
+
+- Keep complexity proportional to actual requirements. Reuse proven mechanisms from existing projects before designing new ones; do not build for hypothetical future requirements.
+- Review necessity before implementation correctness. Unjustified architectural complexity is a review defect. If repeated review cycles expose defects in the same mechanism, stop and reassess whether that mechanism is needed.
+- MIRV Agent is a specialized inventory agent, not a remote execution orchestrator. Follow the simplified request, snapshot and self-update architecture in TMS task 230; preserve security, bounded resources and legacy compatibility.

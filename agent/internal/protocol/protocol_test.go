@@ -12,7 +12,7 @@ const (
 	testAgentID   = "11111111-1111-4111-8111-111111111111"
 	testOrgID     = "22222222-2222-4222-8222-222222222222"
 	testCredID    = "33333333-3333-4333-8333-333333333333"
-	testCommandID = "44444444-4444-4444-8444-444444444444"
+	testRequestID = "44444444-4444-4444-8444-444444444444"
 )
 
 var (
@@ -84,12 +84,28 @@ func TestScheduleValidation(t *testing.T) {
 	if cron.Validate() == nil {
 		t.Fatal("invalid cron accepted")
 	}
+	for _, expression := range []string{"60 * * * *", "* 24 * * *", "* * * * 8", "5-2 * * * *", "*/0 * * * *"} {
+		cron.Cron = &expression
+		if cron.Validate() == nil {
+			t.Fatalf("out-of-range cron accepted: %q", expression)
+		}
+	}
+	validCron := "*/15 0-23/2 1,15 1-12 5-7"
+	cron.Cron = &validCron
+	if err := cron.Validate(); err != nil {
+		t.Fatalf("valid ranged cron rejected: %v", err)
+	}
+	badZone := cron
+	badZone.Timezone = "Mars/Olympus"
+	if badZone.Validate() == nil {
+		t.Fatal("invalid timezone accepted")
+	}
 }
 
-func TestCommandValidation(t *testing.T) {
-	base := Command{CommandID: testCommandID, Kind: "inventory", Reason: "enroll", LeaseToken: "lease", Payload: json.RawMessage(`{}`)}
+func TestRequestValidation(t *testing.T) {
+	base := Request{RequestID: testRequestID, Kind: "inventory", Reason: "enroll", Payload: json.RawMessage(`{}`)}
 	if err := base.Validate(); err != nil {
-		t.Fatalf("valid command rejected: %v", err)
+		t.Fatalf("valid request rejected: %v", err)
 	}
 	extra := base
 	extra.Payload = json.RawMessage(`{"unknown":true}`)
@@ -99,13 +115,18 @@ func TestCommandValidation(t *testing.T) {
 	unknownKind := base
 	unknownKind.Kind = "shell"
 	if unknownKind.Validate() == nil {
-		t.Fatal("unknown command kind accepted")
+		t.Fatal("unknown request kind accepted")
+	}
+	invalidID := base
+	invalidID.RequestID = "not-a-uuid"
+	if invalidID.Validate() == nil {
+		t.Fatal("invalid request id accepted")
 	}
 	diagnostics := base
 	diagnostics.Kind = "diagnostics"
 	diagnostics.Payload = json.RawMessage(`{"checks":["version","queue_size"]}`)
 	if err := diagnostics.Validate(); err != nil {
-		t.Fatalf("valid diagnostics command rejected: %v", err)
+		t.Fatalf("valid diagnostics request rejected: %v", err)
 	}
 	duplicateChecks := diagnostics
 	duplicateChecks.Payload = json.RawMessage(`{"checks":["version","version"]}`)
@@ -116,11 +137,25 @@ func TestCommandValidation(t *testing.T) {
 	update.Kind = "update"
 	update.Payload = json.RawMessage(`{"version":"1.2.3","artifact":"linux-amd64","os":"linux","arch":"amd64","sha256":"` + strings.Repeat("a", 64) + `","size":10,"min_version":"1.0.0","key_id":"k1","signature":"sig"}`)
 	if err := update.Validate(); err != nil {
-		t.Fatalf("valid update command rejected: %v", err)
+		t.Fatalf("valid update request rejected: %v", err)
 	}
 	update.Payload = json.RawMessage(`{"version":"1.2.3"}`)
 	if update.Validate() == nil {
 		t.Fatal("incomplete update manifest accepted")
+	}
+	for _, artifact := range []string{"mirv-agent-linux-amd64", "mirv-agent-windows-amd64.exe", "mirv-agent-windows-legacy-amd64.exe"} {
+		valid := update
+		valid.Payload = json.RawMessage(`{"version":"1.2.3","artifact":"` + artifact + `","os":"windows","arch":"amd64","sha256":"` + strings.Repeat("a", 64) + `","size":10,"min_version":"1.0.0","key_id":"k1","signature":"sig"}`)
+		if err := valid.Validate(); err != nil {
+			t.Fatalf("valid artifact name %q rejected: %v", artifact, err)
+		}
+	}
+	for _, artifact := range []string{"../agent.exe", "-agent.exe", "dir/agent.exe"} {
+		invalid := update
+		invalid.Payload = json.RawMessage(`{"version":"1.2.3","artifact":"` + artifact + `","os":"linux","arch":"amd64","sha256":"` + strings.Repeat("a", 64) + `","size":10,"min_version":"1.0.0","key_id":"k1","signature":"sig"}`)
+		if invalid.Validate() == nil {
+			t.Fatalf("unsafe artifact name %q accepted", artifact)
+		}
 	}
 }
 
@@ -128,8 +163,8 @@ func TestRemoteConfigAndEnrollmentValidation(t *testing.T) {
 	remote := RemoteConfig{
 		ConfigRevision: 1,
 		ServerTime:     "2026-12-20T00:00:00Z",
-		Commands:       []Command{},
-		Limits:         Limits{PollSeconds: 60, SnapshotBytes: 4 << 20, QueueBytes: 64 << 20, ResultBytes: 65536},
+		Requests:       []Request{},
+		Limits:         Limits{PollSeconds: 60, SnapshotBytes: 4 << 20, ResultBytes: 65536},
 	}
 	if err := remote.Validate(); err != nil {
 		t.Fatalf("valid remote config rejected: %v", err)
@@ -137,6 +172,18 @@ func TestRemoteConfigAndEnrollmentValidation(t *testing.T) {
 	remote.ConfigRevision = 0
 	if remote.Validate() == nil {
 		t.Fatal("zero config revision accepted")
+	}
+	tooMany := RemoteConfig{
+		ConfigRevision: 1, ServerTime: "2026-12-20T00:00:00Z",
+		Limits: Limits{PollSeconds: 60, SnapshotBytes: 4 << 20, ResultBytes: 65536},
+	}
+	for index := 0; index < 21; index++ {
+		tooMany.Requests = append(tooMany.Requests, Request{
+			RequestID: testRequestID, Kind: "config", Reason: "manual", Payload: json.RawMessage(`{}`),
+		})
+	}
+	if tooMany.Validate() == nil {
+		t.Fatal("more than 20 requests accepted")
 	}
 	request := EnrollRequest{
 		SchemaVersion: SchemaVersion, RegistrationKey: testRegistrationKey,
@@ -153,7 +200,7 @@ func TestRemoteConfigAndEnrollmentValidation(t *testing.T) {
 	response := EnrollResponse{
 		AgentID: testAgentID, OrgID: testOrgID, Credential: testCredential, CredentialID: testCredID,
 		ConfigRevision: 1, ServerTime: "2026-12-20T00:00:00Z",
-		Limits:       EnrollLimits{PollSeconds: 60, SnapshotBytes: 4 << 20, CommandResultBytes: 65536},
+		Limits:       EnrollLimits{PollSeconds: 60, SnapshotBytes: 4 << 20, ResultBytes: 65536},
 		Capabilities: []string{SnapshotV1},
 	}
 	if err := response.Validate(); err != nil {

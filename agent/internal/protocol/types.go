@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	agentSchedule "github.com/mirivlad/MIRV/agent/internal/schedule"
 )
 
 const (
@@ -27,7 +29,7 @@ var (
 	ErrInvalidSampleID     = errors.New("invalid sample id")
 	ErrInvalidSnapshot     = errors.New("invalid snapshot")
 	ErrInvalidSchedule     = errors.New("invalid schedule")
-	ErrInvalidCommand      = errors.New("invalid command")
+	ErrInvalidRequest      = errors.New("invalid request")
 	ErrInvalidUpdate       = errors.New("invalid update manifest")
 	ErrInvalidEnroll       = errors.New("invalid enrollment data")
 	ErrInvalidRemoteConfig = errors.New("invalid remote configuration")
@@ -36,7 +38,7 @@ var (
 var (
 	uuidPattern       = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 	capabilityPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
-	artifactPattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+	artifactPattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$`)
 	checksumPattern   = regexp.MustCompile(`^[a-f0-9]{64}$`)
 	timeOfDayPattern  = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]$`)
 	noncePattern      = regexp.MustCompile(`^[A-Za-z0-9_-]{16,256}$`)
@@ -171,17 +173,13 @@ func (schedule Schedule) Validate() error {
 			return ErrInvalidSchedule
 		}
 	case "cron":
-		if schedule.Cron == nil {
-			return ErrInvalidSchedule
-		}
-		fields := strings.Fields(*schedule.Cron)
-		if len(fields) != 5 || len(*schedule.Cron) > 128 {
+		if schedule.Cron == nil || agentSchedule.ValidateCron(*schedule.Cron) != nil {
 			return ErrInvalidSchedule
 		}
 	default:
 		return ErrInvalidSchedule
 	}
-	if schedule.Timezone == "" || len(schedule.Timezone) > 64 || strings.ContainsAny(schedule.Timezone, "\x00\r\n\t") {
+	if !agentSchedule.ValidTimezone(schedule.Timezone) {
 		return ErrInvalidSchedule
 	}
 	if schedule.JitterSeconds < 0 || schedule.JitterSeconds > 3600 {
@@ -190,80 +188,68 @@ func (schedule Schedule) Validate() error {
 	return nil
 }
 
-// Command is one fixed server command delivered through config polling.
-type Command struct {
-	CommandID      string          `json:"command_id"`
-	Kind           string          `json:"kind"`
-	Reason         string          `json:"reason"`
-	LeaseToken     string          `json:"lease_token"`
-	LeaseExpiresAt *string         `json:"lease_expires_at"`
-	ExpiresAt      *string         `json:"expires_at"`
-	Payload        json.RawMessage `json:"payload"`
+// Request is one fixed server-addressed request delivered through config
+// polling. The server keeps it active until a result is reported.
+type Request struct {
+	RequestID string          `json:"request_id"`
+	Kind      string          `json:"kind"`
+	Reason    string          `json:"reason"`
+	Payload   json.RawMessage `json:"payload"`
 }
 
-// Validate enforces the fixed command set and bounded lease fields.
-func (command Command) Validate() error {
-	if !IsUUID(command.CommandID) {
-		return ErrInvalidCommand
+// Validate enforces the fixed request set and bounded payload rules.
+func (request Request) Validate() error {
+	if !IsUUID(request.RequestID) {
+		return ErrInvalidRequest
 	}
-	switch command.Kind {
+	switch request.Kind {
 	case "inventory":
-		if command.Reason != "enroll" && command.Reason != "schedule" && command.Reason != "manual" && command.Reason != "bulk" {
-			return ErrInvalidCommand
+		if request.Reason != "enroll" && request.Reason != "schedule" && request.Reason != "manual" && request.Reason != "bulk" {
+			return ErrInvalidRequest
 		}
 	case "config", "diagnostics", "update":
-		if command.Reason != "enroll" && command.Reason != "schedule" && command.Reason != "manual" && command.Reason != "bulk" {
-			return ErrInvalidCommand
+		if request.Reason != "enroll" && request.Reason != "schedule" && request.Reason != "manual" && request.Reason != "bulk" {
+			return ErrInvalidRequest
 		}
 	default:
-		return ErrInvalidCommand
+		return ErrInvalidRequest
 	}
-	if len(command.LeaseToken) < 1 || len(command.LeaseToken) > 256 || strings.ContainsRune(command.LeaseToken, 0) {
-		return ErrInvalidCommand
-	}
-	for _, value := range []*string{command.LeaseExpiresAt, command.ExpiresAt} {
-		if value != nil {
-			if _, err := time.Parse(time.RFC3339Nano, *value); err != nil {
-				return ErrInvalidCommand
-			}
-		}
-	}
-	payload := bytes.TrimSpace(command.Payload)
+	payload := bytes.TrimSpace(request.Payload)
 	if len(payload) == 0 || string(payload) == "null" || payload[0] != '{' {
-		return ErrInvalidCommand
+		return ErrInvalidRequest
 	}
 	if len(payload) > 65536 {
-		return ErrInvalidCommand
+		return ErrInvalidRequest
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(payload, &fields); err != nil || fields == nil {
-		return ErrInvalidCommand
+		return ErrInvalidRequest
 	}
-	switch command.Kind {
+	switch request.Kind {
 	case "inventory", "config":
 		if len(fields) != 0 {
-			return ErrInvalidCommand
+			return ErrInvalidRequest
 		}
 	case "diagnostics":
 		for key := range fields {
 			if key != "checks" {
-				return ErrInvalidCommand
+				return ErrInvalidRequest
 			}
 		}
 		if raw, ok := fields["checks"]; ok {
 			var checks []string
 			if err := json.Unmarshal(raw, &checks); err != nil || len(checks) < 1 || len(checks) > 5 {
-				return ErrInvalidCommand
+				return ErrInvalidRequest
 			}
 			seen := make(map[string]struct{}, len(checks))
 			for _, check := range checks {
 				switch check {
 				case "version", "config_hash", "server_reachable", "queue_size", "last_errors":
 				default:
-					return ErrInvalidCommand
+					return ErrInvalidRequest
 				}
 				if _, exists := seen[check]; exists {
-					return ErrInvalidCommand
+					return ErrInvalidRequest
 				}
 				seen[check] = struct{}{}
 			}
@@ -275,12 +261,12 @@ func (command Command) Validate() error {
 		}
 		for key := range fields {
 			if _, ok := allowed[key]; !ok {
-				return ErrInvalidCommand
+				return ErrInvalidRequest
 			}
 		}
 		var manifest UpdateManifest
 		if err := json.Unmarshal(payload, &manifest); err != nil || manifest.Validate() != nil {
-			return ErrInvalidCommand
+			return ErrInvalidRequest
 		}
 	}
 	return nil
@@ -290,7 +276,6 @@ func (command Command) Validate() error {
 type Limits struct {
 	PollSeconds   int `json:"poll_seconds"`
 	SnapshotBytes int `json:"snapshot_bytes"`
-	QueueBytes    int `json:"queue_bytes"`
 	ResultBytes   int `json:"result_bytes"`
 }
 
@@ -298,7 +283,6 @@ type Limits struct {
 func (limits Limits) Validate() error {
 	if limits.PollSeconds < 1 || limits.PollSeconds > 3600 ||
 		limits.SnapshotBytes < 1024 || limits.SnapshotBytes > 16<<20 ||
-		limits.QueueBytes < 1024 || limits.QueueBytes > 1<<30 ||
 		limits.ResultBytes < 256 || limits.ResultBytes > 1<<20 {
 		return ErrInvalidRemoteConfig
 	}
@@ -307,16 +291,16 @@ func (limits Limits) Validate() error {
 
 // EnrollLimits is the enrollment response limit block.
 type EnrollLimits struct {
-	PollSeconds        int `json:"poll_seconds"`
-	SnapshotBytes      int `json:"snapshot_bytes"`
-	CommandResultBytes int `json:"command_result_bytes"`
+	PollSeconds   int `json:"poll_seconds"`
+	SnapshotBytes int `json:"snapshot_bytes"`
+	ResultBytes   int `json:"result_bytes"`
 }
 
 // Validate enforces bounded enrollment limits.
 func (limits EnrollLimits) Validate() error {
 	if limits.PollSeconds < 1 || limits.PollSeconds > 3600 ||
 		limits.SnapshotBytes < 1024 || limits.SnapshotBytes > 16<<20 ||
-		limits.CommandResultBytes < 256 || limits.CommandResultBytes > 1<<20 {
+		limits.ResultBytes < 256 || limits.ResultBytes > 1<<20 {
 		return ErrInvalidEnroll
 	}
 	return nil
@@ -357,12 +341,11 @@ func validText(value string, maximum int) bool {
 
 // RemoteConfig is the strict GET /api/v1/mirv-agent/config response.
 type RemoteConfig struct {
-	ConfigRevision int             `json:"config_revision"`
-	ServerTime     string          `json:"server_time"`
-	Schedule       *Schedule       `json:"schedule"`
-	Commands       []Command       `json:"commands"`
-	Update         *UpdateManifest `json:"update"`
-	Limits         Limits          `json:"limits"`
+	ConfigRevision int       `json:"config_revision"`
+	ServerTime     string    `json:"server_time"`
+	Schedule       *Schedule `json:"schedule"`
+	Requests       []Request `json:"requests"`
+	Limits         Limits    `json:"limits"`
 }
 
 // Validate checks the entire config response before it is applied locally.
@@ -378,16 +361,11 @@ func (remote RemoteConfig) Validate() error {
 			return ErrInvalidRemoteConfig
 		}
 	}
-	if len(remote.Commands) > 20 {
+	if len(remote.Requests) > 20 {
 		return ErrInvalidRemoteConfig
 	}
-	for _, command := range remote.Commands {
-		if err := command.Validate(); err != nil {
-			return ErrInvalidRemoteConfig
-		}
-	}
-	if remote.Update != nil {
-		if err := remote.Update.Validate(); err != nil {
+	for _, request := range remote.Requests {
+		if err := request.Validate(); err != nil {
 			return ErrInvalidRemoteConfig
 		}
 	}

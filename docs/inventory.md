@@ -10,9 +10,14 @@ prototype is retained for design history.
 ## Card and lifecycle
 
 A card needs only an organization, a name and a kind. Kinds: server, pc,
-network, peripheral, vm, software, component. Optional supplier, inventory and
-serial numbers, purchase/warranty dates and notes. No globally unique serial or
-inventory number is assumed; IDs are UUIDs. No password or secret fields.
+network, peripheral, vm, software, component. Optional manufacturer, supplier,
+inventory and serial numbers, purchase/warranty dates and notes. Component
+cards may carry a component type (disk, cpu, memory_module, nic, gpu, monitor,
+peripheral, baseboard, chassis); different component types are never merged
+under generic kind=component. IDs are UUIDs; serial numbers are unique
+within an organization, equipment kind/component type and normalized
+manufacturer, and inventory numbers are unique within an organization.
+Empty values and known placeholders are not identifiers. No password or secret fields.
 
 Four independent optional directory references: department_id, location_id,
 user_id (employee using the equipment), responsible_id (material custodian).
@@ -269,3 +274,78 @@ licensing policy and do not install software.
 MCP supports list_asset_links and write_asset_link for software and Runbooks,
 with both credential scope and live ACL required (outside scope for standalone
 Runbooks). Vault links are deliberately excluded entirely from MCP.
+
+## Primary inventory from MIRV Agent (045)
+
+`assets.origin` is additive metadata (`''` for ordinary cards,
+`primary_inventory` for host/components created or adopted from MIRV Agent
+discovery). Accepting a discovered PC allocates its host card and observed
+component cards directly attached to it in one Inventory-module transaction
+using existing composition tables/triggers and history/audit semantics; no
+stock item, lot, receipt, consumption or warehouse balance is read or written.
+Component cards use kind `component`, parent host, allocation `service`,
+accounting copied from the host, and history `create`/`component_added` events
+with snapshot/event origin `primary_inventory`. Repeated adoption/inventory
+reuses existing cards by serial/inventory/name and does not duplicate them;
+later observed composition changes become agent discrepancies, not automatic
+lifecycle writes. Manual acceptance history/audit uses the real user; automatic
+policy acceptance uses `actor_type='system'` with null actor id (never a
+fabricated user session). Inventory history rows expose `actor_type` and
+nullable `actor_id`; `mirv.audit_events` likewise supports system actors.
+
+Migration 046 preserves identical observed components without unique IDs as
+separate observations, limits matching to compatible device kinds, and checks
+organization-wide active component identifiers before primary intake. A
+standalone component or a child of another PC is never moved or duplicated
+automatically: the observation becomes `conflict` (or `ambiguous` when several
+children match) with candidate cards for manual resolution. Manual PC rebinding
+leaves Inventory cards on the previous host and records an open `accounting`
+discrepancy plus component conflict markers; stock confirmation rechecks the
+system observation's active target-PC binding and stales without stock movement
+when it changed or was unlinked.
+
+### Composition reconciliation proposals (047)
+
+Changed snapshots reconcile observed components against actual accounting cards
+without changing Inventory. Persisted `inventory_suggestions` propose only
+standard operations: install a standalone component, move a component from
+another PC, accept a previously unaccounted component, or dismount a missing
+component to warehouse; matching stock stays on the existing stock issue+install
+suggestion. The same reason keeps its suggestion row across snapshots, a
+withdrawn basis becomes stale, and destination/source/identifiers/versions are
+rechecked on confirmation. Confirmation executes the existing Inventory
+lifecycle/stock/primary transaction (never a parallel accounting path), is
+idempotent and audited; rejection/stale decisions never move Inventory property.
+
+Migration 048 tightens composition reconciliation: incomplete snapshots never
+produce removal proposals or stale existing ones and removal confirmation
+refuses while the current snapshot is incomplete; ignored/unlinked observed
+components remain present for removal checks. Serial-less components on a known
+re-registered PC match remaining children by normalized primary payload
+name/locator, with occupied-asset tracking and multiplicity-group comparison
+(equal counts require no arbitrary individual link; only net surplus/deficit is
+proposed; additional acceptance never reuses an accounted child). Confirmed
+manual component links take precedence over automatic candidates, survive
+subsequent snapshots and remain attached to install/move proposals for the
+chosen asset, while invalid links surface as explicit conflict.
+
+### Equipment identifier uniqueness (049)
+
+Migration 049 adds explicit `manufacturer` and `component_type` fields and
+enforces shared identity rules on every Inventory write path (manual CRUD,
+import, warehouse extraction, primary inventory from the agent, agent
+suggestion confirmation and transfers). Serial keys use the existing
+type-specific normalizer and normalized manufacturer; inventory numbers are
+normalized organization-wide. Empty and known placeholder values are ignored.
+Partial unique indexes plus a locking database trigger prevent races, return
+`duplicate_serial_number` / `duplicate_inventory_number` conflicts and clear
+when the conflicting value is corrected. Existing duplicate rows are never
+deleted or merged during upgrade: each involved card is marked with
+`serial_conflict` / `inventory_conflict`, shown in the UI, and resolved by
+editing the card through normal Inventory operations. Agent matching uses the
+same type/manufacturer-compatible identifiers, treats missing discriminators
+as uncertain instead of false strong matches, allows manual selection for
+ambiguity, rechecks duplicates on stock/component suggestion confirmation,
+and never proposes dismantling disputed assets before resolution. Equal
+serial-less interchangeable component groups are compared quantitatively
+without requiring an arbitrary individual card choice.

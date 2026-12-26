@@ -29,6 +29,7 @@ echo 'PASS: health, PostgreSQL readiness, build metadata and non-root user'
 printf '{"username":"rootadmin","password":"%s"}' "$MIRV_TEST_ADMIN_PASSWORD" | "${dc[@]}" run --rm --no-deps -T migrate bootstrap
 if printf '{"username":"another","password":"%s"}' "$MIRV_TEST_ADMIN_PASSWORD" | "${dc[@]}" run --rm --no-deps -T migrate bootstrap; then echo 'Second bootstrap unexpectedly succeeded' >&2; exit 1; fi
 source tests/schema-smoke.sh
+source tests/inventory_identity_upgrade.sh
 export MIRV_TEST_BASE="$base"
 python3 tests/identity-smoke.py
 node tests/web-smoke.mjs
@@ -129,6 +130,13 @@ owner_sql -c "DELETE FROM mirv_agent.agent_rate_limits"
 mkdir -p .work
 export MIRV_AGENT_SMOKE_STATE="$PWD/.work/agent-smoke.json"
 python3 tests/agent-smoke.py
+owner_sql -c "DELETE FROM mirv_agent.agent_rate_limits"
+owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
+python3 tests/agent-matching-smoke.py
+test "$(owner_sql -c "SELECT count(*) FROM mirv.audit_events WHERE action='agent.discovered.auto_create' AND actor_type='system' AND actor_id IS NULL")" -gt 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv.audit_events WHERE action='inventory.create' AND actor_type='system' AND actor_id IS NULL")" -gt 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv.audit_events WHERE actor_type='system' AND actor_id IS NOT NULL")" = 0
+owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
 state_get() {
   python3 -c 'import json,sys
 v=json.load(open(sys.argv[1]))
@@ -147,7 +155,7 @@ test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.agent_events t WHERE to_js
 test "$(owner_sql -c "SELECT count(*) FROM mirv_auth.integration_audit t WHERE to_jsonb(t)::text ~ '(mirvk_|mirva_)'")" = 0
 test "$(owner_sql -c "SELECT count(*) FROM mirv.audit_events t WHERE to_jsonb(t)::text ~ '(mirvk_|mirva_)'")" = 0
 echo 'PASS: agent secrets stored only as SHA-256 digests, absent from audit and event payloads'
-for action in agent.registration_key.create agent.registration_key.revoke agent.command.create agent.command.cancel_requested agent.command.bulk agent.command.cancel_bulk agent.group.create agent.group.update agent.group.member.add agent.group.delete agent.schedule.create agent.schedule.update agent.schedule.delete agent.policy.update agent.revoke agent.credential.rotate agent.archive agent.restore agent.import agent.discovered.create_asset agent.discovered.ignore agent.discovered.link_existing agent.discovered.unlink agent.discrepancy.acknowledge agent.stock_suggestion.reject; do
+for action in agent.registration_key.create agent.registration_key.revoke agent.request.create agent.request.cancel agent.request.bulk agent.request.cancel_bulk agent.group.create agent.group.update agent.group.member.add agent.group.delete agent.schedule.create agent.schedule.update agent.schedule.delete agent.policy.update agent.revoke agent.credential.rotate agent.archive agent.restore agent.import agent.discovered.create_asset agent.discovered.ignore agent.discovered.link_existing agent.discovered.unlink agent.discrepancy.acknowledge agent.stock_suggestion.reject agent.inventory_suggestion.confirm agent.inventory_suggestion.reject agent.inventory_suggestion.stale; do
   test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.agent_audit_events WHERE action='$action'")" -gt 0
   test "$(owner_sql -c "SELECT count(*) FROM mirv.audit_events WHERE action='$action'")" -gt 0
 done
@@ -180,16 +188,28 @@ echo 'PASS: agent purge detach/delete removes operational rows, preserves minima
 r_org="$(state_get retention.org)"
 r_keep="$(state_get retention.keep)"
 r_old="$(state_get retention.old)"
-owner_sql -c "UPDATE mirv_agent.snapshots SET received_at=clock_timestamp()-interval '100 days' WHERE org_id='$r_org'"
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.snapshots WHERE org_id='$r_org'")" = 2
-owner_sql -c "SELECT mirv_agent.retention_cleanup(clock_timestamp())" >/dev/null
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.snapshots WHERE org_id='$r_org'")" = 1
-test "$(owner_sql -c "SELECT sample_id FROM mirv_agent.snapshots WHERE org_id='$r_org'")" = "$r_keep"
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.snapshots WHERE org_id='$r_org' AND sample_id='$r_old'")" = 0
-test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.observations WHERE org_id='$r_org' AND snapshot_id=(SELECT id FROM mirv_agent.snapshots WHERE org_id='$r_org')")" -gt 0
-echo 'PASS: configurable retention cleanup deletes expired snapshots while keeping the latest accepted snapshot per agent'
+r_receipt="$(state_get retention.receipt)"
+owner_sql -c "UPDATE mirv_agent.snapshots SET received_at=clock_timestamp()-interval '500 days' WHERE org_id='$r_org'"
+owner_sql -c "UPDATE mirv_agent.agent_requests SET created_at=clock_timestamp()-interval '500 days' WHERE org_id='$r_org' AND actor_type='agent' AND operation='agent.snapshot' AND request_key='$r_receipt'"
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.snapshots WHERE org_id='$r_org'")" = 3
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.agent_requests WHERE org_id='$r_org' AND actor_type='agent' AND operation='agent.snapshot' AND request_key='$r_receipt' AND NOT (result ? 'payload') AND result ? 'snapshot_id'")" = 1
+test "$(owner_sql -c "SELECT (mirv_agent.retention_cleanup(clock_timestamp())->>'snapshots_deleted')::int")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.snapshots WHERE org_id='$r_org'")" = 3
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.agent_requests WHERE org_id='$r_org' AND actor_type='agent' AND operation='agent.snapshot' AND request_key='$r_receipt'")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.snapshots WHERE org_id='$r_org' AND sample_id='$r_old'")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.snapshots WHERE org_id='$r_org' AND sample_id='$r_keep'")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.observations WHERE org_id='$r_org'")" -gt 0
+echo 'PASS: snapshot history and compact delivery receipts are retained for the agent lifetime despite age and retention_days'
 rm -f "$MIRV_AGENT_SMOKE_STATE"
 unset MIRV_AGENT_SMOKE_STATE
+owner_sql -c "DELETE FROM mirv_agent.agent_rate_limits"
+owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
+node web/agents-smoke.mjs
+if [[ "${MIRV_FIREFOX_SMOKE:-0}" = 1 ]]; then
+  owner_sql -c "DELETE FROM mirv_agent.agent_rate_limits"
+  owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
+  MIRV_AGENT_ENGINE=firefox node web/agents-smoke.mjs
+fi
 source tests/restore-smoke.sh
 "${dc[@]}" stop db
 test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$base/readyz")" = 503

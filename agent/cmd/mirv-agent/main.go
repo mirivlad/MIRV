@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"syscall"
+	"time"
 
 	"github.com/mirivlad/MIRV/agent/internal/atomicfile"
 	"github.com/mirivlad/MIRV/agent/internal/buildinfo"
@@ -21,8 +22,10 @@ import (
 	"github.com/mirivlad/MIRV/agent/internal/config"
 	"github.com/mirivlad/MIRV/agent/internal/diagnostic"
 	"github.com/mirivlad/MIRV/agent/internal/enroll"
-	"github.com/mirivlad/MIRV/agent/internal/queue"
+	"github.com/mirivlad/MIRV/agent/internal/install"
+	"github.com/mirivlad/MIRV/agent/internal/protocol"
 	"github.com/mirivlad/MIRV/agent/internal/runner"
+	"github.com/mirivlad/MIRV/agent/internal/snapshot"
 	"github.com/mirivlad/MIRV/agent/internal/transport"
 	"github.com/mirivlad/MIRV/agent/internal/update"
 )
@@ -38,9 +41,18 @@ func main() {
 	os.Exit(execute(os.Args[1:], os.Stdout, os.Stderr))
 }
 
+var (
+	activateEnrollment              = enroll.Activate
+	writeSnapshotOutput             = atomicfile.Write
+	applyUpdateHandoff              = update.ApplyHandoff
+	recoverUpdateHandoff            = update.PlatformRecoverHandoff
+	defaultUpdateVerifier           = update.DefaultVerifier
+	workerInput           io.Reader = os.Stdin
+)
+
 func execute(arguments []string, stdout, stderr io.Writer) int {
 	if len(arguments) == 0 {
-		fmt.Fprintln(stderr, "usage: mirv-agent <run|check|once|enroll|collect|apply-update|version>")
+		fmt.Fprintln(stderr, "usage: mirv-agent <run|check|once|enroll|collect|install|uninstall|apply-update|version>")
 		return exitInvalid
 	}
 	switch arguments[0] {
@@ -51,10 +63,16 @@ func execute(arguments []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, "%s %s %s %s/%s %s\n", buildinfo.Version, buildinfo.Commit, buildinfo.BuildTime, runtime.GOOS, runtime.GOARCH, buildinfo.Artifact)
 		return exitSuccess
+	case "install":
+		return executeInstall(arguments[1:], stderr)
+	case "uninstall":
+		return executeUninstall(arguments[1:], stderr)
 	case "enroll":
 		return executeEnroll(arguments[1:], stderr)
 	case "collect":
 		return executeCollect(arguments[1:], stdout, stderr)
+	case "collect-worker":
+		return collector.RunWorker(arguments[1:], workerInput, stdout, stderr)
 	case "run", "once", "check":
 		return executeConfigured(arguments, stderr)
 	case "apply-update":
@@ -63,6 +81,77 @@ func execute(arguments []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "unknown command")
 		return exitInvalid
 	}
+}
+
+func executeInstall(arguments []string, stderr io.Writer) int {
+	flags := flag.NewFlagSet("install", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	bootstrapPath := flags.String("bootstrap", "", "protected enrollment bootstrap file")
+	serverURL := flags.String("url", "", "server origin URL")
+	registrationKey := flags.String("key", "", "one-time registration key")
+	orgID := flags.String("org", "", "organization UUID binding")
+	departmentID := flags.String("department", "", "department UUID binding")
+	locationID := flags.String("location", "", "location UUID binding")
+	configPath := flags.String("config", "", "installed configuration path override")
+	queuePath := flags.String("queue-path", "", "durable queue path override")
+	noStart := flags.Bool("no-start", false, "configure without starting the service")
+	if err := flags.Parse(arguments); err != nil || flags.NArg() != 0 {
+		fmt.Fprintln(stderr, "invalid install arguments")
+		return exitInvalid
+	}
+	if err := install.Install(context.Background(), install.Options{
+		BootstrapPath: *bootstrapPath,
+		ServerURL:     *serverURL,
+		Key:           *registrationKey,
+		OrgID:         *orgID,
+		DepartmentID:  *departmentID,
+		LocationID:    *locationID,
+		ConfigPath:    *configPath,
+		QueuePath:     *queuePath,
+		NoStart:       *noStart,
+	}); err != nil {
+		fmt.Fprintln(stderr, "agent installation failed")
+		return exitRuntime
+	}
+	fmt.Fprintln(stderr, "MIRV Agent installed")
+	return exitSuccess
+}
+
+func executeUninstall(arguments []string, stderr io.Writer) int {
+	flags := flag.NewFlagSet("uninstall", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	credentials := flags.String("credentials", string(install.CredentialsPreserve), "preserve or revoke local credentials")
+	preserve := flags.Bool("preserve-credentials", false, "preserve local credentials and state")
+	revoke := flags.Bool("revoke-credentials", false, "revoke (remove) local credentials and state")
+	configPath := flags.String("config", "", "installed configuration path override")
+	queuePath := flags.String("queue-path", "", "durable queue path override")
+	removeBinary := flags.Bool("remove-binary", false, "remove the installed agent binary")
+	if err := flags.Parse(arguments); err != nil || flags.NArg() != 0 || (*preserve && *revoke) {
+		fmt.Fprintln(stderr, "invalid uninstall arguments")
+		return exitInvalid
+	}
+	policy := install.CredentialsPolicy(*credentials)
+	if *preserve {
+		policy = install.CredentialsPreserve
+	}
+	if *revoke {
+		policy = install.CredentialsRevoke
+	}
+	if err := install.Uninstall(context.Background(), install.Options{
+		Credentials:  policy,
+		ConfigPath:   *configPath,
+		QueuePath:    *queuePath,
+		RemoveBinary: *removeBinary,
+	}); err != nil {
+		fmt.Fprintln(stderr, "agent uninstallation failed")
+		return exitRuntime
+	}
+	if policy == install.CredentialsRevoke {
+		fmt.Fprintln(stderr, "MIRV Agent uninstalled (local credentials removed; server credential requires administrator revocation)")
+	} else {
+		fmt.Fprintln(stderr, "MIRV Agent uninstalled (local credentials preserved)")
+	}
+	return exitSuccess
 }
 
 func executeEnroll(arguments []string, stderr io.Writer) int {
@@ -75,13 +164,17 @@ func executeEnroll(arguments []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "invalid enrollment arguments")
 		return exitInvalid
 	}
-	if err := enroll.Activate(context.Background(), enroll.Request{
+	if err := activateEnrollment(context.Background(), enroll.Request{
 		BootstrapPath: *bootstrapPath,
 		OutputConfig:  *outputConfig,
 		QueuePath:     *queuePath,
 		Version:       buildinfo.Version,
 	}); err != nil {
-		fmt.Fprintln(stderr, "agent enrollment failed")
+		if atomicfile.Committed(err) {
+			fmt.Fprintln(stderr, "agent enrollment committed with warning (durability not confirmed)")
+		} else {
+			fmt.Fprintln(stderr, "agent enrollment failed")
+		}
 		return exitRuntime
 	}
 	return exitSuccess
@@ -105,8 +198,12 @@ func executeCollect(arguments []string, stdout, stderr io.Writer) int {
 		_, _ = stdout.Write([]byte("\n"))
 		return exitSuccess
 	}
-	if err := atomicfile.Write(filepath.Clean(*outputPath), append(raw, '\n'), 0600); err != nil {
-		fmt.Fprintln(stderr, "snapshot output failed")
+	if err := writeSnapshotOutput(filepath.Clean(*outputPath), append(raw, '\n'), 0600); err != nil {
+		if atomicfile.Committed(err) {
+			fmt.Fprintln(stderr, "snapshot output committed with warning (durability not confirmed)")
+		} else {
+			fmt.Fprintln(stderr, "snapshot output failed")
+		}
 		return exitRuntime
 	}
 	return exitSuccess
@@ -119,26 +216,36 @@ func executeApplyUpdate(arguments []string, stderr io.Writer) int {
 	requestPath := flags.String("request", "", "fixed update request")
 	installedPath := flags.String("installed", "", "installed executable")
 	parentPID := flags.Int("parent", 0, "service process to wait for")
-	if err := flags.Parse(arguments); err != nil || *configPath == "" || *requestPath == "" || *parentPID < 0 || flags.NArg() != 0 {
+	if err := flags.Parse(arguments); err != nil || *configPath == "" || *requestPath == "" ||
+		*installedPath == "" || *parentPID < 0 || flags.NArg() != 0 {
 		fmt.Fprintln(stderr, "invalid update arguments")
 		return exitInvalid
 	}
-	configuration, err := config.Load(*configPath)
-	if err != nil {
+	if _, err := config.Load(*configPath); err != nil {
 		fmt.Fprintln(stderr, "invalid configuration")
 		return exitInvalid
 	}
 	if _, err := update.ReadHandoff(*requestPath); err != nil {
+		update.RemoveHandoff(*requestPath)
+		_ = recoverUpdateHandoff(*installedPath, *parentPID)
 		fmt.Fprintln(stderr, "invalid update request")
 		return exitInvalid
 	}
-	_ = configuration
-	_ = installedPath
-	// Stage 3 provides the bounded request/state/download scaffold. Trusted
-	// Ed25519 keys and privileged replacement/rollback are implemented in the
-	// signed-update stage; this command therefore fails closed.
-	fmt.Fprintln(stderr, "signed update apply is not enabled in this stage")
-	return exitPending
+	_, applyErr := applyUpdateHandoff(*requestPath, *installedPath, *parentPID, defaultUpdateVerifier())
+	update.RemoveHandoff(*requestPath)
+	if applyErr != nil {
+		if recoverErr := recoverUpdateHandoff(*installedPath, *parentPID); recoverErr != nil {
+			fmt.Fprintln(stderr, "agent update recovery failed")
+			return exitRuntime
+		}
+		if errors.Is(applyErr, update.ErrRolledBack) {
+			fmt.Fprintln(stderr, "agent update rolled back")
+			return exitRuntime
+		}
+		fmt.Fprintln(stderr, "agent update failed")
+		return exitRuntime
+	}
+	return exitSuccess
 }
 
 func executeConfigured(arguments []string, stderr io.Writer) int {
@@ -168,22 +275,45 @@ func executeConfigured(arguments []string, stderr io.Writer) int {
 		}
 		return exitSuccess
 	}
-	persistentQueue, err := queue.Open(configuration.QueuePath, configuration.QueueLimit)
+	persistentSnapshot, err := snapshot.Open(configuration.QueuePath)
 	if err != nil {
-		fmt.Fprintln(stderr, "queue unavailable")
+		fmt.Fprintln(stderr, "snapshot store unavailable")
 		return exitRuntime
 	}
 	api := transport.New(configuration, buildinfo.Version)
+	stateDirectory := filepath.Dir(configuration.QueuePath)
+	updateRequestPath := filepath.Join(stateDirectory, "update-request.json")
 	manager := update.Manager{
 		Store:            update.NewStore(configuration.QueuePath),
 		Downloader:       update.Downloader{Client: api},
+		Verifier:         defaultUpdateVerifier(),
 		InstalledVersion: buildinfo.Version,
 		Artifact:         buildinfo.Artifact,
 		OS:               runtime.GOOS,
 		Arch:             runtime.GOARCH,
+		ExecutableSHA256: update.ExecutableSHA256,
+		Apply: func(_ context.Context, requestID string, manifest protocol.UpdateManifest, _ string) error {
+			if err := update.WriteHandoff(updateRequestPath, update.Handoff{RequestID: requestID, Manifest: manifest}); err != nil {
+				return err
+			}
+			if err := update.PlatformHandoff(updateRequestPath, *configPath); err != nil {
+				if errors.Is(err, update.ErrRestartRequired) {
+					return err
+				}
+				update.RemoveHandoff(updateRequestPath)
+				return err
+			}
+			return nil
+		},
+	}
+	// Confirm or diagnose persisted awaiting_restart state against the actual
+	// running version/artifact before serving requests.
+	if err := manager.Reconcile(time.Now()); err != nil {
+		fmt.Fprintln(stderr, "update state reconciliation failed")
+		return exitRuntime
 	}
 	agentRunner, err := runner.New(runner.Dependencies{
-		Queue:      persistentQueue,
+		Snapshot:   persistentSnapshot,
 		API:        api,
 		Collector:  collector.New(buildinfo.Version, buildinfo.CollectorVersion),
 		Config:     configuration,
@@ -204,7 +334,7 @@ func executeConfigured(arguments []string, stderr io.Writer) int {
 		defer stop()
 		err = runner.RunService(ctx, agentRunner)
 	}
-	if err == nil || errors.Is(err, context.Canceled) {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, update.ErrRestartRequired) {
 		return exitSuccess
 	}
 	if errors.Is(err, runner.ErrDisabled) {

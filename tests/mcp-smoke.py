@@ -52,8 +52,8 @@ def call(t,name,args,error=False):
     assert not x["result"].get("isError"),(name,x)
     return json.loads(x["result"]["content"][0]["text"])
 r=ro["token"];w=rw["token"]
-assert len(rpc(r,"tools/list")["result"]["tools"])==24
-assert len(rpc(w,"tools/list")["result"]["tools"])==44
+assert len(rpc(r,"tools/list")["result"]["tools"])==25
+assert len(rpc(w,"tools/list")["result"]["tools"])==46
 assert [x["id"] for x in call(r,"list_collections",{})]==[ca]
 assert call(r,"get_document",{"id":da})["body"]=="synthetic text A"
 call(r,"get_document",{"id":db},True)
@@ -149,13 +149,13 @@ tokens=json.loads(exchange("/oauth/token",200,form)[0])
 exchange("/oauth/token",400,form)
 access=tokens["access_token"];refresh=tokens["refresh_token"]
 init(access)
-assert len(rpc(access,"tools/list")["result"]["tools"])==44
+assert len(rpc(access,"tools/list")["result"]["tools"])==46
 assert call(access,"get_document",{"id":da})["body"]=="synthetic text A"
 call(access,"get_document",{"id":db},True)
 refresh_form={"grant_type":"refresh_token","client_id":cid,"resource":resource,"refresh_token":refresh,"scope":"runbooks:read"}
 rotated=json.loads(exchange("/oauth/token",200,refresh_form)[0])
 rpc(access,"tools/list",status=401)
-assert len(rpc(rotated["access_token"],"tools/list")["result"]["tools"])==24
+assert len(rpc(rotated["access_token"],"tools/list")["result"]["tools"])==25
 exchange("/oauth/token",400,refresh_form)
 rpc(rotated["access_token"],"tools/list",status=401)
 # Revoke a separate OAuth grant through settings and verify refresh is blocked.

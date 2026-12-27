@@ -15,7 +15,7 @@ func agentQuery(q map[string][]string, key string) string {
 	return ""
 }
 
-func (s *identity) agentCommandsList(w http.ResponseWriter, r *http.Request) {
+func (s *identity) agentRequestsList(w http.ResponseWriter, r *http.Request) {
 	_, digest, ok := s.session(w, r)
 	if !ok {
 		return
@@ -25,16 +25,15 @@ func (s *identity) agentCommandsList(w http.ResponseWriter, r *http.Request) {
 	agentID, validAgent := optQueryUUID(q.Get("agent_id"))
 	offset, validOffset := queryOffsetValid(q.Get("offset"))
 	state, kind := q.Get("state"), q.Get("kind")
-	validState := state == "" || state == "queued" || state == "delivered" || state == "accepted" ||
-		state == "running" || state == "succeeded" || state == "failed" || state == "canceled" ||
-		state == "expired" || state == "superseded"
+	validState := state == "" || state == "pending" || state == "running" ||
+		state == "succeeded" || state == "failed" || state == "canceled"
 	validKind := kind == "" || kind == "inventory" || kind == "config" || kind == "diagnostics" || kind == "update"
 	if !validOrg || !validAgent || !validOffset || !validState || !validKind {
 		failure(w, 400, "invalid_input")
 		return
 	}
 	var out json.RawMessage
-	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.commands_list($1,$2::uuid,$3::uuid,$4,$5,$6)",
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.requests_list($1,$2::uuid,$3::uuid,$4,$5,$6)",
 		digest, org, agentID, state, kind, offset).Scan(&out); err != nil {
 		kbError(w, err)
 		return
@@ -42,7 +41,7 @@ func (s *identity) agentCommandsList(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, 200, out)
 }
 
-func (s *identity) agentCommandDetail(w http.ResponseWriter, r *http.Request) {
+func (s *identity) agentRequestDetail(w http.ResponseWriter, r *http.Request) {
 	_, digest, ok := s.session(w, r)
 	if !ok {
 		return
@@ -53,7 +52,7 @@ func (s *identity) agentCommandDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var out json.RawMessage
-	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.command_detail($1,$2::uuid)", digest, id).Scan(&out); err != nil {
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.request_detail($1,$2::uuid)", digest, id).Scan(&out); err != nil {
 		kbError(w, err)
 		return
 	}
@@ -62,7 +61,7 @@ func (s *identity) agentCommandDetail(w http.ResponseWriter, r *http.Request) {
 
 func agentRequestKey(in string) bool { return keyPattern.MatchString(in) }
 
-func (s *identity) agentCommandCancel(w http.ResponseWriter, r *http.Request) {
+func (s *identity) agentRequestCancel(w http.ResponseWriter, r *http.Request) {
 	if !s.mutation(w, r) {
 		return
 	}
@@ -82,14 +81,14 @@ func (s *identity) agentCommandCancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var out json.RawMessage
-	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.command_cancel($1,$2::uuid,$3)", digest, id, in.RequestKey).Scan(&out); err != nil {
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.request_cancel($1,$2::uuid,$3)", digest, id, in.RequestKey).Scan(&out); err != nil {
 		kbError(w, err)
 		return
 	}
 	jsonResponse(w, 200, out)
 }
 
-func (s *identity) agentCommandsBulk(w http.ResponseWriter, r *http.Request) {
+func (s *identity) agentRequestsBulk(w http.ResponseWriter, r *http.Request) {
 	if !s.mutation(w, r) {
 		return
 	}
@@ -104,7 +103,6 @@ func (s *identity) agentCommandsBulk(w http.ResponseWriter, r *http.Request) {
 		Reason        string          `json:"reason"`
 		Payload       json.RawMessage `json:"payload"`
 		JitterSeconds *int            `json:"jitter_seconds"`
-		ExpiresAt     string          `json:"expires_at"`
 		RequestKey    string          `json:"request_key"`
 	}
 	if !agentDecodeJSON(w, r, &in, 96<<10) {
@@ -137,21 +135,16 @@ func (s *identity) agentCommandsBulk(w http.ResponseWriter, r *http.Request) {
 		failure(w, 400, "invalid_input")
 		return
 	}
-	expires, validExpires := parseOptionalTime(in.ExpiresAt)
-	if !validExpires {
-		failure(w, 400, "invalid_input")
-		return
-	}
 	var out json.RawMessage
-	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.commands_bulk($1,$2::uuid,$3::uuid[],$4,$5,$6::jsonb,$7,$8,$9)",
-		digest, in.OrgID, in.AgentIDs, in.Kind, "bulk", payload, jitter, expires, in.RequestKey).Scan(&out); err != nil {
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.requests_bulk($1,$2::uuid,$3::uuid[],$4,$5,$6::jsonb,$7,$8)",
+		digest, in.OrgID, in.AgentIDs, in.Kind, "bulk", payload, jitter, in.RequestKey).Scan(&out); err != nil {
 		kbError(w, err)
 		return
 	}
 	jsonResponse(w, 200, out)
 }
 
-func (s *identity) agentCommandsCancelBulk(w http.ResponseWriter, r *http.Request) {
+func (s *identity) agentRequestsCancelBulk(w http.ResponseWriter, r *http.Request) {
 	if !s.mutation(w, r) {
 		return
 	}
@@ -179,7 +172,7 @@ func (s *identity) agentCommandsCancelBulk(w http.ResponseWriter, r *http.Reques
 		seen[strings.ToLower(id)] = true
 	}
 	var out json.RawMessage
-	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.commands_cancel_bulk($1,$2::uuid[],$3)", digest, in.IDs, in.RequestKey).Scan(&out); err != nil {
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.requests_cancel_bulk($1,$2::uuid[],$3)", digest, in.IDs, in.RequestKey).Scan(&out); err != nil {
 		kbError(w, err)
 		return
 	}
@@ -391,6 +384,13 @@ func (s *identity) agentStockSuggestionResolve(w http.ResponseWriter, r *http.Re
 		kbError(w, err)
 		return
 	}
+	var result struct {
+		Status string `json:"status"`
+	}
+	if json.Unmarshal(out, &result) == nil && result.Status == "stale" {
+		failure(w, 409, "lifecycle_conflict")
+		return
+	}
 	jsonResponse(w, 200, out)
 }
 
@@ -460,9 +460,9 @@ func (s *identity) agentImport(w http.ResponseWriter, r *http.Request) {
 	}
 	var raw json.RawMessage
 	if err = s.pool.QueryRow(r.Context(),
-		"SELECT mirv_agent.import_snapshot($1,$2::uuid,$3,$4::uuid,$5,$6,$7,$8,$9::bytea,$10::bytea,$11,$12,$13::jsonb,$14::jsonb)",
+		"SELECT mirv_agent.import_snapshot($1,$2::uuid,$3,$4::uuid,$5,$6,$7,$8,$9::bytea,$10::bytea,$11::bytea,$12,$13,$14::jsonb,$15::jsonb)",
 		digest, in.OrgID, in.RequestKey, snap.SampleID, snap.CollectedAt, snap.AgentVersion, snap.CollectorVer,
-		snap.ContentSHA256, expected, snap.PayloadGzip, snap.PayloadBytes, snap.Uncompressed, snap.Summary, snap.Observations).Scan(&raw); err != nil {
+		snap.ContentSHA256, snap.StateSHA256, expected, snap.PayloadGzip, snap.PayloadBytes, snap.Uncompressed, snap.Summary, snap.Observations).Scan(&raw); err != nil {
 		kbError(w, err)
 		return
 	}
@@ -480,4 +480,64 @@ func (s *identity) agentImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonResponse(w, status, out)
+}
+func (s *identity) agentInventorySuggestionsList(w http.ResponseWriter, r *http.Request) {
+	_, digest, ok := s.session(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	org, validOrg := optQueryUUID(q.Get("org_id"))
+	offset, validOffset := queryOffsetValid(q.Get("offset"))
+	status := q.Get("status")
+	validStatus := status == "" || status == "suggested" || status == "confirmed" || status == "rejected" || status == "stale"
+	if !validOrg || !validOffset || !validStatus {
+		failure(w, 400, "invalid_input")
+		return
+	}
+	var out json.RawMessage
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.inventory_suggestions_list($1,$2::uuid,$3,$4)",
+		digest, org, status, offset).Scan(&out); err != nil {
+		kbError(w, err)
+		return
+	}
+	jsonResponse(w, 200, out)
+}
+
+func (s *identity) agentInventorySuggestionResolve(w http.ResponseWriter, r *http.Request) {
+	if !s.mutation(w, r) {
+		return
+	}
+	_, digest, ok := s.session(w, r)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	var in agentResolveInput
+	if !agentDecodeJSON(w, r, &in, 8192) {
+		return
+	}
+	version := 0
+	if in.Version != nil {
+		version = *in.Version
+	}
+	if !orgIDPattern.MatchString(id) || (in.Action != "confirm" && in.Action != "reject") ||
+		!agentRequestKey(in.RequestKey) || version < 0 || version > 2147483646 {
+		failure(w, 400, "invalid_input")
+		return
+	}
+	var out json.RawMessage
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.inventory_suggestion_resolve($1,$2::uuid,$3,$4,$5)",
+		digest, id, in.Action, in.RequestKey, version).Scan(&out); err != nil {
+		kbError(w, err)
+		return
+	}
+	var result struct {
+		Status string `json:"status"`
+	}
+	if json.Unmarshal(out, &result) == nil && (result.Status == "stale" || result.Status == "incomplete_snapshot") {
+		failure(w, 409, "lifecycle_conflict")
+		return
+	}
+	jsonResponse(w, 200, out)
 }

@@ -1,0 +1,183 @@
+# MIRV Agent — verification report (TMS #225 and revised TMS #300)
+
+Tasks: TMS #225 «MIRV Agent, этап 10 — верификация, документация и готовность к
+релизу» and TMS #300 «MIRV 0.5.0 — сборка и распространение агентов через
+сервер MIRV» (architecture revision by owner 27.12.2026). Branch
+`agent-0.5-control`, PR #10. Exact final commit SHA and CI result are tracked
+in TMS #300 and PR #10 checks.
+
+Status: implementation and automated checks are complete for the revised
+architecture. The configured MIRV server is the trust source for installation
+and updates; publisher signing, embedded keys, key rotation and GitHub Actions
+signing secrets are not used. No 0.5.0 tag, image or GitHub release has been
+published; publication is an explicit owner gate and branch pushes never
+publish releases. The current branch schema is 51 (agent foundation 035–048,
+Inventory identity 049–050, unsigned artifact catalog migration 051).
+
+## Requirement checklist and verdict (revised TMS #300)
+
+| Requirement | Verdict | Evidence |
+|---|---|---|
+| Remove mandatory publisher signing/keys from installation and update; no PKI, developer/instance keys, rotation or signing secrets | Pass | Removed `agent/cmd/mirv-agentsign`, keyring/Ed25519 verification and signing-key build flags, installer trusted-key blocks/Ed25519 crypto, `key_id`/`signature` manifest/update fields and secret-based release steps. Static checks in `tests/agent-release-smoke.sh` assert their absence. |
+| Keep useful work: manual release workflow builds all 11 supported artifacts, embeds catalog with versions/sizes/SHA-256 and installers in MIRV image, verifies exact published image, publishes release | Pass | `agent/packaging/release/build-release.sh` + `.github/workflows/preview-release.yml`: 11 artifacts (4 binaries, DEB/RPM amd64/arm64, EXE, modern/legacy MSI), unsigned manifest, staged image context, exact-image manifest/artifact/script verification, digest/image-id/label check before GitHub release/promotion; no release, tag or image was published by this task. |
+| Admin downloads suitable installer from own server and installs manually | Pass | `install.sh`/`install.ps1` select platform artifact from server catalog, verify size/SHA-256, write protected bootstrap and call native installer; `tests/agent-release-smoke.sh` installs the built release artifact from a fake configured server; `tests/agent-installer-smoke.sh` covers binary/DEB/RPM install. |
+| Installed agent updates only from configured server via existing management mechanism; TLS/source/size/SHA-256/platform/version verified; safe replacement/rollback/config/id/credentials preserved | Pass | Unsigned `UpdateManifest`, manager/downloader/apply/rollback tests; Linux updater readiness fix for unprivileged agent status check; `tests/agent-installer-smoke.sh` update e2e 0.5.0→0.5.1 from configured server (hash, restart, `update-state.json` succeeded, `.previous` 0.5.0, config/credential/agent_id preserved, first snapshot). |
+| No new complex architecture or command modes | Pass | Reused existing build/packaging scripts, embedded catalog, request/update state machine and watcher; removed code rather than adding infrastructure; migration 051 only simplifies artifact metadata. |
+| Update ADR and documentation | Pass | Updated `docs/adr/0021-mirv-agent.md`, `docs/agent.md`, `docs/agent-operations.md` (incl. compatibility/limitations), `agent/README.md`, `docs/architecture.md`, `docs/deployment.md`, `docs/mcp.md`, `README.md`, UI text `web/src/AgentKeys.tsx`. |
+| Compatibility with existing agents and explicit limitations documented/tested | Pass | Existing config/agent_id/credentials preserved by installer/update e2e and schema migration 051; limitations for earlier signed-build agents, old bootstrap signing fields and old update payloads documented in `docs/agent-operations.md`; migration 051 preserves agent/credential/snapshot/Inventory data and re-syncs unsigned catalog. |
+| Test full build/serve/install/update path without keys and negative scenarios; self-review and CI exact SHA | Pass locally; CI tracked in TMS #300 | Local: `go test ./...` (agent), `go test ./cmd/mirv`, `tests/agent-unsigned-upgrade-smoke.sh`, `tests/agent-release-smoke.sh`, `tests/agent-installer-smoke.sh`, `tests/compose-smoke.sh`, `tests/org-upgrade-smoke.sh` (v0.4.0-rc.2). Negative malformed manifest/checksum, mismatched exact-image manifest, update/hash/platform/version/rollback unit and installer e2e coverage. CI job `agent-release` plus full matrix runs on PR #10. |
+
+## Verification matrix and evidence
+
+### 1. Agent module unit/integration (`go test ./...`)
+
+Run with pinned Go toolchains (Go 1.26.12 modern/Linux and Go 1.20.14 legacy
+cross-compile, matching CI):
+- `go mod verify`, `go test ./...`, `go vet ./...`, `go test -race ./...`;
+  all Windows-tagged test packages compile with both toolchains; modern
+  `govulncheck` clean.
+- Coverage includes strict config/`0600`/Windows ACL compilation, atomic
+  write failure injection and `CommittedError` visibility, transport
+  TLS/redirect/timeout/backoff/limits/401/403, enrollment validation and
+  atomic config write, single-snapshot store + legacy FIFO migration +
+  delivery/receipt/limits, offline collect/import, bounded collectors with
+  process/Job Object isolation and timeouts, schedule/CRON/DST/rare dates/
+  jitter, health/diagnostics redaction, request coalescing/results/replay,
+  and unsigned update state machine (`pending→accepted→downloading→
+  installing→awaiting_restart→succeeded|failed|rolled_back`), bounded
+  download/SHA-256/size, platform/artifact/version/min-version checks, atomic
+  replacement, `.previous` backup/recovery, service restart/fresh health
+  confirmation, rollback/rollback-failed paths, already-installed/mismatch
+  behavior and restart reconciliation.
+- Removed tests/mechanisms for Ed25519 keyrings, key rotation/floor and
+  signature verification; negative update tests now cover tampered/missing/
+  oversized/short artifact, hash/size mismatch, platform/version errors,
+  unsafe staged file, replaced/corrupted install, restart/health failure and
+  rollback. Protocol tests assert legacy update payload fields `key_id`/
+  `signature` are no longer accepted.
+
+### 2. PostgreSQL / schema / API E2E
+
+- Schema `mirv_agent` migrations 035–051: migration 051
+  `agent_unsigned_artifacts` removes publisher signing columns/functions
+  (`artifact_releases.key_id/signature`, `artifact_release_json`,
+  `artifact_sync`, `request_payload_valid`, `artifact_for_update`), clears
+  derived catalog rows for re-sync of the unsigned embedded catalog and keeps
+  agent records, credentials, snapshots, requests, audit and Inventory data.
+- `tests/agent-unsigned-upgrade-smoke.sh` (CI `agent-release`): applies
+  migrations through schema 50, inserts legacy agent/credential/snapshot and
+  signed catalog metadata, applies migration 051 and verifies agent data is
+  preserved, derived catalog rows are cleared, signing columns are absent,
+  unsigned catalog sync/update payload works and legacy `key_id`/`signature`
+  update payload fields are rejected.
+- `tests/schema-smoke.sh`, `tests/agent-smoke.py`,
+  `tests/agent-matching-smoke.py`, `tests/restore-smoke.sh` and
+  `tests/org-upgrade-smoke.sh`/`tests/inventory_identity_upgrade.sh` cover
+  artifact sync/manifest validation without signatures, update request
+  validation/coalescing/authorization, ACL/cross-tenant negatives, snapshot
+  history/retention, restore of nonempty agent data, upgrades from published
+  releases (e.g. `v0.4.0-rc.2` schema 34 to current schema 51) and browser UX
+  (`web/agents-smoke.mjs`, Chromium/Firefox in CI).
+
+### 3. Installers, release catalog and unsigned update E2E
+
+- `tests/agent-installer-smoke.sh` (CI `agent-installers`): builds unsigned
+  Linux amd64/arm64 and Windows modern/legacy binaries and all packages
+  (DEB/RPM, EXE, modern/legacy MSI); verifies static constraints/no inbound
+  listener/no MirvMon dependency; negative malformed manifest (rejected
+  before artifact download) and checksum mismatch (rejected before execution/
+  enrollment); isolated Linux binary/DEB/RPM install, upgrade, uninstall with
+  credential preserve/revoke, preseed bootstrap `0600`, service
+  account/health/first snapshot, MirvMon stub coexistence; PowerShell script
+  parse and EXE selector check when `pwsh` is available; unsigned self-update
+  e2e from configured server (artifact download/hash, service restart,
+  `update-state.json` succeeded, `.previous` 0.5.0, config/credential/agent_id
+  preserved) plus negative update e2e with mismatched artifact digest
+  (`failed/checksum_mismatch`, installed 0.5.0 kept, no `.previous`).
+- `tests/agent-release-smoke.sh` (new CI `agent-release`): static workflow
+  guardrails (manual `workflow_dispatch` only, no signing secret/key/
+  `mirv-agentsign`), builds all 11 artifacts and unsigned catalog without
+  keys, checks exact manifest fields (no `key_id`/`signature`), builds the
+  server image from the staged catalog, verifies the exact image serves the
+  exact manifest, all artifacts, and unsigned
+  scripts; rejects a mismatched manifest for the same image; installs the
+  exact built release artifact from a fake configured server and verifies
+  enrollment/first snapshot/config ownership/version. No release or
+  production secret is touched.
+
+### 4. Compatibility and principal limitations
+
+- Existing registered agents, credentials, config, schedules and snapshot
+  history are preserved; new installer/update preserves `config.json`,
+  `agent_id` and credentials (tested in update e2e). Normal inventory/config/
+  diagnostics APIs are unchanged.
+- Earlier signed-build agents still require Ed25519 signatures from removed
+  embedded keys; they cannot consume the unsigned catalog for self-update or
+  new installer verification. They must be manually upgraded/reinstalled with
+  the new package/binary; their server-side identity/credentials remain valid.
+- Old one-time bootstrap files containing removed `artifact`, `version`,
+  `min_version`, `key_id`, `signature`, `sha256` or `size` fields are rejected
+  by the strict new parser; regenerate them with the current installer or
+  `mirv-agent install --url --key`.
+- Old update requests carrying `key_id`/`signature` payload fields are not
+  valid new update requests and must be recreated; migration 051 clears
+  derived catalog rows to re-sync the unsigned embedded catalog. Publisher
+  keys are no longer used; trust in updates equals trust in the configured
+  MIRV server over TLS, and server compromise is an accepted owner risk.
+
+## Declared, not confirmed / post-release owner checks
+
+Per TMS #225 these unavailable real-target-OS checks are not a release blocker
+but remain post-release owner practical tests:
+
+1. **Modern Windows x64 runtime** (Windows 10/11, Server 2016/2019/2022/2025):
+   silent EXE/MSI install, enrollment, service `MirvAgent`, collector output,
+   update and rollback, ACL/event/health behavior. The service currently runs
+   as SCM LocalSystem under the accepted update-helper design; an
+   unprivileged split requires a separate approved design.
+2. **Legacy Windows x64 runtime** (Windows 7 SP1, 8, 8.1, Server 2008 R2 SP1,
+   2012, 2012 R2): pinned Go 1.20.14 build/cross-compile/tests pass; real
+   runtime install/service/update/rollback not executed (legacy Go 1.20.14 EOL
+   residual risk documented as donor-baseline parity).
+3. **Linux arm64 runtime**: cross-build and DEB/RPM build verified; real
+   install/service/update not executed.
+4. **Real MirvMon Agent joint operation**: automated Linux container
+   coexistence uses a path/service/config/process stub and static disjointness
+   checks; install both real products on a target host as a post-release test.
+5. **PowerShell** if `pwsh` is unavailable: syntax/selector check is skipped
+   locally when missing and runs in CI when available.
+6. **Release publication**: owner must approve publication; the manual release
+   workflow builds/verifies the unsigned catalog/image and requires no signing
+   keys or secrets. No merge, release, tag, image publication or production
+   change is performed by this task. Repository default catalog remains empty
+   and fail-closed; branch pushes never publish.
+7. **Real external network/TLS/proxy conditions**: unit tests cover TLS
+   enforcement/redirects/timeouts/proxy/user-agent and local Compose covers DB
+   outage recovery; real customer reverse-proxy/PKI/proxy path remains a
+   deployment check.
+
+## Reproduce the local checks
+
+```sh
+# Agent module (pinned CI images; use separate cache dirs/containers as in CI)
+# inside agent/: go mod verify; go test ./...; go vet ./...; go test -race ./...
+node --check prototype/app.js
+node --check prototype/agent/agent.js
+node tests/mirv-agent-schema-smoke.mjs
+node tests/agent-prototype-smoke.mjs
+./tests/agent-installer-smoke.sh   # unsigned install/update/rollback/coexistence e2e
+./tests/agent-unsigned-upgrade-smoke.sh # migration 051 compatibility/unsigned catalog
+./tests/agent-release-smoke.sh     # 11-artifact build, exact image serve/install, negatives
+./tests/compose-smoke.sh           # schema/agent/matching/restore/upgrade/browser smoke
+```
+
+CI on PR #10 (branch `agent-0.5-control`) runs:
+`prototype`, `foundation` (frontend build/audit, root Go test/vet/race/vuln,
+Vault DB integration, Compose smoke incl. upgrades/restore/Firefox browser),
+agent tests (Go 1.26.12 and 1.20.14 with cross-test compilation and modern
+vulnerability scan), reproducible builds for all four artifacts, installer
+packaging/unsigned update/Linux container e2e, and release build/exact image
+serving/install smoke (`agent-release`). CI result for the final commit is
+tracked in TMS #300/PR #10; task #225 remains a stage record and no release
+is published until all required checks are green and the owner approves release
+separately.

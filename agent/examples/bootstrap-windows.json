@@ -1,0 +1,9 @@
+{
+  "server_url": "https://mirv.example.org",
+  "key": "mirvk_ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A",
+  "os": "windows",
+  "arch": "amd64",
+  "org_id": "22222222-2222-4222-8222-222222222222",
+  "department_id": "33333333-3333-4333-8333-333333333333",
+  "location_id": "44444444-4444-4444-8444-444444444444"
+}

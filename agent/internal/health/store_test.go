@@ -1,12 +1,15 @@
 package health
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mirivlad/MIRV/agent/internal/atomicfile"
 )
 
 func TestHealthStoreSanitizesAndClears(t *testing.T) {
@@ -53,5 +56,32 @@ func TestHealthStoreSanitizesAndClears(t *testing.T) {
 	}
 	if _, err := store.Read(); !os.IsNotExist(err) {
 		t.Fatalf("health file still exists after Clear: %v", err)
+	}
+}
+
+func TestHealthWritePropagatesPostCommitSyncFailure(t *testing.T) {
+	store := New(filepath.Join(t.TempDir(), "queue.json"))
+	store.writeFile = func(target string, data []byte, mode os.FileMode) error {
+		if err := os.WriteFile(target, data, mode); err != nil {
+			return err
+		}
+		return &atomicfile.CommittedError{Err: errors.New("directory sync failed")}
+	}
+	status := Status{AgentVersion: "0.5.0", State: "accepted", QueueCount: 1, UpdatedAt: time.Unix(0, 0).UTC()}
+	err := store.Write(status)
+	if err == nil || !atomicfile.Committed(err) {
+		t.Fatalf("Write error = %v, want committed warning", err)
+	}
+	if !strings.Contains(err.Error(), "post-commit error") {
+		t.Fatalf("health diagnostic hides sync failure: %q", err.Error())
+	}
+	loaded, readErr := store.Read()
+	if readErr != nil || loaded.State != "accepted" {
+		t.Fatalf("committed health not visible: %+v, %v", loaded, readErr)
+	}
+	// Pre-commit failure is returned as a normal error and leaves old content.
+	store.writeFile = func(string, []byte, os.FileMode) error { return errors.New("rename failed") }
+	if err := store.Write(Status{State: "failed"}); err == nil || atomicfile.Committed(err) {
+		t.Fatalf("pre-commit error = %v, want non-committed error", err)
 	}
 }

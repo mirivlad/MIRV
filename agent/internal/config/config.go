@@ -22,8 +22,7 @@ import (
 )
 
 const (
-	DefaultQueueLimit = 1000
-	DefaultLogLevel   = "info"
+	DefaultLogLevel = "info"
 )
 
 // Config is the validated local configuration used by every agent build.
@@ -39,9 +38,18 @@ type Config struct {
 	ConfigRevision int                `json:"config_revision"`
 	VerifyTLS      bool               `json:"verify_tls"`
 	Enabled        bool               `json:"enabled"`
-	QueueLimit     int                `json:"queue_limit"`
 	LogLevel       string             `json:"log_level"`
 }
+
+// legacyConfig accepts the removed queue_limit field from existing
+// configuration files without ever emitting it again. Every other unknown
+// field remains rejected by strict decoding.
+type legacyConfig struct {
+	configAlias
+	QueueLimit *json.RawMessage `json:"queue_limit,omitempty"`
+}
+
+type configAlias Config
 
 var windowsEnvironmentVariable = regexp.MustCompile(`%([^%]+)%`)
 
@@ -57,9 +65,6 @@ func expandEnvironment(value string) string {
 }
 
 func withDefaults(configuration Config) Config {
-	if configuration.QueueLimit == 0 {
-		configuration.QueueLimit = DefaultQueueLimit
-	}
 	if configuration.LogLevel == "" {
 		configuration.LogLevel = DefaultLogLevel
 	}
@@ -88,21 +93,30 @@ func Load(path string) (Config, error) {
 		return Config{}, errors.New("config must be a JSON object")
 	}
 
-	configuration := Config{
-		VerifyTLS:  true,
-		Enabled:    true,
-		QueueLimit: DefaultQueueLimit,
-		LogLevel:   DefaultLogLevel,
-	}
+	legacy := legacyConfig{configAlias: configAlias{
+		VerifyTLS: true,
+		Enabled:   true,
+		LogLevel:  DefaultLogLevel,
+	}}
 	decoder := json.NewDecoder(bytes.NewReader(trimmed))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&configuration); err != nil {
+	if err := decoder.Decode(&legacy); err != nil {
 		return Config{}, fmt.Errorf("decode config: %w", err)
 	}
 	var trailing any
 	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return Config{}, errors.New("config contains trailing data")
 	}
+	if legacy.QueueLimit != nil {
+		limitBytes := bytes.TrimSpace(*legacy.QueueLimit)
+		if !bytes.Equal(limitBytes, []byte("null")) {
+			var limit int
+			if err := json.Unmarshal(limitBytes, &limit); err != nil || limit < 1 || limit > 10000 {
+				return Config{}, errors.New("invalid legacy queue_limit")
+			}
+		}
+	}
+	configuration := Config(legacy.configAlias)
 	configuration.QueuePath = expandEnvironment(configuration.QueuePath)
 	if err := configuration.Validate(); err != nil {
 		return Config{}, err
@@ -143,9 +157,6 @@ func (configuration Config) Validate() error {
 	if !configuration.VerifyTLS && !IsLoopbackHTTP(configuration.ServerURL) {
 		return errors.New("verify_tls=false is only allowed for loopback HTTP")
 	}
-	if configuration.QueueLimit < 1 || configuration.QueueLimit > 10000 {
-		return errors.New("invalid queue limit")
-	}
 	switch configuration.LogLevel {
 	case "debug", "info", "warn", "error":
 	default:
@@ -155,8 +166,14 @@ func (configuration Config) Validate() error {
 }
 
 // WriteAtomic validates and durably replaces path with a private 0600 file
-// (Windows ACL: SYSTEM and Administrators only).
+// (Windows ACL: SYSTEM and Administrators only). A post-rename sync failure is
+// returned as *atomicfile.CommittedError: the new configuration is visible at
+// path, but durability was not confirmed.
 func WriteAtomic(path string, configuration Config) error {
+	return writeConfigAtomic(path, configuration, atomicfile.Write)
+}
+
+func writeConfigAtomic(path string, configuration Config, write func(string, []byte, os.FileMode) error) error {
 	configuration = withDefaults(configuration)
 	configuration.QueuePath = expandEnvironment(configuration.QueuePath)
 	if err := configuration.Validate(); err != nil {
@@ -166,7 +183,10 @@ func WriteAtomic(path string, configuration Config) error {
 	if err != nil {
 		return fmt.Errorf("encode config: %w", err)
 	}
-	return atomicfile.Write(path, encoded, 0600)
+	if err := write(path, encoded, 0600); err != nil {
+		return fmt.Errorf("write config: %w", err)
+	}
+	return nil
 }
 
 // ApplyRemote returns an updated configuration for a validated remote poll

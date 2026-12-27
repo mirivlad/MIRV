@@ -28,7 +28,8 @@ type Status struct {
 
 // Store writes health.json beside the durable queue.
 type Store struct {
-	path string
+	path      string
+	writeFile func(string, []byte, os.FileMode) error
 }
 
 // New creates a health store next to queuePath.
@@ -53,7 +54,11 @@ func (store Store) Write(status Status) error {
 	if err != nil {
 		return fmt.Errorf("encode health status: %w", err)
 	}
-	if err := atomicfile.Write(store.path, contents, 0600); err != nil {
+	writeFile := store.writeFile
+	if writeFile == nil {
+		writeFile = atomicfile.Write
+	}
+	if err := writeFile(store.path, contents, 0600); err != nil {
 		return fmt.Errorf("write health status: %w", err)
 	}
 	return nil

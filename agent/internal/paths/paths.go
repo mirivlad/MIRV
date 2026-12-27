@@ -12,11 +12,12 @@ const (
 	ProductName = "MIRV Agent"
 	BinaryName  = "mirv-agent"
 
-	LinuxInstallDir  = "/opt/mirv-agent"
-	LinuxConfigDir   = "/etc/mirv-agent"
-	LinuxStateDir    = "/var/lib/mirv-agent"
-	LinuxServiceName = "mirv-agent.service"
-	LinuxInitScript  = "/etc/init.d/mirv-agent"
+	LinuxInstallDir        = "/opt/mirv-agent"
+	LinuxConfigDir         = "/etc/mirv-agent"
+	LinuxStateDir          = "/var/lib/mirv-agent"
+	LinuxServiceName       = "mirv-agent.service"
+	LinuxInitScript        = "/etc/init.d/mirv-agent"
+	LinuxUpdaterInitScript = "/etc/init.d/mirv-agent-updater"
 
 	WindowsInstallDir = `MIRV\Agent`
 	WindowsStateDir   = `MIRV\Agent`

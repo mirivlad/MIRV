@@ -47,8 +47,6 @@ type agentArtifactRelease struct {
 	SHA256      string `json:"sha256"`
 	Size        int64  `json:"size"`
 	MinVersion  string `json:"min_version"`
-	KeyID       string `json:"key_id"`
-	Signature   string `json:"signature"`
 	PublishedAt string `json:"published_at"`
 }
 
@@ -102,8 +100,7 @@ func loadAgentArtifacts() (*agentArtifactCatalog, error) {
 			if !agentArtifactVersionRx.MatchString(r.Version) || !agentArtifactNameRx.MatchString(r.Artifact) ||
 				!agentArtifactPlatformRx.MatchString(r.OS) || !agentArtifactPlatformRx.MatchString(r.Arch) ||
 				!agentArtifactSHA256Rx.MatchString(r.SHA256) || r.Size < 1 || r.Size > 134217728 ||
-				r.MinVersion == "" || len(r.MinVersion) > 64 || r.KeyID == "" || len(r.KeyID) > 128 ||
-				r.Signature == "" || len(r.Signature) > 1024 || len(r.PublishedAt) < 1 || len(r.PublishedAt) > 64 {
+				r.MinVersion == "" || len(r.MinVersion) > 64 || len(r.PublishedAt) < 1 || len(r.PublishedAt) > 64 {
 				agentArtifactsErr = fmt.Errorf("invalid embedded agent release metadata")
 				return
 			}
@@ -283,14 +280,14 @@ func (s *identity) agentUpdateDownload(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	commandID, artifact := r.PathValue("command_id"), r.PathValue("artifact")
-	if !orgIDPattern.MatchString(commandID) || !agentArtifactNameRx.MatchString(artifact) {
+	requestID, artifact := r.PathValue("request_id"), r.PathValue("artifact")
+	if !orgIDPattern.MatchString(requestID) || !agentArtifactNameRx.MatchString(artifact) {
 		failure(w, 400, "invalid_input")
 		return
 	}
 	var raw json.RawMessage
 	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.artifact_for_update($1,$2::uuid,$3)",
-		p.digest, commandID, artifact).Scan(&raw); err != nil {
+		p.digest, requestID, artifact).Scan(&raw); err != nil {
 		kbError(w, err)
 		return
 	}

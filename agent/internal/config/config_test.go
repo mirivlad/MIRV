@@ -2,12 +2,14 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/mirivlad/MIRV/agent/internal/atomicfile"
 	"github.com/mirivlad/MIRV/agent/internal/protocol"
 )
 
@@ -32,7 +34,6 @@ func validConfig(t *testing.T) Config {
 		ConfigRevision: 1,
 		VerifyTLS:      true,
 		Enabled:        true,
-		QueueLimit:     DefaultQueueLimit,
 		LogLevel:       DefaultLogLevel,
 	}
 }
@@ -113,7 +114,6 @@ func TestValidateRejectsUnsafeConfiguration(t *testing.T) {
 		"bad org id":          func(c *Config) { c.OrgID = "not-a-uuid" },
 		"bad binding":         func(c *Config) { c.DepartmentID = "nope" },
 		"empty queue path":    func(c *Config) { c.QueuePath = " " },
-		"queue limit":         func(c *Config) { c.QueueLimit = 0 },
 		"log level":           func(c *Config) { c.LogLevel = "trace" },
 		"revision":            func(c *Config) { c.ConfigRevision = -1 },
 		"bad schedule": func(c *Config) {
@@ -160,8 +160,8 @@ func TestApplyRemoteUpdatesRevisionAndSchedule(t *testing.T) {
 			ScopeType: "org", ScopeID: &scope, Kind: "interval",
 			IntervalSeconds: &interval, Timezone: "UTC", JitterSeconds: 10, Enabled: true,
 		},
-		Commands: []protocol.Command{},
-		Limits:   protocol.Limits{PollSeconds: 60, SnapshotBytes: 4 << 20, QueueBytes: 64 << 20, ResultBytes: 65536},
+		Requests: []protocol.Request{},
+		Limits:   protocol.Limits{PollSeconds: 60, SnapshotBytes: 4 << 20, ResultBytes: 65536},
 	}
 	updated, err := ApplyRemote(configuration, remote)
 	if err != nil {
@@ -179,5 +179,92 @@ func TestApplyRemoteUpdatesRevisionAndSchedule(t *testing.T) {
 	}
 	if strings.Contains(string(encoded), "mirvmon") {
 		t.Fatal("serialized config contains MirvMon references")
+	}
+}
+
+func TestLoadAcceptsLegacyQueueLimitWithoutRewritingIt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	body := `{"server_url":"https://mirv.example.test","agent_id":"` + testAgentID +
+		`","org_id":"` + testOrgID + `","credential":"` + testCredential +
+		`","queue_path":"/var/lib/mirv-agent/queue.json","config_revision":1,"verify_tls":true,"enabled":true,"queue_limit":1000,"log_level":"info"}`
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	configuration, err := Load(path)
+	if err != nil {
+		t.Fatalf("legacy config with queue_limit rejected: %v", err)
+	}
+	if configuration.AgentID != testAgentID || configuration.QueuePath == "" {
+		t.Fatalf("unexpected legacy config: %+v", configuration)
+	}
+	encoded, err := json.Marshal(configuration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "queue_limit") {
+		t.Fatalf("queue_limit re-emitted: %s", encoded)
+	}
+	output := filepath.Join(t.TempDir(), "written.json")
+	if err := WriteAtomic(output, configuration); err != nil {
+		t.Fatal(err)
+	}
+	written, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(written), "queue_limit") {
+		t.Fatalf("WriteAtomic emitted removed queue_limit: %s", written)
+	}
+	// null was accepted by the old decoder and means the removed default.
+	nullPath := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(nullPath, []byte(strings.Replace(body, `"queue_limit":1000`, `"queue_limit":null`, 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(nullPath); err != nil {
+		t.Fatalf("legacy null queue_limit rejected: %v", err)
+	}
+	for _, invalid := range []string{`0`, `-1`, `10001`, `"many"`, `{}`} {
+		invalidPath := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(invalidPath, []byte(strings.Replace(body, `"queue_limit":1000`, `"queue_limit":`+invalid, 1)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(invalidPath); err == nil {
+			t.Fatalf("Load accepted invalid legacy queue_limit %s", invalid)
+		}
+	}
+}
+
+func TestWriteAtomicPropagatesPostCommitSyncFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	configuration := validConfig(t)
+	err := writeConfigAtomic(path, configuration, func(target string, data []byte, mode os.FileMode) error {
+		if err := os.WriteFile(target, data, mode); err != nil {
+			return err
+		}
+		return &atomicfile.CommittedError{Err: errors.New("directory sync failed")}
+	})
+	if err == nil || !atomicfile.Committed(err) {
+		t.Fatalf("WriteAtomic error = %v, want committed warning", err)
+	}
+	if !strings.Contains(err.Error(), "durability") && !strings.Contains(err.Error(), "post-commit error") {
+		t.Fatalf("diagnostic hides sync failure: %q", err.Error())
+	}
+	// The new config is visible at the commit point.
+	loaded, loadErr := Load(path)
+	if loadErr != nil || loaded.ConfigRevision != configuration.ConfigRevision || loaded.AgentID != configuration.AgentID {
+		t.Fatalf("committed config not visible: %+v, %v", loaded, loadErr)
+	}
+}
+
+func TestWriteAtomicPreCommitFailureDoesNotCreateConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	err := writeConfigAtomic(path, validConfig(t), func(string, []byte, os.FileMode) error {
+		return errors.New("rename failed")
+	})
+	if err == nil || atomicfile.Committed(err) {
+		t.Fatalf("pre-commit error = %v, want non-committed error", err)
+	}
+	if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
+		t.Fatalf("pre-commit failure created config: %v", statErr)
 	}
 }

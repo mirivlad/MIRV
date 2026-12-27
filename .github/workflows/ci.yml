@@ -69,6 +69,7 @@ jobs:
           MIRV_UPGRADE_FROM=v0.3.0-rc.1 ./tests/org-upgrade-smoke.sh
           MIRV_UPGRADE_FROM=v0.3.0 ./tests/org-upgrade-smoke.sh
           MIRV_UPGRADE_FROM=v0.4.0-rc.2 ./tests/org-upgrade-smoke.sh
+          ./tests/agent-requests-upgrade-smoke.sh
   agent:
     name: Agent tests (${{ matrix.toolchain }})
     runs-on: ubuntu-latest
@@ -77,8 +78,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - toolchain: go1.26.6
-            image: golang:1.26.6-bookworm@sha256:116d58cbd88c1297624acc6e967a060012422bacf9930927e23fb719189c6f36
+          - toolchain: go1.26.12
+            image: golang:1.26.12-bookworm@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0
           - toolchain: go1.20.14
             image: golang:1.20.14-bookworm@sha256:9fa9101141c01e9440216d32eb2b380b3c3079bea07aeab3546020cc91b3662c
     steps:
@@ -96,17 +97,28 @@ jobs:
             -e GOCACHE="/work/.work/agent-${cache_name}/gocache" \
             -e GOMODCACHE="/work/.work/agent-${cache_name}/gomodcache" \
             -e CGO_ENABLED=1 \
+            -e AGENT_TOOLCHAIN \
             -v "$PWD:/work" -w /work/agent "$AGENT_IMAGE" sh -ec '
               go version
+              go mod verify
               go test ./...
               go vet ./...
               go test -race ./...
+              cross_dir=$(mktemp -d /tmp/agent-crosscheck.XXXXXX)
+              trap "rm -rf $cross_dir" EXIT
+              for pkg in $(go list ./...); do
+                CGO_ENABLED=0 GOOS=windows GOARCH=amd64 GOAMD64=v1 \
+                  go test -c -o "$cross_dir/$(printf %s "$pkg" | tr / _).test.exe" "$pkg"
+              done
               CGO_ENABLED=0 GOOS=windows GOARCH=amd64 GOAMD64=v1 \
-                go build -trimpath -buildvcs=false -o /work/.work/agent-crosscheck.exe ./cmd/mirv-agent
-              CGO_ENABLED=0 GOOS=windows GOARCH=amd64 GOAMD64=v1 \
-                go test -c -o /work/.work/agent-config-windows.test.exe ./internal/config
-              CGO_ENABLED=0 GOOS=windows GOARCH=amd64 GOAMD64=v1 \
-                go test -c -o /work/.work/agent-atomicfile-windows.test.exe ./internal/atomicfile
+                go build -trimpath -buildvcs=false -o "$cross_dir/mirv-agent-windows-amd64.exe" ./cmd/mirv-agent
+              CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
+                go build -trimpath -buildvcs=false -o "$cross_dir/mirv-agent-linux-arm64" ./cmd/mirv-agent
+              if [ "$AGENT_TOOLCHAIN" = "go1.26.12" ]; then
+                mkdir -p /work/.work/agent-vuln-bin
+                GOBIN=/work/.work/agent-vuln-bin go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+                /work/.work/agent-vuln-bin/govulncheck ./...
+              fi
             '
   agent-build:
     name: Agent artifact (${{ matrix.artifact }})
@@ -120,17 +132,17 @@ jobs:
             os: linux
             arch: amd64
             goamd64: v1
-            image: golang:1.26.6-bookworm@sha256:116d58cbd88c1297624acc6e967a060012422bacf9930927e23fb719189c6f36
+            image: golang:1.26.12-bookworm@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0
           - artifact: mirv-agent-linux-arm64
             os: linux
             arch: arm64
             goamd64: ""
-            image: golang:1.26.6-bookworm@sha256:116d58cbd88c1297624acc6e967a060012422bacf9930927e23fb719189c6f36
+            image: golang:1.26.12-bookworm@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0
           - artifact: mirv-agent-windows-amd64.exe
             os: windows
             arch: amd64
             goamd64: v1
-            image: golang:1.26.6-bookworm@sha256:116d58cbd88c1297624acc6e967a060012422bacf9930927e23fb719189c6f36
+            image: golang:1.26.12-bookworm@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0
           - artifact: mirv-agent-windows-legacy-amd64.exe
             os: windows
             arch: amd64
@@ -181,3 +193,24 @@ jobs:
             .work/agent-build/${{ matrix.artifact }}.sha256
           if-no-files-found: error
           retention-days: 7
+  agent-installers:
+    name: Agent installer packaging and e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      AGENT_IMAGE: golang:1.26.12-bookworm@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0
+      AGENT_LEGACY_IMAGE: golang:1.20.14-bookworm@sha256:9fa9101141c01e9440216d32eb2b380b3c3079bea07aeab3546020cc91b3662c
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Installer build, signature, package and coexistence smoke
+        run: ./tests/agent-installer-smoke.sh
+  agent-release:
+    name: Agent release build, serving and install smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Unsigned catalog migration compatibility
+        run: ./tests/agent-unsigned-upgrade-smoke.sh
+      - name: Unsigned catalog build, exact image serving, install and negatives
+        run: ./tests/agent-release-smoke.sh

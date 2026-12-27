@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch for a MIRV Agent update handoff
+
+[Path]
+PathExists=/var/lib/mirv-agent/update-handoff
+Unit=mirv-agent-update.service
+
+[Install]
+WantedBy=multi-user.target

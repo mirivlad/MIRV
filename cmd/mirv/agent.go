@@ -43,12 +43,10 @@ type agentContextKey struct{}
 func (s *identity) registerAgent(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/mirv-agent/enroll", s.agentEnroll)
 	mux.HandleFunc("GET /api/v1/mirv-agent/config", s.agentConfig)
-	mux.HandleFunc("POST /api/v1/mirv-agent/commands/{command_id}/ack", s.agentCommandAck)
-	mux.HandleFunc("POST /api/v1/mirv-agent/commands/{command_id}/status", s.agentCommandStatus)
-	mux.HandleFunc("POST /api/v1/mirv-agent/commands/{command_id}/result", s.agentCommandResult)
+	mux.HandleFunc("POST /api/v1/mirv-agent/requests/{request_id}/result", s.agentRequestResult)
 	mux.HandleFunc("POST /api/v1/mirv-agent/snapshots", s.agentSnapshotUpload)
 	mux.HandleFunc("GET /api/v1/mirv-agent/snapshots/{sample_id}", s.agentSnapshotReceipt)
-	mux.HandleFunc("GET /api/v1/mirv-agent/updates/{command_id}/{artifact}", s.agentUpdateDownload)
+	mux.HandleFunc("GET /api/v1/mirv-agent/updates/{request_id}/{artifact}", s.agentUpdateDownload)
 	mux.HandleFunc("POST /api/v1/mirv-agent/diagnostics", s.agentDiagnostics)
 	s.registerAgentArtifacts(mux)
 	s.registerAgentAdmin(mux)
@@ -164,10 +162,6 @@ func agentDecodeJSON(w http.ResponseWriter, r *http.Request, dst any, limit int6
 	return false
 }
 
-func agentLeaseToken(v string) bool {
-	return len(v) >= 1 && len(v) <= 256 && !strings.ContainsRune(v, 0)
-}
-
 func (s *identity) agentEnroll(w http.ResponseWriter, r *http.Request) {
 	if !agentOriginOK(w, r, s.origin) {
 		return
@@ -273,7 +267,6 @@ func (s *identity) agentEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	obj["credential"] = credential
-	delete(obj, "enrollment_command_id")
 	jsonResponse(w, http.StatusCreated, obj)
 }
 
@@ -305,110 +298,26 @@ func (s *identity) agentConfig(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, 200, out)
 }
 
-func (s *identity) agentCommandAck(w http.ResponseWriter, r *http.Request) {
+func (s *identity) agentRequestResult(w http.ResponseWriter, r *http.Request) {
 	p, ok := s.agentAuth(w, r)
 	if !ok {
 		return
 	}
-	id := r.PathValue("command_id")
+	id := r.PathValue("request_id")
 	if !orgIDPattern.MatchString(id) {
 		failure(w, 400, "invalid_input")
 		return
 	}
 	var in struct {
-		LeaseToken string  `json:"lease_token"`
-		Accepted   *bool   `json:"accepted"`
-		Reason     *string `json:"reason"`
-	}
-	if !agentDecodeJSON(w, r, &in, agentCommandStatusMaxBytes) {
-		return
-	}
-	if in.Accepted == nil || !agentLeaseToken(in.LeaseToken) {
-		failure(w, 400, "invalid_input")
-		return
-	}
-	reason := ""
-	if in.Reason != nil {
-		reason = *in.Reason
-	}
-	if len([]rune(reason)) > 512 || strings.ContainsRune(reason, 0) {
-		failure(w, 400, "invalid_input")
-		return
-	}
-	var out json.RawMessage
-	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.command_ack($1,$2::uuid,$3,$4,$5)", p.digest, id, in.LeaseToken, *in.Accepted, reason).Scan(&out); err != nil {
-		kbError(w, err)
-		return
-	}
-	jsonResponse(w, 200, out)
-}
-
-func (s *identity) agentCommandStatus(w http.ResponseWriter, r *http.Request) {
-	p, ok := s.agentAuth(w, r)
-	if !ok {
-		return
-	}
-	id := r.PathValue("command_id")
-	if !orgIDPattern.MatchString(id) {
-		failure(w, 400, "invalid_input")
-		return
-	}
-	var in struct {
-		LeaseToken string          `json:"lease_token"`
-		State      string          `json:"state"`
-		Progress   json.RawMessage `json:"progress"`
-	}
-	if !agentDecodeJSON(w, r, &in, agentCommandStatusMaxBytes) {
-		return
-	}
-	if !agentLeaseToken(in.LeaseToken) || in.State == "" ||
-		(in.State != "accepted" && in.State != "running" && in.State != "succeeded" && in.State != "failed" && in.State != "canceled") {
-		failure(w, 400, "invalid_input")
-		return
-	}
-	var progress any
-	if len(in.Progress) > 0 && string(bytes.TrimSpace(in.Progress)) != "null" {
-		var obj map[string]any
-		if err := json.Unmarshal(in.Progress, &obj); err != nil || obj == nil || len(in.Progress) > 4096 {
-			failure(w, 400, "invalid_input")
-			return
-		}
-		var buf bytes.Buffer
-		if err := json.Compact(&buf, in.Progress); err != nil || buf.Len() > 4096 {
-			failure(w, 400, "invalid_input")
-			return
-		}
-		progress = buf.String()
-	}
-	var out json.RawMessage
-	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.command_status($1,$2::uuid,$3,$4,$5::jsonb)", p.digest, id, in.LeaseToken, in.State, progress).Scan(&out); err != nil {
-		kbError(w, err)
-		return
-	}
-	jsonResponse(w, 200, out)
-}
-
-func (s *identity) agentCommandResult(w http.ResponseWriter, r *http.Request) {
-	p, ok := s.agentAuth(w, r)
-	if !ok {
-		return
-	}
-	id := r.PathValue("command_id")
-	if !orgIDPattern.MatchString(id) {
-		failure(w, 400, "invalid_input")
-		return
-	}
-	var in struct {
-		LeaseToken   string          `json:"lease_token"`
 		State        string          `json:"state"`
 		Result       json.RawMessage `json:"result"`
 		ErrorCode    *string         `json:"error_code"`
 		ErrorMessage *string         `json:"error_message"`
 	}
-	if !agentDecodeJSON(w, r, &in, agentCommandResultMaxBytes+4096) {
+	if !agentDecodeJSON(w, r, &in, agentRequestResultMaxBytes+4096) {
 		return
 	}
-	if !agentLeaseToken(in.LeaseToken) || (in.State != "succeeded" && in.State != "failed" && in.State != "canceled") {
+	if in.State != "succeeded" && in.State != "failed" && in.State != "canceled" {
 		failure(w, 400, "invalid_input")
 		return
 	}
@@ -422,7 +331,7 @@ func (s *identity) agentCommandResult(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			compact, err := json.Marshal(obj)
-			if err != nil || len(compact) > agentCommandResultMaxBytes {
+			if err != nil || len(compact) > agentRequestResultMaxBytes {
 				failure(w, 413, "payload_too_large")
 				return
 			}
@@ -442,7 +351,7 @@ func (s *identity) agentCommandResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var out json.RawMessage
-	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.command_result($1,$2::uuid,$3,$4,$5::jsonb,$6,$7)", p.digest, id, in.LeaseToken, in.State, result, code, message).Scan(&out); err != nil {
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.request_result($1,$2::uuid,$3,$4::jsonb,$5,$6)", p.digest, id, in.State, result, code, message).Scan(&out); err != nil {
 		kbError(w, err)
 		return
 	}
@@ -506,8 +415,8 @@ func (s *identity) agentSnapshotUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var out json.RawMessage
-	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.snapshot_store($1,$2::uuid,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb)",
-		p.digest, snap.SampleID, snap.CollectedAt, snap.AgentVersion, snap.CollectorVer, snap.ContentSHA256, snap.PayloadGzip, snap.PayloadBytes, snap.Uncompressed, snap.Summary, snap.Observations).Scan(&out); err != nil {
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.snapshot_store($1,$2::uuid,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::jsonb)",
+		p.digest, snap.SampleID, snap.CollectedAt, snap.AgentVersion, snap.CollectorVer, snap.ContentSHA256, snap.StateSHA256, snap.PayloadGzip, snap.PayloadBytes, snap.Uncompressed, snap.Summary, snap.Observations).Scan(&out); err != nil {
 		kbError(w, err)
 		return
 	}

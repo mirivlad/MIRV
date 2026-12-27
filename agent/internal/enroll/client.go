@@ -34,9 +34,10 @@ const (
 )
 
 var (
-	sha256Pattern  = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	versionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-	archPattern    = regexp.MustCompile(`^[a-z0-9_.-]{1,64}$`)
+	archPattern       = regexp.MustCompile(`^[a-z0-9_.-]{1,64}$`)
+	versionPattern    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	activateWriteFile = config.WriteAtomic
+	atomicWriteFile   = atomicfile.Write
 )
 
 // Request identifies the protected enrollment bootstrap and configuration
@@ -50,9 +51,7 @@ type Request struct {
 	Now           func() time.Time
 }
 
-// Bootstrap is the strict installer enrollment file. Signature/version fields
-// are carried for stage-5 signed update verification and are validated for
-// shape here; no signature key is trusted or installed by this scaffold.
+// Bootstrap is the strict installer enrollment file.
 type Bootstrap struct {
 	ServerURL    string  `json:"server_url"`
 	Key          string  `json:"key"`
@@ -61,12 +60,6 @@ type Bootstrap struct {
 	OrgID        *string `json:"org_id,omitempty"`
 	DepartmentID *string `json:"department_id,omitempty"`
 	LocationID   *string `json:"location_id,omitempty"`
-	Version      string  `json:"version,omitempty"`
-	MinVersion   string  `json:"min_version,omitempty"`
-	KeyID        string  `json:"key_id,omitempty"`
-	Signature    string  `json:"signature,omitempty"`
-	SHA256       string  `json:"sha256,omitempty"`
-	Size         int64   `json:"size,omitempty"`
 }
 
 // Activate consumes one enrollment bootstrap, posts the strict enrollment
@@ -93,7 +86,7 @@ func Activate(ctx context.Context, request Request) error {
 	}
 	baseURL, err := config.NormalizeServerURL(bootstrap.ServerURL)
 	if err != nil || !protocol.ValidRegistrationKey(bootstrap.Key) ||
-		!bootstrapPlatformValid(bootstrap) || !bootstrapArtifactFieldsValid(bootstrap) {
+		!bootstrapPlatformValid(bootstrap) {
 		return errors.New("invalid enrollment bootstrap")
 	}
 	hostname, err := os.Hostname()
@@ -173,11 +166,16 @@ func Activate(ctx context.Context, request Request) error {
 		ConfigRevision: enrollmentResponse.ConfigRevision,
 		VerifyTLS:      true,
 		Enabled:        true,
-		QueueLimit:     config.DefaultQueueLimit,
 		LogLevel:       config.DefaultLogLevel,
 	}
-	if err := config.WriteAtomic(outputConfig, configuration); err != nil {
-		return errors.New("enrollment configuration write failed")
+	if err := activateWriteFile(outputConfig, configuration); err != nil {
+		if !atomicfile.Committed(err) {
+			return errors.New("enrollment configuration write failed")
+		}
+		// The new configuration is visible after the rename commit point, but
+		// durability was not confirmed. Keep the bootstrap protected file for
+		// operator recovery and surface a safe committed warning.
+		return fmt.Errorf("enrollment configuration committed with warning (durability not confirmed): %w", err)
 	}
 	if err := os.Remove(request.BootstrapPath); err != nil {
 		return errors.New("enrollment bootstrap removal failed")
@@ -193,8 +191,7 @@ func ParseBootstrap(contents []byte) (Bootstrap, error) {
 		return Bootstrap{}, errors.New("invalid enrollment bootstrap")
 	}
 	if _, err := config.NormalizeServerURL(bootstrap.ServerURL); err != nil ||
-		!protocol.ValidRegistrationKey(bootstrap.Key) || !bootstrapPlatformValid(bootstrap) ||
-		!bootstrapArtifactFieldsValid(bootstrap) {
+		!protocol.ValidRegistrationKey(bootstrap.Key) || !bootstrapPlatformValid(bootstrap) {
 		return Bootstrap{}, errors.New("invalid enrollment bootstrap")
 	}
 	return bootstrap, nil
@@ -206,25 +203,6 @@ func bootstrapPlatformValid(bootstrap Bootstrap) bool {
 	}
 	if len(bootstrap.OS) == 0 || len(bootstrap.OS) > 128 || !archPattern.MatchString(bootstrap.Arch) {
 		return false
-	}
-	return true
-}
-
-func bootstrapArtifactFieldsValid(bootstrap Bootstrap) bool {
-	anyArtifact := bootstrap.Version != "" || bootstrap.MinVersion != "" || bootstrap.KeyID != "" ||
-		bootstrap.Signature != "" || bootstrap.SHA256 != "" || bootstrap.Size != 0
-	if !anyArtifact {
-		return true
-	}
-	if !versionPattern.MatchString(bootstrap.Version) || !versionPattern.MatchString(bootstrap.MinVersion) ||
-		bootstrap.KeyID == "" || len(bootstrap.KeyID) > 128 || bootstrap.Signature == "" || len(bootstrap.Signature) > 1024 ||
-		!sha256Pattern.MatchString(bootstrap.SHA256) || bootstrap.Size < 1 || bootstrap.Size > 128*1024*1024 {
-		return false
-	}
-	for _, value := range []string{bootstrap.KeyID, bootstrap.Signature} {
-		if strings.ContainsRune(value, 0) {
-			return false
-		}
 	}
 	return true
 }
@@ -332,5 +310,8 @@ func WriteConfigAtomic(path string, configuration config.Config) error {
 	if err != nil {
 		return errors.New("encode configuration failed")
 	}
-	return atomicfile.Write(path, encoded, 0600)
+	if err := atomicWriteFile(path, encoded, 0600); err != nil {
+		return fmt.Errorf("write configuration: %w", err)
+	}
+	return nil
 }

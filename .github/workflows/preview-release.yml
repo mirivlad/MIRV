@@ -24,7 +24,7 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       TAG: ${{ inputs.version }}
       OPERATION: ${{ inputs.operation }}
@@ -56,13 +56,28 @@ jobs:
           [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
           test "$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$sha&status=success&event=push" --jq '.workflow_runs | length')" -gt 0
           echo "RELEASE_SHA=$sha" >> "$GITHUB_ENV"
+      - name: Build agent release artifacts
+        if: inputs.operation == 'publish'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          rm -rf .work/release
+          mkdir -p .work/release
+          ./agent/packaging/release/build-release.sh \
+            --version "${TAG#v}" \
+            --commit "$RELEASE_SHA" \
+            --output .work/release/agent \
+            --context .work/release/context
       - name: Build release image
         if: inputs.operation == 'publish'
         run: |
           set -euo pipefail
           built="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           echo "MIRV_BUILT_AT=$built" >> "$GITHUB_ENV"
-          docker build --build-arg VERSION="$TAG" --build-arg COMMIT="$GITHUB_SHA" --build-arg BUILT_AT="$built" --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" --label "org.opencontainers.image.revision=$GITHUB_SHA" --label "org.opencontainers.image.version=$TAG" -t "$IMAGE_REPO:$TAG" .
+          docker build --build-arg VERSION="$TAG" --build-arg COMMIT="$RELEASE_SHA" --build-arg BUILT_AT="$built" --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" --label "org.opencontainers.image.revision=$RELEASE_SHA" --label "org.opencontainers.image.version=$TAG" -t "$IMAGE_REPO:$TAG" .work/release/context
+          image_id="$(docker image inspect "$IMAGE_REPO:$TAG" --format '{{.Id}}')"
+          [[ "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "IMAGE_ID=$image_id" >> "$GITHUB_ENV"
       - name: Install browser test dependencies
         if: inputs.operation == 'publish'
         working-directory: web
@@ -71,8 +86,10 @@ jobs:
           npx playwright install --with-deps firefox
       - name: Smoke test the exact release image
         if: inputs.operation == 'publish'
+        env:
+          MIRV_EXPECT_AGENT_MANIFEST: ${{ github.workspace }}/.work/release/agent/manifest.json
         run: |
-          MIRV_FIREFOX_SMOKE=1 MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" MIRV_EXPECT_VERSION="$TAG" ./tests/compose-smoke.sh
+          MIRV_COMMIT="$RELEASE_SHA" MIRV_FIREFOX_SMOKE=1 MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" MIRV_EXPECT_VERSION="$TAG" ./tests/compose-smoke.sh
           MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/vault-web-smoke.sh
           MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/vault-managed-smoke.sh
           MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/org-upgrade-smoke.sh
@@ -90,7 +107,14 @@ jobs:
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker push "$IMAGE_REPO:$TAG"
           docker logout ghcr.io
-          docker manifest inspect "$IMAGE_REPO:$TAG" >/dev/null
+          digest="$(docker buildx imagetools inspect "$IMAGE_REPO:$TAG" | awk '/^Digest:/ && !seen++ {print $2}')"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "PUBLISHED_DIGEST=$digest" >> "$GITHUB_ENV"
+          docker pull "$IMAGE_REPO@$digest"
+          test "$(docker image inspect "$IMAGE_REPO@$digest" --format '{{.Id}}')" = "$IMAGE_ID"
+          test "$(docker image inspect "$IMAGE_REPO@$digest" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$RELEASE_SHA"
+          test "$(docker image inspect "$IMAGE_REPO@$digest" --format '{{index .Config.Labels "org.opencontainers.image.version"}}')" = "$TAG"
+          printf 'Verified published image %s: %s\n' "$TAG" "$digest"
       - name: Publish GitHub release and Compose assets
         if: inputs.operation == 'publish'
         env:
@@ -110,7 +134,14 @@ jobs:
           notes="docs/release-${TAG#v}.md"
           flags=(--generate-notes --notes "Development release; not a production-readiness guarantee.")
           if [[ -f "$notes" ]]; then flags=(--notes-file "$notes"); fi
-          gh release create "$TAG" --target "$GITHUB_SHA" --latest=false --title "M.I.R.V. $TAG" "${flags[@]}" .work/release/compose.yaml .work/release/env.example compose.vault.yaml docs/deployment.md docs/mcp.md docs/runbooks.md docs/directory.md docs/vault.md
+          version="${TAG#v}"
+          assets=(
+            .work/release/agent/manifest.json
+            .work/release/agent/install.sh
+            .work/release/agent/install.ps1
+            .work/release/agent/"$version"/*
+          )
+          gh release create "$TAG" --target "$RELEASE_SHA" --latest=false --title "M.I.R.V. $TAG" "${flags[@]}" .work/release/compose.yaml .work/release/env.example compose.vault.yaml docs/deployment.md docs/mcp.md docs/runbooks.md docs/directory.md docs/vault.md "${assets[@]}"
 
       - name: Promote published release to latest
         env:
@@ -125,6 +156,7 @@ jobs:
           trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
           digest="$(docker buildx imagetools inspect "$IMAGE_REPO:$TAG" | awk '/^Digest:/ && !seen++ {print $2}')"
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          if [[ -n "${PUBLISHED_DIGEST:-}" ]]; then test "$digest" = "$PUBLISHED_DIGEST"; fi
           # Verify the exact versioned image against the tested release commit.
           docker pull "$IMAGE_REPO@$digest"
           test "$(docker image inspect "$IMAGE_REPO@$digest" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$RELEASE_SHA"

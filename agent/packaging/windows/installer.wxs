@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="MIRV Agent" Language="1033" Version="$(var.MsiVersion)" Manufacturer="MIRV" UpgradeCode="8f3d6a5e-5f39-4c7a-9e8f-2f5f0c0d7a11">
+    <Package InstallerVersion="200" Compressed="yes" InstallScope="perMachine" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of MIRV Agent is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Property Id="URL" />
+    <Property Id="KEY" />
+    <Property Id="ORG" />
+    <Property Id="DEPARTMENT" />
+    <Property Id="LOCATION" />
+    <Property Id="BOOTSTRAP" />
+    <Property Id="REVOKE" />
+    <Property Id="CREDENTIALS" />
+    <Property Id="MsiHiddenProperties" Value="KEY;BOOTSTRAP;CREDENTIALS;REVOKE;CustomActionData;InstallAgentBootstrap;InstallAgentProperties;SetInstallAgentBootstrap;SetInstallAgentProperties" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLDIR" Name="MIRV">
+          <Directory Id="AGENTDIR" Name="Agent">
+            <Component Id="AgentBinary" Guid="4a2d0d1f-8a77-4c4b-9d5e-1f2a3b4c5d6e">
+              <File Id="mirvAgentExe" Name="mirv-agent.exe" Source="$(var.AgentBinary)" />
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+    </Directory>
+
+    <Feature Id="Main" Title="MIRV Agent" Level="1">
+      <ComponentRef Id="AgentBinary" />
+    </Feature>
+
+    <CustomAction Id="StopAgent" FileKey="mirvAgentExe"
+      ExeCommand="uninstall --credentials preserve"
+      Execute="deferred" Return="check" Impersonate="no" />
+    <CustomAction Id="SetInstallAgentBootstrap" Property="InstallAgentBootstrap"
+      Value="install --bootstrap &quot;[BOOTSTRAP]&quot;" />
+    <CustomAction Id="InstallAgentBootstrap" FileKey="mirvAgentExe"
+      ExeCommand="[CustomActionData]"
+      Execute="deferred" Return="check" Impersonate="no" />
+    <CustomAction Id="SetInstallAgentProperties" Property="InstallAgentProperties"
+      Value="install --url &quot;[URL]&quot; --key &quot;[KEY]&quot; --org &quot;[ORG]&quot; --department &quot;[DEPARTMENT]&quot; --location &quot;[LOCATION]&quot;" />
+    <CustomAction Id="InstallAgentProperties" FileKey="mirvAgentExe"
+      ExeCommand="[CustomActionData]"
+      Execute="deferred" Return="check" Impersonate="no" />
+    <CustomAction Id="InstallAgentExisting" FileKey="mirvAgentExe"
+      ExeCommand="install"
+      Execute="deferred" Return="check" Impersonate="no" />
+    <CustomAction Id="UninstallAgentRevoke" FileKey="mirvAgentExe"
+      ExeCommand="uninstall --credentials revoke"
+      Execute="deferred" Return="check" Impersonate="no" />
+    <CustomAction Id="UninstallAgentPreserve" FileKey="mirvAgentExe"
+      ExeCommand="uninstall --credentials preserve"
+      Execute="deferred" Return="check" Impersonate="no" />
+
+    <InstallExecuteSequence>
+      <Custom Action="StopAgent" Sequence="3300">Installed AND NOT REMOVE</Custom>
+      <Custom Action="UninstallAgentRevoke" Sequence="3400">REMOVE~="ALL" AND (REVOKE="1" OR CREDENTIALS="revoke")</Custom>
+      <Custom Action="UninstallAgentPreserve" Sequence="3401">REMOVE~="ALL" AND NOT (REVOKE="1" OR CREDENTIALS="revoke")</Custom>
+      <Custom Action="SetInstallAgentBootstrap" Sequence="4098">BOOTSTRAP AND (NOT Installed OR REINSTALL)</Custom>
+      <Custom Action="SetInstallAgentProperties" Sequence="4099">NOT BOOTSTRAP AND URL AND KEY AND (NOT Installed OR REINSTALL)</Custom>
+      <Custom Action="InstallAgentBootstrap" Sequence="4100">BOOTSTRAP AND (NOT Installed OR REINSTALL)</Custom>
+      <Custom Action="InstallAgentProperties" Sequence="4101">NOT BOOTSTRAP AND URL AND KEY AND (NOT Installed OR REINSTALL)</Custom>
+      <Custom Action="InstallAgentExisting" Sequence="4102">NOT BOOTSTRAP AND NOT (URL AND KEY) AND (NOT Installed OR REINSTALL)</Custom>
+    </InstallExecuteSequence>
+  </Product>
+</Wix>

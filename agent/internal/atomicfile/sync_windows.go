@@ -22,6 +22,8 @@ const (
 
 var moveFileEx = syscall.NewLazyDLL("kernel32.dll").NewProc("MoveFileExW")
 
+// replace is the atomic commit point. MoveFileEx with WRITE_THROUGH replaces
+// the destination and flushes metadata before returning.
 func replace(temporaryPath, destination string) error {
 	temporary, err := syscall.UTF16PtrFromString(temporaryPath)
 	if err != nil {
@@ -39,6 +41,12 @@ func replace(temporaryPath, destination string) error {
 	if result == 0 {
 		return fmt.Errorf("replace destination: %w", callErr)
 	}
+	return nil
+}
+
+// syncDirectory is a no-op on Windows: MoveFileEx WRITE_THROUGH already
+// flushes the rename before replace returns.
+func syncDirectory(string) error {
 	return nil
 }
 

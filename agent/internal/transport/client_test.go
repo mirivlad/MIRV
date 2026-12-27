@@ -22,7 +22,7 @@ import (
 const (
 	testAgentID    = "11111111-1111-4111-8111-111111111111"
 	testOrgID      = "22222222-2222-4222-8222-222222222222"
-	testCommandID  = "44444444-4444-4444-8444-444444444444"
+	testRequestID  = "44444444-4444-4444-8444-444444444444"
 	testSampleID   = "55555555-5555-4555-8555-555555555555"
 	testCredential = "mirva_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 )
@@ -32,13 +32,13 @@ func testConfig(serverURL string) config.Config {
 		ServerURL: serverURL, AgentID: testAgentID, OrgID: testOrgID,
 		Credential: testCredential, QueuePath: filepath.Join("/tmp", "queue.json"),
 		ConfigRevision: 1, VerifyTLS: true, Enabled: true,
-		QueueLimit: config.DefaultQueueLimit, LogLevel: config.DefaultLogLevel,
+		LogLevel: config.DefaultLogLevel,
 	}
 }
 
 func validRemoteConfigJSON() string {
-	return `{"config_revision":1,"server_time":"2026-12-20T00:00:00Z","schedule":null,"commands":[],"update":null,` +
-		`"limits":{"poll_seconds":60,"snapshot_bytes":4194304,"queue_bytes":67108864,"result_bytes":65536}}`
+	return `{"config_revision":1,"server_time":"2026-12-20T00:00:00Z","schedule":null,"requests":[],` +
+		`"limits":{"poll_seconds":60,"snapshot_bytes":4194304,"result_bytes":65536}}`
 }
 
 func TestTLSVerificationIsEnforced(t *testing.T) {
@@ -253,36 +253,37 @@ func TestUploadSnapshotStatusClassification(t *testing.T) {
 	defer server.Close()
 	client := New(testConfig(server.URL), "0.5.0")
 
-	receipt, outcome, err := client.UploadSnapshot(context.Background(), []byte(`{"sample_id":"x"}`))
+	snapshot := []byte(`{"sample_id":"` + testSampleID + `","source":"agent","agent_id":"` + testAgentID + `","collected_at":"2026-12-20T00:00:00Z"}`)
+	receipt, outcome, err := client.UploadSnapshot(context.Background(), snapshot)
 	if err != nil || outcome != Accepted || receipt.Status != "accepted" {
 		t.Fatalf("201 accepted: receipt=%+v outcome=%v err=%v", receipt, outcome, err)
 	}
 	status, body = http.StatusOK, `{"sample_id":"`+testSampleID+`","status":"duplicate","bytes":1}`
-	receipt, outcome, err = client.UploadSnapshot(context.Background(), []byte(`{"sample_id":"x"}`))
+	receipt, outcome, err = client.UploadSnapshot(context.Background(), snapshot)
 	if err != nil || outcome != Accepted || receipt.Status != "duplicate" {
 		t.Fatalf("200 duplicate: receipt=%+v outcome=%v err=%v", receipt, outcome, err)
 	}
 	status, body = http.StatusCreated, `{"sample_id":"`+testSampleID+`","status":"duplicate"}`
-	if _, outcome, _ := client.UploadSnapshot(context.Background(), []byte(`{"sample_id":"x"}`)); outcome != Retry {
+	if _, outcome, _ := client.UploadSnapshot(context.Background(), snapshot); outcome != Retry {
 		t.Fatalf("201 duplicate outcome = %v, want Retry", outcome)
 	}
 	status, body = http.StatusUnauthorized, `{"error":"invalid_credential"}`
-	if _, outcome, err := client.UploadSnapshot(context.Background(), []byte(`{"sample_id":"x"}`)); outcome != Authentication || !errors.Is(err, ErrAuthentication) {
+	if _, outcome, err := client.UploadSnapshot(context.Background(), snapshot); outcome != Authentication || !errors.Is(err, ErrAuthentication) {
 		t.Fatalf("401: outcome=%v err=%v", outcome, err)
 	}
 	status, body = http.StatusForbidden, `{"error":"organization_archived"}`
-	if _, outcome, err := client.UploadSnapshot(context.Background(), []byte(`{"sample_id":"x"}`)); outcome != Authentication || !errors.Is(err, ErrForbidden) {
+	if _, outcome, err := client.UploadSnapshot(context.Background(), snapshot); outcome != Authentication || !errors.Is(err, ErrForbidden) {
 		t.Fatalf("403: outcome=%v err=%v", outcome, err)
 	}
 	for _, code := range []int{http.StatusBadRequest, http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity} {
 		status, body = code, `{"error":"rejected"}`
-		if _, outcome, _ := client.UploadSnapshot(context.Background(), []byte(`{"sample_id":"x"}`)); outcome != Permanent {
+		if _, outcome, _ := client.UploadSnapshot(context.Background(), snapshot); outcome != Permanent {
 			t.Fatalf("HTTP %d outcome = %v, want Permanent", code, outcome)
 		}
 	}
 	for _, code := range []int{http.StatusTooManyRequests, http.StatusRequestTimeout, http.StatusInternalServerError, http.StatusServiceUnavailable} {
 		status, body = code, `{"error":"retry"}`
-		if _, outcome, _ := client.UploadSnapshot(context.Background(), []byte(`{"sample_id":"x"}`)); outcome != Retry {
+		if _, outcome, _ := client.UploadSnapshot(context.Background(), snapshot); outcome != Retry {
 			t.Fatalf("HTTP %d outcome = %v, want Retry", code, outcome)
 		}
 	}
@@ -291,7 +292,46 @@ func TestUploadSnapshotStatusClassification(t *testing.T) {
 	}
 }
 
-func TestCommandAndDiagnosticsRequests(t *testing.T) {
+func TestUploadSnapshotVerifiesResponseSampleID(t *testing.T) {
+	const foreignSampleID = "66666666-6666-4666-8666-666666666666"
+	snapshot := []byte(`{"sample_id":"` + testSampleID + `","source":"agent","agent_id":"` + testAgentID + `","collected_at":"2026-12-20T00:00:00Z"}`)
+	status := http.StatusCreated
+	body := ""
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}))
+	defer server.Close()
+	client := New(testConfig(server.URL), "0.5.0")
+	cases := []struct {
+		name    string
+		status  int
+		receipt string
+		ok      bool
+	}{
+		{"accepted matching", http.StatusCreated, `{"sample_id":"` + testSampleID + `","status":"accepted"}`, true},
+		{"duplicate matching", http.StatusOK, `{"sample_id":"` + testSampleID + `","status":"duplicate"}`, true},
+		{"accepted foreign uuid", http.StatusCreated, `{"sample_id":"` + foreignSampleID + `","status":"accepted"}`, false},
+		{"duplicate foreign uuid", http.StatusOK, `{"sample_id":"` + foreignSampleID + `","status":"duplicate"}`, false},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			status, body = testCase.status, testCase.receipt
+			_, outcome, err := client.UploadSnapshot(context.Background(), snapshot)
+			if testCase.ok {
+				if err != nil || outcome != Accepted {
+					t.Fatalf("outcome=%v err=%v, want Accepted", outcome, err)
+				}
+				return
+			}
+			if outcome != Retry || err == nil || !errors.Is(err, ErrInvalidServerResponse) {
+				t.Fatalf("outcome=%v err=%v, want Retry invalid response", outcome, err)
+			}
+		})
+	}
+}
+
+func TestRequestResultAndDiagnosticsRequests(t *testing.T) {
 	status := http.StatusOK
 	var lastPath, lastBody string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -307,23 +347,19 @@ func TestCommandAndDiagnosticsRequests(t *testing.T) {
 	defer server.Close()
 	client := New(testConfig(server.URL), "0.5.0")
 	ctx := context.Background()
-	if err := client.AckCommand(ctx, testCommandID, "lease", true, ""); err != nil {
+	if err := client.RequestResult(ctx, testRequestID, "succeeded", json.RawMessage(`{"config_revision":1}`), "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if lastPath != "/api/v1/mirv-agent/commands/"+testCommandID+"/ack" || !strings.Contains(lastBody, `"accepted":true`) {
-		t.Fatalf("ack request path=%q body=%q", lastPath, lastBody)
+	if lastPath != "/api/v1/mirv-agent/requests/"+testRequestID+"/result" || !strings.Contains(lastBody, `"state":"succeeded"`) ||
+		!strings.Contains(lastBody, `"config_revision":1`) || strings.Contains(lastBody, "lease") {
+		t.Fatalf("result request path=%q body=%q", lastPath, lastBody)
 	}
-	if err := client.CommandStatus(ctx, testCommandID, "lease", "running", nil); err != nil {
+	if err := client.RequestResult(ctx, testRequestID, "failed", nil, "collection_failed", "collection failed"); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(lastBody, `"state":"running"`) {
-		t.Fatalf("status body = %q", lastBody)
-	}
-	if err := client.CommandResult(ctx, testCommandID, "lease", "succeeded", json.RawMessage(`{"config_revision":1}`), "", ""); err != nil {
-		t.Fatal(err)
-	}
-	if lastPath != "/api/v1/mirv-agent/commands/"+testCommandID+"/result" || !strings.Contains(lastBody, `"config_revision":1`) {
-		t.Fatalf("result path=%q body=%q", lastPath, lastBody)
+	if !strings.Contains(lastBody, `"state":"failed"`) || !strings.Contains(lastBody, `"error_code":"collection_failed"`) ||
+		!strings.Contains(lastBody, `"error_message":"collection failed"`) || strings.Contains(lastBody, `"result"`) {
+		t.Fatalf("failed result body = %q", lastBody)
 	}
 	report := protocol.DiagnosticReport{AgentVersion: "0.5.0", ConfigHash: strings.Repeat("a", 64), ServerReachable: true, QueueSize: 0, LastErrors: []protocol.DiagnosticError{}}
 	status = http.StatusAccepted
@@ -336,22 +372,21 @@ func TestCommandAndDiagnosticsRequests(t *testing.T) {
 	}
 
 	status = http.StatusUnauthorized
-	if err := client.AckCommand(ctx, testCommandID, "lease", true, ""); !errors.Is(err, ErrAuthentication) {
-		t.Fatalf("401 ack error = %v", err)
+	if err := client.RequestResult(ctx, testRequestID, "succeeded", nil, "", ""); !errors.Is(err, ErrAuthentication) {
+		t.Fatalf("401 result error = %v", err)
 	}
 	status = http.StatusConflict
-	if err := client.CommandResult(ctx, testCommandID, "lease", "succeeded", nil, "", ""); !errors.Is(err, ErrCommandConflict) {
+	if err := client.RequestResult(ctx, testRequestID, "succeeded", nil, "", ""); !errors.Is(err, ErrRequestConflict) {
 		t.Fatalf("409 result error = %v", err)
 	}
-	if err := client.AckCommand(ctx, testCommandID, "lease", true, ""); !errors.Is(err, ErrCommandUnavailable) {
-		t.Fatalf("409 ack error = %v", err)
+	for _, code := range []int{http.StatusNotFound, http.StatusGone, http.StatusBadRequest} {
+		status = code
+		if err := client.RequestResult(ctx, testRequestID, "succeeded", nil, "", ""); !errors.Is(err, ErrRequestUnavailable) {
+			t.Fatalf("%d result error = %v, want ErrRequestUnavailable", code, err)
+		}
 	}
-	status = http.StatusGone
-	if err := client.CommandStatus(ctx, testCommandID, "lease", "running", nil); !errors.Is(err, ErrCommandUnavailable) {
-		t.Fatalf("410 status error = %v", err)
-	}
-	if err := client.AckCommand(ctx, "not-a-uuid", "lease", true, ""); !errors.Is(err, protocol.ErrInvalidCommand) {
-		t.Fatalf("invalid command id error = %v", err)
+	if err := client.RequestResult(ctx, "not-a-uuid", "succeeded", nil, "", ""); !errors.Is(err, protocol.ErrInvalidRequest) {
+		t.Fatalf("invalid request id error = %v", err)
 	}
 }
 
@@ -360,7 +395,7 @@ func TestDownloadUpdateBoundedAndAuthenticated(t *testing.T) {
 	status := http.StatusOK
 	contentLength := len(payload)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/mirv-agent/updates/"+testCommandID+"/linux-amd64" {
+		if r.URL.Path != "/api/v1/mirv-agent/updates/"+testRequestID+"/linux-amd64" {
 			t.Errorf("unexpected path %q", r.URL.Path)
 		}
 		if r.Header.Get("Authorization") != "Bearer "+testCredential {
@@ -375,7 +410,7 @@ func TestDownloadUpdateBoundedAndAuthenticated(t *testing.T) {
 	defer server.Close()
 	client := New(testConfig(server.URL), "0.5.0")
 	var buffer bytes.Buffer
-	if err := client.DownloadUpdate(context.Background(), testCommandID, "linux-amd64", int64(len(payload)), &buffer); err != nil {
+	if err := client.DownloadUpdate(context.Background(), testRequestID, "linux-amd64", int64(len(payload)), &buffer); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(buffer.Bytes(), payload) {
@@ -383,19 +418,19 @@ func TestDownloadUpdateBoundedAndAuthenticated(t *testing.T) {
 	}
 	contentLength = len(payload) + 1
 	buffer.Reset()
-	if err := client.DownloadUpdate(context.Background(), testCommandID, "linux-amd64", int64(len(payload)), &buffer); !errors.Is(err, ErrUpdateDownload) {
+	if err := client.DownloadUpdate(context.Background(), testRequestID, "linux-amd64", int64(len(payload)), &buffer); !errors.Is(err, ErrUpdateDownload) {
 		t.Fatalf("content-length mismatch error = %v", err)
 	}
 	status = http.StatusUnauthorized
-	if err := client.DownloadUpdate(context.Background(), testCommandID, "linux-amd64", int64(len(payload)), &buffer); !errors.Is(err, ErrAuthentication) {
+	if err := client.DownloadUpdate(context.Background(), testRequestID, "linux-amd64", int64(len(payload)), &buffer); !errors.Is(err, ErrAuthentication) {
 		t.Fatalf("401 download error = %v", err)
 	}
 	status = http.StatusNotFound
-	if err := client.DownloadUpdate(context.Background(), testCommandID, "linux-amd64", int64(len(payload)), &buffer); !errors.Is(err, ErrUpdateDownload) {
+	if err := client.DownloadUpdate(context.Background(), testRequestID, "linux-amd64", int64(len(payload)), &buffer); !errors.Is(err, ErrUpdateDownload) {
 		t.Fatalf("404 download error = %v", err)
 	}
 	if err := client.DownloadUpdate(context.Background(), "bad", "linux-amd64", 1, &buffer); !errors.Is(err, ErrUpdateDownload) {
-		t.Fatalf("invalid command error = %v", err)
+		t.Fatalf("invalid request error = %v", err)
 	}
 }
 
@@ -411,4 +446,35 @@ func itoa(value int) string {
 		value /= 10
 	}
 	return string(digits[index:])
+}
+
+func TestDownloadUpdateRejectsTruncatedShortAndOversizedBodies(t *testing.T) {
+	payload := []byte("artifact-bytes")
+	mode := "truncated"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch mode {
+		case "truncated":
+			w.Header().Set("Content-Length", itoa(len(payload)))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(payload[:3])
+		case "short":
+			w.WriteHeader(http.StatusOK)
+			w.(http.Flusher).Flush()
+			_, _ = w.Write(payload[:3])
+		case "oversized":
+			w.WriteHeader(http.StatusOK)
+			w.(http.Flusher).Flush()
+			_, _ = w.Write(payload)
+			_, _ = w.Write([]byte("extra"))
+		}
+	}))
+	defer server.Close()
+	client := New(testConfig(server.URL), "0.5.0")
+	for _, testMode := range []string{"truncated", "short", "oversized"} {
+		mode = testMode
+		var buffer bytes.Buffer
+		if err := client.DownloadUpdate(context.Background(), testRequestID, "linux-amd64", int64(len(payload)), &buffer); err == nil {
+			t.Fatalf("%s body accepted", testMode)
+		}
+	}
 }

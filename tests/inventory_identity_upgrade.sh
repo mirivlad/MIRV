@@ -17,7 +17,7 @@ admin_psql -c "CREATE DATABASE $tmpdb OWNER mirv_owner" >/dev/null
 trap 'admin_psql -c "DROP DATABASE IF EXISTS $tmpdb WITH (FORCE)" >/dev/null 2>&1 || true' EXIT
 for f in cmd/mirv/migrations/*.sql; do
   case "$f" in
-    *049_inventory_identity_uniqueness.sql|*050_inventory_identity_review_fixes.sql|*051_agent_unsigned_artifacts.sql|*052_inventory_mcp_parity.sql) continue ;;
+    *049_inventory_identity_uniqueness.sql|*050_inventory_identity_review_fixes.sql|*051_agent_unsigned_artifacts.sql|*052_inventory_mcp_parity.sql|*053_runbooks_mcp_parity.sql) continue ;;
   esac
   "${dc[@]}" exec -T -e PGPASSWORD="$MIRV_DB_OWNER_PASSWORD" db \
     psql -X -q -h 127.0.0.1 -U mirv_owner -d "$tmpdb" -v ON_ERROR_STOP=1 < "$f"

@@ -99,9 +99,15 @@ echo 'PASS: Inventory MCP actions audited, conflict fixture purged'
 owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
 python3 tests/mcp-stock-smoke.py
 owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
+python3 tests/mcp-runbooks-smoke.py
+test "$(owner_sql -c "SELECT count(DISTINCT action) FROM mirv_auth.integration_audit WHERE action LIKE 'mcp.collection.%'")" -ge 4
+test "$(owner_sql -c "SELECT count(DISTINCT action) FROM mirv_auth.integration_audit WHERE action LIKE 'mcp.document.%'")" -ge 3
+test "$(owner_sql -c "SELECT count(*) FROM mirv_auth.integration_audit WHERE action IN ('mcp.templates','mcp.template.write','mcp.attachments','mcp.attachment','mcp.attachment.upload')")" -ge 5
+echo 'PASS: Runbooks MCP lifecycle, templates, attachments, revisions, scopes and audit'
+owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
 python3 tests/standalone-smoke.py
 test "$(runtime_sql -c "SELECT has_table_privilege(current_user,'mirv_kb.outside_events','SELECT')")" = f
-test "$(owner_sql -c "SELECT count(*) FROM mirv_kb.outside_events WHERE action='runbooks.collection.create_shared'")" = 2
+test "$(owner_sql -c "SELECT count(*) FROM mirv_kb.outside_events WHERE action='runbooks.collection.create_shared'")" = 3
 if [[ "${MIRV_FIREFOX_SMOKE:-0}" = 1 ]]; then
  owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
  node web/firefox-smoke.mjs

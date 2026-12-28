@@ -13,15 +13,112 @@ Settings → MCP → Personal tokens allows read or read/write access. Choose 0 
 
 Every request intersects the token scope with the current account, membership role and collection/document ACL. All/exclude scopes can automatically cover newly accessible organizations; include limits the grant to the selected IDs. Revoked or disabled credentials cannot be used. Legacy single-organization credentials retain the existing revocation behavior. A token cannot become a browser session or elevate account rights.
 
-Available base tools (read): list_collections, search_documents, get_document, list_revisions, get_revision, list_organizations, list_directory. Inventory read tools are listed below.
+Available base read tools: list_collections, search_documents, get_document, list_revisions, get_revision, list_attachments, get_attachment, list_templates, list_organizations, list_directory. Inventory read tools are listed below.
 
-Additional base write tools: create_collection, create_document, update_document, create_organization, rename_organization, create_directory_record, update_directory_record. Creation of organizations requires an instance administrator and all/exclude scope; rename requires current management permission and expected_name. Directory updates require current version, and writes require an idempotency request_key. Collection creation explicitly selects an organization or shared/restricted standalone scope. Detached collections are excluded. List/search enforce scope before pagination. No deletion, account management, ACL change or Vault values through MCP. Successful calls are audited without document text or credential material.
+Additional base write tools: create_collection, rename_collection, archive_collection, restore_collection, move_collection, create_document, update_document, archive_document, restore_document, move_document, write_template, add_attachment, create_organization, rename_organization, create_directory_record, update_directory_record. Creation of organizations requires an instance administrator and all/exclude scope; rename requires current management permission and expected_name. Directory updates require current version, and writes require an idempotency request_key. No deletion, account management, ACL change or Vault values through MCP. Successful calls are audited without document text or credential material.
 
 The database adapter creates a synthetic session only inside the same
 transaction to reuse the existing Runbooks ACL checks; it is never returned
 to a caller or committed to the session table. The lifecycle lock serializes
 calls with membership, archive, credential revocation and document moves.
 Existing direct runtime-table restrictions remain in force.
+
+## Runbooks tools (005–053)
+
+The MCP adapter exposes the existing Runbooks service layer; it does not
+implement a second storage or authorization path. Every call intersects the
+credential's organization/outside scope with the live account, membership role,
+collection/document ACL, organization archive state and collection/document
+archive state. Read-only credentials receive only read tools; token scope and
+role checks still happen server-side on every call. A missing write tool in an
+external client usually means the token is read-only or lacks the organization
+or standalone (outside) scope, not that the server has no implementation.
+Detached legacy collections remain private and read-only and are excluded.
+
+Read tools:
+- `list_collections` (`org_id`, `archived`, `outside`, `offset`) lists active
+  or archived accessible collections in organizations and standalone shared or
+  restricted domains; page size 100. `outside=true` selects only standalone
+  collections and cannot be combined with `org_id`.
+- `search_documents` (`org_id`, `q`, `collection_id`, `archived`, `outside`,
+  `offset`) searches accessible active or archived documents, including
+  documents in archived collections; page size 100. Results contain IDs,
+  collection IDs, revisions, template/restriction flags, archive timestamps,
+  scope type and organization.
+- `get_document` (`id`) returns Markdown source, current revision, template
+  flag, restriction flags, archive state, collection archive state, role,
+  organization and scope type. `update_document` is also the document rename
+  operation (title + Markdown with current revision), matching REST; there is
+  no separate parallel rename action.
+- `list_revisions` (`id`, `offset`) and `get_revision` (`id`, `offset` = exact
+  revision number) return immutable history, including unchanged snapshots
+  appended by archive, restore, move and template mark/unmark.
+- `list_attachments` (`document_id`) returns attachment metadata (ID,
+  filename, MIME type, byte size, creation time) for an accessible document.
+- `get_attachment` (`id`) returns `filename`, `mime`, `size`, `id` and
+  `content_base64` (standard base64 for the immutable bytes). It follows the
+  document ACL and archived readability, and never serves HTML or SVG inline.
+- `list_templates` (`collection_id`, `offset`) lists eligible reusable
+  templates visible to the caller in that collection; page size 100.
+
+Write tools:
+- `create_collection` (`org_id` and/or `scope_type=organization|shared|restricted`,
+  `title`, `request_key`) creates an organization collection or an explicit
+  standalone `shared`/`restricted` collection. Standalone creation requires an
+  instance administrator and a token with `outside=true`. `create_document`
+  creates a Markdown document in an accessible active collection.
+- `update_document` (`id`, `title`, `body`, `revision`, `request_key`) writes a
+  new revision without overwriting history; stale revisions fail with
+  `revision conflict`. Archived collections and documents reject edits and
+  creation with `lifecycle conflict`.
+- `rename_collection` (`id`, `name`, `version`, `request_key`) requires the
+  current collection `lifecycle_version` and owner/admin membership.
+  `archive_collection` and `restore_collection` (`id`, `version`,
+  `request_key`) change only the collection's archive flag; they do not
+  archive or restore child documents. Archived collections remain readable
+  with documents, history and attachments.
+- `move_collection` (`id`, `destination`, `version`, `confirmed=true`,
+  `request_key`) moves a collection to another organization UUID or switches
+  standalone scope with `shared`/`restricted`. The token must allow write
+  access to both applicable domains; owner/admin rights are required on the
+  applicable organizations, and leaving an organization also requires an
+  instance administrator. Moves clear incompatible personal grants as in REST,
+  reject incompatible historical Vault references and append/audit both sides.
+- `archive_document` and `restore_document` (`id`, `version=current revision`,
+  `request_key`) require an active parent collection, append an unchanged
+  revision snapshot and increment the document revision. `move_document`
+  (`id`, `destination` collection UUID, `version`, `confirmed=true`,
+  `request_key`) moves between collections, requires editor rights within an
+  organization and owner/admin rights for cross-organization or restricted
+  moves, plus token scope on both organizations. Document UUIDs, Markdown,
+  revisions and attachments follow the document; both sides are audited.
+- `write_template` (`id`, `action=mark|unmark|instantiate`, optional `title`
+  for instantiate, `version`, `request_key`) marks/unmarks reusable templates
+  (owner/admin) or instantiates one as a new revision-1 document in the same
+  collection (editor). Eligibility reuses the existing rules: active assigned
+  collection/document, no restrictive document ACL, no attachments and no
+  internal attachment URLs; instantiating a private/attachment document fails
+  with `template unavailable or incompatible`. The source document and history
+  are unchanged.
+- `add_attachment` (`document_id`, `filename`, optional `mime`,
+  `content_base64`, `request_key`) uploads immutable bytes through the existing
+  attachment service and idempotency/quotas (10 MiB/file, 50 MiB and 100
+  files/document). Allowed MIME values are `application/octet-stream`
+  (default), `image/png`, `image/jpeg`, `image/gif` and `image/webp`; serving
+  still re-sniffs bytes. MCP JSON/HTTP transport caps a request at 7 MiB
+  (about 5 MiB raw attachment), so larger files use the REST attachment upload.
+  Individual attachment deletion is not provided in REST or MCP because
+  immutable revisions may reference an attachment; no deletion tool is exposed.
+
+All Runbooks writes reuse the existing request-key fingerprints, optimistic
+versions/revisions, live ACL checks, audit events, outside audit events and
+transactional lifecycle lock. MCP integration audit records the action without
+document text, attachment bytes or credential material. Version, lifecycle,
+template, Vault-reference, quota and request-key conflicts return explicit
+MCP errors (`revision conflict`, `lifecycle conflict`, `template unavailable or
+incompatible`, `incompatible Vault reference in document history`, `attachment
+quota exceeded`, or a request-key/revision conflict); unavailable or
+out-of-scope objects return `record unavailable or access denied`.
 
 
 ## OAuth authorization code flow
@@ -225,5 +322,5 @@ retained for API compatibility but does not prune snapshot history (owner
 decision 25.12: history is permanent for the agent record). All calls are
 audited through the integration audit without secrets.
 
-The tool catalog has 28 read tools and 49 tools with a writable credential
-(21 write tools).
+The tool catalog has 31 read tools and 61 tools with a writable credential
+(30 write tools).

@@ -119,13 +119,17 @@ func (s *identity) integrationRevoke(w http.ResponseWriter, r *http.Request) {
 }
 
 type mcpPage struct {
-	OrgID  string `json:"org_id,omitempty" jsonschema:"Optional organization UUID; omitted lists all authorized domains"`
-	Offset int    `json:"offset,omitempty" jsonschema:"Pagination offset, page size 100"`
+	OrgID    string `json:"org_id,omitempty" jsonschema:"Optional organization UUID; omitted lists all authorized domains"`
+	Archived bool   `json:"archived,omitempty" jsonschema:"Only archived collections"`
+	Outside  bool   `json:"outside,omitempty" jsonschema:"Only standalone collections outside any organization"`
+	Offset   int    `json:"offset,omitempty" jsonschema:"Pagination offset, page size 100"`
 }
 type mcpSearch struct {
 	OrgID        string `json:"org_id,omitempty"`
 	Q            string `json:"q,omitempty" jsonschema:"Search title and Markdown content"`
 	CollectionID string `json:"collection_id,omitempty" jsonschema:"Optional collection UUID"`
+	Archived     bool   `json:"archived,omitempty" jsonschema:"Only archived documents, including documents in archived collections"`
+	Outside      bool   `json:"outside,omitempty" jsonschema:"Only documents in standalone collections outside any organization"`
 	Offset       int    `json:"offset,omitempty"`
 }
 type mcpDocument struct {
@@ -157,6 +161,55 @@ type mcpDocumentUpdate struct {
 	Body     string `json:"body"`
 	Revision int    `json:"revision" jsonschema:"Current revision obtained from get_document"`
 	Key      string `json:"request_key"`
+}
+type mcpCollectionRename struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Version int    `json:"version" jsonschema:"Current collection lifecycle_version"`
+	Key     string `json:"request_key"`
+}
+type mcpLifecycleVersion struct {
+	ID      string `json:"id"`
+	Version int    `json:"version" jsonschema:"Current lifecycle_version or document revision"`
+	Key     string `json:"request_key"`
+}
+type mcpCollectionMove struct {
+	ID          string `json:"id"`
+	Destination string `json:"destination" jsonschema:"Destination organization UUID, or shared or restricted for standalone scope"`
+	Version     int    `json:"version" jsonschema:"Current collection lifecycle_version"`
+	Confirmed   bool   `json:"confirmed" jsonschema:"Must be true to confirm the access-changing move"`
+	Key         string `json:"request_key"`
+}
+type mcpDocumentMove struct {
+	ID          string `json:"id"`
+	Destination string `json:"destination" jsonschema:"Destination collection UUID"`
+	Version     int    `json:"version" jsonschema:"Current document revision"`
+	Confirmed   bool   `json:"confirmed" jsonschema:"Must be true to confirm the access-changing move"`
+	Key         string `json:"request_key"`
+}
+type mcpAttachments struct {
+	DocumentID string `json:"document_id" jsonschema:"Document UUID"`
+}
+type mcpAttachment struct {
+	ID string `json:"id" jsonschema:"Attachment UUID"`
+}
+type mcpAttachmentAdd struct {
+	DocumentID    string `json:"document_id"`
+	Filename      string `json:"filename"`
+	MIME          string `json:"mime,omitempty" jsonschema:"Optional application/octet-stream (default), image/png, image/jpeg, image/gif or image/webp"`
+	ContentBase64 string `json:"content_base64" jsonschema:"Base64-encoded file bytes; request JSON limit is 7 MiB (about 5 MiB raw)"`
+	Key           string `json:"request_key"`
+}
+type mcpTemplates struct {
+	CollectionID string `json:"collection_id"`
+	Offset       int    `json:"offset,omitempty" jsonschema:"Pagination offset, page size 100"`
+}
+type mcpTemplateWrite struct {
+	ID      string `json:"id" jsonschema:"Document UUID"`
+	Action  string `json:"action" jsonschema:"mark, unmark or instantiate"`
+	Title   string `json:"title,omitempty" jsonschema:"New document title for instantiate; empty for mark and unmark"`
+	Version int    `json:"version" jsonschema:"Current document revision"`
+	Key     string `json:"request_key"`
 }
 
 type mcpOrgList struct {
@@ -448,6 +501,20 @@ func mcpAdd[T any](s *identity, server *mcp.Server, name, action, description st
 						return nil, nil, errors.New("revision conflict")
 					case "M0014":
 						return nil, nil, errors.New("lifecycle conflict")
+					case "M0013":
+						return nil, nil, errors.New("attachment quota exceeded")
+					case "M0024":
+						return nil, nil, errors.New("template unavailable or incompatible")
+					case "M0027":
+						return nil, nil, errors.New("incompatible Vault reference in document history")
+					case "M0022":
+						return nil, nil, errors.New("invalid member")
+					case "M0021":
+						return nil, nil, errors.New("account disabled")
+					case "M0020":
+						return nil, nil, errors.New("owner required")
+					case "M0023":
+						return nil, nil, errors.New("credential changed")
 					case "M0001":
 						return nil, nil, errors.New("revision, state, identifier or request-key conflict")
 					case "22023", "22P02", "22008", "22003", "23514", "M0034", "M0035", "M0036":
@@ -461,11 +528,14 @@ func mcpAdd[T any](s *identity, server *mcp.Server, name, action, description st
 }
 func (s *identity) mcpServer(write bool) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "M.I.R.V. Runbooks", Version: version}, nil)
-	mcpAdd[mcpPage](s, server, "list_collections", "collections", "List active accessible collections in authorized organizations and standalone domains.", false)
-	mcpAdd[mcpSearch](s, server, "search_documents", "documents", "Search active accessible documents. Results contain IDs and revisions; page size 100.", false)
-	mcpAdd[mcpDocument](s, server, "get_document", "document", "Read one accessible document including Markdown and current revision.", false)
-	mcpAdd[mcpHistory](s, server, "list_revisions", "history", "List historical revisions of an accessible document.", false)
+	mcpAdd[mcpPage](s, server, "list_collections", "collections", "List active or archived accessible collections in authorized organizations and standalone domains; page size 100.", false)
+	mcpAdd[mcpSearch](s, server, "search_documents", "documents", "Search active or archived accessible documents. Results contain IDs and revisions; page size 100.", false)
+	mcpAdd[mcpDocument](s, server, "get_document", "document", "Read one accessible document including Markdown, template flag, archive state and current revision.", false)
+	mcpAdd[mcpHistory](s, server, "list_revisions", "history", "List historical revisions of an accessible document, including archive and move snapshots.", false)
 	mcpAdd[mcpRevision](s, server, "get_revision", "revision", "Read one exact historical revision of an accessible document.", false)
+	mcpAdd[mcpAttachments](s, server, "list_attachments", "attachments", "List attachment metadata for one accessible document.", false)
+	mcpAdd[mcpAttachment](s, server, "get_attachment", "attachment", "Read one accessible attachment as base64 content with filename, MIME type and byte size.", false)
+	mcpAdd[mcpTemplates](s, server, "list_templates", "templates", "List eligible reusable templates in an accessible collection; page size 100.", false)
 	mcpAdd[mcpOrgList](s, server, "list_organizations", "org.list", "List/search active organizations in the credential scope.", false)
 	mcpAdd[mcpDirectoryList](s, server, "list_directory", "directory.list", "List/search staff, departments or locations in allowed organizations.", false)
 	mcpAdd[mcpInventoryList](s, server, "list_assets", "inventory.assets", "Search inventory assets in one authorized organization, optionally warehouse/reserve only; page size 100.", false)
@@ -498,9 +568,18 @@ func (s *identity) mcpServer(write bool) *mcp.Server {
 		mcpAdd[mcpOrgRename](s, server, "rename_organization", "org.rename", "Rename an authorized organization with expected current name and request key.", true)
 		mcpAdd[mcpDirectoryCreate](s, server, "create_directory_record", "directory.create", "Create a staff, department or location record in an allowed organization.", true)
 		mcpAdd[mcpDirectoryUpdate](s, server, "update_directory_record", "directory.update", "Replace directory attributes using current version; omit optional fields to clear them.", true)
-		mcpAdd[mcpCollectionCreate](s, server, "create_collection", "collection.create", "Create a collection in the authorized organization.", true)
+		mcpAdd[mcpCollectionCreate](s, server, "create_collection", "collection.create", "Create a collection in the authorized organization or shared/restricted standalone scope.", true)
 		mcpAdd[mcpDocumentCreate](s, server, "create_document", "document.create", "Create a Markdown document in an accessible collection.", true)
-		mcpAdd[mcpDocumentUpdate](s, server, "update_document", "document.update", "Save a new revision without overwriting history; requires current revision and request key.", true)
+		mcpAdd[mcpDocumentUpdate](s, server, "update_document", "document.update", "Save a new revision or rename a document by updating title and Markdown without overwriting history; requires current revision and request key.", true)
+		mcpAdd[mcpCollectionRename](s, server, "rename_collection", "collection.rename", "Rename a collection using current lifecycle_version and request key; requires owner/admin.", true)
+		mcpAdd[mcpLifecycleVersion](s, server, "archive_collection", "collection.archive", "Archive a collection without archiving its documents; requires current lifecycle_version, owner/admin and request key.", true)
+		mcpAdd[mcpLifecycleVersion](s, server, "restore_collection", "collection.restore", "Restore an archived collection; requires current lifecycle_version, owner/admin and request key.", true)
+		mcpAdd[mcpCollectionMove](s, server, "move_collection", "collection.move", "Move a collection to another authorized organization or shared/restricted standalone scope; requires current lifecycle_version, confirmed=true and request key.", true)
+		mcpAdd[mcpLifecycleVersion](s, server, "archive_document", "document.archive", "Archive a document and append an unchanged revision snapshot; requires current revision and request key.", true)
+		mcpAdd[mcpLifecycleVersion](s, server, "restore_document", "document.restore", "Restore an archived document and append an unchanged revision snapshot; requires current revision and request key.", true)
+		mcpAdd[mcpDocumentMove](s, server, "move_document", "document.move", "Move a document to another accessible collection; requires current revision, confirmed=true and request key.", true)
+		mcpAdd[mcpTemplateWrite](s, server, "write_template", "template.write", "Mark or unmark a reusable template (owner/admin) or instantiate it as a new document in the same collection (editor); requires current revision and request key.", true)
+		mcpAdd[mcpAttachmentAdd](s, server, "add_attachment", "attachment.upload", "Add an immutable attachment to a document using base64 bytes, filename, optional MIME and request key; subject to transport and attachment quotas.", true)
 		mcpAdd[mcpAgentScheduleWrite](s, server, "write_schedule", "agent.schedule_write", "Create, update or delete an organization-scoped agent schedule with request key and version.", true)
 		mcpAdd[mcpAgentGroupWrite](s, server, "write_group", "agent.group_write", "Create, update or delete an agent group in one organization.", true)
 		mcpAdd[mcpAgentRequestCreate](s, server, "create_agent_request", "agent.request_create", "Create one fixed-body agent request using a unique request key.", true)

@@ -33,9 +33,10 @@ VM or test stand.
 
 ## Requirements
 
-- MIRV server with migrations through the current schema (schema 52 on this
+- MIRV server with migrations through the current schema (schema 53 on this
   branch: agent foundation 035–048, Inventory identity 049–050, unsigned
-  artifact catalog 051 and Inventory MCP parity 052) and a valid HTTPS public
+  artifact catalog 051, Inventory MCP parity 052 and Runbooks MCP parity 053)
+  and a valid HTTPS public
   origin
   (`MIRV_PUBLIC_ORIGIN`). The embedded artifact catalog must contain published
   artifacts before web/script/package downloads and updates can succeed; the
@@ -454,7 +455,7 @@ secret/state after revoking server-side.
 ### Upgrade paths
 
 - Server: use the standard Docker Compose/Portainer migration job; it runs
-  migrations through the current schema (035–052 on this branch) and then
+  migrations through the current schema (035–053 on this branch) and then
   starts the app only after readiness. Verify `/healthz`, `/readyz`, agent
   auth, and a scheduled/manual inventory request.
 - Linux agent: install newer DEB/RPM or re-run `install.sh`/`mirv-agent

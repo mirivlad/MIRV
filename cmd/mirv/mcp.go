@@ -217,7 +217,8 @@ type mcpInventoryTargets struct {
 	Offset int    `json:"offset,omitempty"`
 }
 type mcpExpiringSoftware struct {
-	OrgID string `json:"org_id"`
+	OrgID  string `json:"org_id"`
+	Offset int    `json:"offset,omitempty" jsonschema:"Pagination offset, page size 100"`
 }
 type mcpAssetLinks struct {
 	OrgID  string `json:"org_id"`
@@ -460,7 +461,7 @@ func (s *identity) mcpServer(write bool) *mcp.Server {
 	mcpAdd[mcpInventoryID](s, server, "list_asset_history", "inventory.history", "Read authorized historical snapshots and lifecycle events; page size 100.", false)
 	mcpAdd[mcpInventoryID](s, server, "list_asset_components", "inventory.components", "List installed components of a host.", false)
 	mcpAdd[mcpInventoryTargets](s, server, "list_asset_targets", "inventory.targets", "List active physical host candidates in the same authorized organization for installing or moving a component; page size 100.", false)
-	mcpAdd[mcpExpiringSoftware](s, server, "list_expiring_software", "inventory.expiring", "List retained active software cards in one authorized organization whose license is expired or expires within 30 days.", false)
+	mcpAdd[mcpExpiringSoftware](s, server, "list_expiring_software", "inventory.expiring", "List retained active software cards in one authorized organization whose license is expired or expires within 30 days, ordered by expiry then ID; page size 100.", false)
 	mcpAdd[mcpStockList](s, server, "list_stock", "inventory.stock", "Search quantitative stock, optionally low balances.", false)
 	mcpAdd[mcpAssetLinks](s, server, "list_asset_links", "inventory.links", "List authorized software/device and Runbook links with optional kind and query filters. Vault links are not exposed.", false)
 	mcpAdd[mcpAssetLinks](s, server, "list_asset_link_targets", "inventory.link_targets", "Search linkable active assets or accessible Runbooks with optional kind and query filters. Vault links are not exposed.", false)

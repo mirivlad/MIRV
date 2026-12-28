@@ -127,6 +127,31 @@ soft_detail=call(r,"get_asset",{"org_id":a,"id":soft_id})
 assert soft_detail["software_version"]=="1.0" and soft_detail["license_type"]=="subscription" and soft_detail["license_seats"]==10 and soft_detail["license_until"]==license_until
 assert [x["id"] for x in call(r,"list_expiring_software",{"org_id":a})]==[soft_id]
 call(r,"list_expiring_software",{"org_id":b},True)
+# Shared REST/MCP expiring software service: stable ordered pagination over 100 rows.
+lic_org=org("MCP license pagination","mcp-license-org")
+lictok=api("/integrations/tokens",body={"scope_mode":"include","org_ids":[lic_org],"outside":False,"label":"license pagination","can_write":True,"days":1})
+init(lictok["token"]);lt=lictok["token"]
+license_rows=[]
+for i in range(105):
+    until=(datetime.date.today()+datetime.timedelta(days=1+(i%29))).isoformat()
+    made=call(lt,"write_asset",{"org_id":lic_org,"action":"create","version":0,"request_key":f"mcp-license-page-{i}","fields":{"name":f"License {i:03d}","kind":"software","license_until":until}})
+    license_rows.append((until,made["id"]))
+expected_order=sorted(license_rows)
+page1=call(lt,"list_expiring_software",{"org_id":lic_org})
+page2=call(lt,"list_expiring_software",{"org_id":lic_org,"offset":100})
+assert len(page1)==100 and len(page2)==5
+assert [(x["license_until"],x["id"]) for x in page1]==expected_order[:100]
+assert [(x["license_until"],x["id"]) for x in page2]==expected_order[100:]
+assert call(lt,"list_expiring_software",{"org_id":lic_org,"offset":100})==page2
+assert call(lt,"list_expiring_software",{"org_id":lic_org,"offset":200})==[]
+call(lt,"list_expiring_software",{"org_id":lic_org,"offset":-1},True)
+call(r,"list_expiring_software",{"org_id":lic_org},True)
+rest_expiring=api("/inventory/software/expiring")
+assert len(rest_expiring)==100
+assert [(x["license_until"],x["id"]) for x in rest_expiring]==sorted((x["license_until"],x["id"]) for x in rest_expiring)
+assert {x["id"] for x in rest_expiring}.issubset({x[1] for x in license_rows}|{soft_id})
+api("/integrations/tokens/"+lictok["credential"]["id"]+"/revoke",body={})
+rpc(lt,"tools/list",status=401)
 # Component composition: targets, install, components, move out and dispose.
 host=call(w,"write_asset",{"org_id":a,"action":"create","version":0,"request_key":"mcp-comp-host","fields":{"name":"MCP composition host","kind":"pc","allocation":"service","manufacturer":"HostCo"}})
 host_id=host["id"]
@@ -379,7 +404,7 @@ api("/organizations/"+a+"/change",body={"action":"archive"})
 rpc(w,"tools/list",status=401)
 api("/organizations/"+a+"/change",body={"action":"restore"})
 rpc(w,"tools/list",status=401)
-for o in (a,b,conflict_org):
+for o in (a,b,conflict_org,lic_org):
     api("/organizations/"+o+"/change",body={"action":"archive"})
     impact=api("/runbooks/purge-impact?id="+o)
     api("/organizations/"+o+"/purge",body={"mode":"delete","confirmation":o,"snapshot":impact["snapshot"]})

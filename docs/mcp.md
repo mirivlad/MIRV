@@ -83,7 +83,8 @@ warehouse/reserve, offset), `get_asset` (card configuration, composition and
 software fields, directory labels and conflict flags), `list_asset_history`
 (change history with snapshot payloads, lifecycle events and actor_type),
 `list_asset_components`, `list_asset_targets` (query, offset; same-organization
-physical host candidates for component install/move), `list_expiring_software`,
+physical host candidates for component install/move), `list_expiring_software`
+(offset; results ordered by expiry date then asset ID, page size 100),
 `list_stock` (query, low, archived, offset), `get_stock` (view:
 detail/lots/history), `list_asset_links` (kind, query, offset) and
 `list_asset_link_targets` (kind asset/runbook, query, offset; Vault excluded).
@@ -107,12 +108,29 @@ Both source and destination must be explicitly allowed by the credential for
 cross-organization operations, in addition to live user rights. Link candidate
 search and link mutations require a live editor/admin/owner role in the source
 organization. History is pre-filtered by credential scope before paging. All
-calls use the same
-validated database services and are audited. No Vault secret values or Vault
-links are exposed. Bulk CSV/XLSX import/export remains the REST Inventory
-operation, and private unassigned custody is excluded from MCP. Agent tools
-cover discovered-device conflicts, discrepancies and composition/stock
-suggestions through the same Inventory services.
+calls use the same validated database services and are audited. `expiring_software`
+is a shared service: the REST endpoint uses its compatible one-argument wrapper
+and the MCP tool supplies the explicit organization UUID and offset. No Vault
+secret values or Vault links are exposed. Agent tools cover discovered-device
+conflicts, discrepancies and composition/stock suggestions through the same
+Inventory services.
+
+Known incomplete parity limitations (deliberately not implemented over MCP
+without separate approval):
+
+- **CSV/XLSX import and export** remain REST-only. They carry binary/base64
+  spreadsheet files with a validated preview/rollback transaction, formula and
+  size checks; keeping them on the REST exchange endpoints avoids duplicating
+  that transport and spreadsheet parser in the MCP adapter.
+- **Private detached custody** (`unassigned` listing and the `assign` action)
+  is excluded. MCP credentials are scoped to explicit authorized organizations
+  and current membership; an unassigned card has no organization and belongs
+  only to its personal custodian, so exposing or assigning it would require a
+  separate non-organization credential model.
+- **Vault links** (`kind=vault` in links, link targets and link writes) are
+  excluded entirely, including labels. MCP must not expose Vault metadata or
+  secret values; Vault relationships remain available only through the UI/REST
+  contract described in `docs/inventory.md`.
 
 ## Agent tools (035–051)
 

@@ -3,23 +3,32 @@
 -- link candidate search and pre-pagination link filters. Private detached
 -- custody remains outside the organization-scoped MCP contract.
 
-CREATE OR REPLACE FUNCTION mirv_inv.expiring_software(p_token bytea,p_org uuid) RETURNS jsonb
+CREATE OR REPLACE FUNCTION mirv_inv.expiring_software(p_token bytea,p_org uuid,p_offset integer) RETURNS jsonb
  LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
  DECLARE actor uuid;
  BEGIN
  SELECT id INTO actor FROM mirv_auth.session_user(p_token);
  IF actor IS NULL OR (p_org IS NOT NULL AND mirv_dir.org_role(actor,p_org) IS NULL) THEN RAISE EXCEPTION 'forbidden' USING ERRCODE='42501'; END IF;
+ IF p_offset IS NULL OR p_offset NOT BETWEEN 0 AND 100000 THEN RAISE EXCEPTION 'invalid input' USING ERRCODE='22023'; END IF;
  RETURN (SELECT coalesce(jsonb_agg(to_jsonb(x) ORDER BY x.license_until,x.id),'[]'::jsonb) FROM (
  SELECT a.id,a.org_id,a.name,a.license_until FROM mirv_inv.assets a
  WHERE a.kind='software' AND a.disposition='retained' AND a.archived_at IS NULL
  AND a.license_until<=CURRENT_DATE+30
  AND (p_org IS NULL OR a.org_id=p_org)
  AND mirv_inv.role_for(actor,a.org_id,a.custodian_id) IS NOT NULL
- ORDER BY a.license_until,a.id LIMIT 100
+ ORDER BY a.license_until,a.id LIMIT 100 OFFSET p_offset
  ) x);
  END
 $$;
-REVOKE ALL ON FUNCTION mirv_inv.expiring_software(bytea,uuid) FROM PUBLIC,mirv_runtime;
+REVOKE ALL ON FUNCTION mirv_inv.expiring_software(bytea,uuid,integer) FROM PUBLIC,mirv_runtime;
+CREATE OR REPLACE FUNCTION mirv_inv.expiring_software(p_token bytea) RETURNS jsonb
+ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+ BEGIN
+ RETURN mirv_inv.expiring_software(p_token,NULL::uuid,0);
+ END
+$$;
+REVOKE ALL ON FUNCTION mirv_inv.expiring_software(bytea) FROM PUBLIC,mirv_runtime;
+GRANT EXECUTE ON FUNCTION mirv_inv.expiring_software(bytea) TO mirv_runtime;
 
 CREATE OR REPLACE FUNCTION mirv_inv.integration_call(p_hash bytea,p_action text,p_args jsonb) RETURNS jsonb
  LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
@@ -67,7 +76,7 @@ CREATE OR REPLACE FUNCTION mirv_inv.integration_call(p_hash bytea,p_action text,
   ) x;
  ELSIF p_action='inventory.components' THEN result:=mirv_inv.related(temporary,obj_id,false,'',offset_value);
  ELSIF p_action='inventory.targets' THEN result:=mirv_inv.related(temporary,obj_id,true,coalesce(p_args->>'q',''),offset_value);
- ELSIF p_action='inventory.expiring' THEN result:=mirv_inv.expiring_software(temporary,org);
+ ELSIF p_action='inventory.expiring' THEN result:=mirv_inv.expiring_software(temporary,org,offset_value);
  ELSIF p_action='inventory.stock' THEN result:=mirv_inv.stock_read(temporary,org,false,coalesce((p_args->>'archived')::boolean,false),coalesce(p_args->>'q',''),offset_value,coalesce((p_args->>'low')::boolean,false));
  ELSIF p_action='inventory.stock_detail' THEN
   view_name:=coalesce(p_args->>'view','detail');

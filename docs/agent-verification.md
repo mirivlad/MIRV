@@ -76,7 +76,7 @@ cross-compile, matching CI):
   artifact sync/manifest validation without signatures, update request
   validation/coalescing/authorization, ACL/cross-tenant negatives, snapshot
   history/retention, restore of nonempty agent data, upgrades from published
-  releases (e.g. `v0.4.0-rc.2` schema 34 to current schema 51) and browser UX
+  releases (e.g. `v0.4.0-rc.2` schema 34 to current schema 52) and browser UX
   (`web/agents-smoke.mjs`, Chromium/Firefox in CI).
 
 ### 3. Installers, release catalog and unsigned update E2E

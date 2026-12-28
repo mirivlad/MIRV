@@ -68,29 +68,51 @@ References:
 - https://github.com/modelcontextprotocol/go-sdk
 - https://modelcontextprotocol.io/specification/
 
-## Inventory tools (033)
+## Inventory tools (033–052)
 
-Inventory tools require an explicit organization UUID from list_organizations.
-Read-only tools: list_assets (query, kind, allocation, archived, offset),
-get_asset, list_asset_history, list_asset_components, list_stock (query, low,
-archived, offset), get_stock (view: detail/lots/history). Write tools:
-write_asset (create/update/archive/restore), asset_lifecycle
-(move/dispose/transfer), write_stock (create/update/receive/consume/return/move/
-adjust/extract/dispose/archive/restore). The write tools accept current
-versions, request_key and the same fields as the corresponding Inventory REST
-operation. Quantity and other stock fields are strings. For lifecycle fields,
-use the JSON types in docs/inventory.md. Private detached custody cannot be
-accessed or assigned via MCP. Both source and destination must be explicitly
-allowed by the credential for cross-organization operations, in addition to
-live user rights. History is pre-filtered by credential scope before paging.
-All calls use the same validated database services and are audited. No Vault
-secret values are exposed.
+Inventory tools require an explicit organization UUID from `list_organizations`.
+The credential must have read/write scope for mutation tools; read-only
+credentials receive only the read catalog. A missing write tool in an external
+client is usually a read-only token or missing organization scope, not an
+absent server implementation. Token organization scope and current live
+membership/role are checked server-side on every call. Private detached custody
+(`unassigned`) cannot be accessed or assigned via MCP.
 
-Migration 034 adds list_asset_links and write_asset_link. They accept explicit
-org_id and id plus version, target_id, target_version (for software/device),
-kind asset/runbook, action add/remove, and request_key for mutation. Both source
-and target scope must allow access; standalone Runbooks require outside scope.
-Vault links (even labels) are deliberately excluded from MCP.
+Read-only tools: `list_assets` (query, kind, allocation, archived, stock for
+warehouse/reserve, offset), `get_asset` (card configuration, composition and
+software fields, directory labels and conflict flags), `list_asset_history`
+(change history with snapshot payloads, lifecycle events and actor_type),
+`list_asset_components`, `list_asset_targets` (query, offset; same-organization
+physical host candidates for component install/move), `list_expiring_software`,
+`list_stock` (query, low, archived, offset), `get_stock` (view:
+detail/lots/history), `list_asset_links` (kind, query, offset) and
+`list_asset_link_targets` (kind asset/runbook, query, offset; Vault excluded).
+
+Write tools: `write_asset` (create/update/archive/restore),
+`asset_lifecycle` (move/dispose/transfer), `write_stock` (create/update/receive/
+consume/return/move/adjust/extract/dispose/archive/restore) and
+`write_asset_link` (add/remove software/device or Runbook links). Write tools
+accept current versions, request_key and the same fields as the corresponding
+Inventory REST operation. Quantity and other stock fields are strings.
+`write_asset` update is a complete replacement of editable fields, including
+manufacturer, component_type and software fields; omitted optional values reset
+to defaults/empty and null clears nullable dates/references. Current cards
+expose `serial_conflict` and `inventory_conflict`; resolve an identifier
+conflict by updating the card with a unique or empty identifier (the service
+rechecks the whole identity group, rejects duplicates and clears flags
+atomically). Duplicate serial and inventory-number errors are returned
+explicitly. For lifecycle fields, use the JSON types in `docs/inventory.md`.
+
+Both source and destination must be explicitly allowed by the credential for
+cross-organization operations, in addition to live user rights. Link candidate
+search and link mutations require a live editor/admin/owner role in the source
+organization. History is pre-filtered by credential scope before paging. All
+calls use the same
+validated database services and are audited. No Vault secret values or Vault
+links are exposed. Bulk CSV/XLSX import/export remains the REST Inventory
+operation, and private unassigned custody is excluded from MCP. Agent tools
+cover discovered-device conflicts, discrepancies and composition/stock
+suggestions through the same Inventory services.
 
 ## Agent tools (035–051)
 
@@ -118,5 +140,5 @@ retained for API compatibility but does not prune snapshot history (owner
 decision 25.12: history is permanent for the agent record). All calls are
 audited through the integration audit without secrets.
 
-The tool catalog has 24 read tools and 44 tools with a writable credential
-(20 write tools).
+The tool catalog has 28 read tools and 49 tools with a writable credential
+(21 write tools).

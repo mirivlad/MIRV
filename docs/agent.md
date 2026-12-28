@@ -1255,7 +1255,7 @@ Core tables and invariants:
   no longer deletes snapshot history.
 - `artifact_releases(version, artifact, os, arch, sha256, size_bytes,
   min_version, manifest_sha256, published_at, PRIMARY KEY (version, artifact))`
-  loaded from the embedded unsigned manifest (schema 51); no publisher key.
+  loaded from the embedded unsigned manifest (migration 051); no publisher key.
 
 Roles, RLS and SECURITY DEFINER:
 

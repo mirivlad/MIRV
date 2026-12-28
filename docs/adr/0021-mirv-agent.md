@@ -2,9 +2,10 @@
 
 Status: accepted by the owner and implemented through TMS stages #216–#225;
 TMS #300 revised 27.12.2026 removes mandatory publisher signing and makes the
-configured MIRV server the trust source (current branch schema 51, including
-the `mirv_agent` foundation 035–048, Inventory identity 049–050 and unsigned
-artifact catalog migration 051). This ADR supersedes the Agent direction in
+configured MIRV server the trust source (current branch schema 52, including
+the `mirv_agent` foundation 035–048, Inventory identity 049–050, unsigned
+artifact catalog migration 051 and Inventory MCP parity migration 052). This
+ADR supersedes the Agent direction in
 ADR 0009, including the former remote activation and MirvMon integration
 direction. No 0.5.0 release has been published; release publication remains an
 explicit owner gate. Related tasks: #213, #215, #216–#225, #300.
@@ -273,7 +274,7 @@ risk in exchange for no publisher key infrastructure.
   installation/operations/recovery in
   [docs/agent-operations.md](../agent-operations.md), and validated examples
   in [`agent/examples/`](../../agent/examples/README.md).
-- Automated coverage includes migration upgrade/restore (through schema 51),
+- Automated coverage includes migration upgrade/restore (through schema 52),
   ACL/cross-tenant negatives, offline queue/retry/dedup, matching/conflicts,
   unsigned update/rollback and full install/update path, Linux
   installer/package/script install-upgrade-uninstall and MirvMon

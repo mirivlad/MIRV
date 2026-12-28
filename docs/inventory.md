@@ -239,12 +239,17 @@ one invalid row rolls back the entire import. Exact commit replay returns the
 original count, changed contents under the same key conflict. Readers may
 export, but only editors/admins/owners may import.
 
-## MCP Inventory (033)
+## MCP Inventory (033–052)
 
 See [MCP tools](mcp.md). Explicit organization's token scope is checked before
 using shared Inventory services; private custody is not exposed. Both
 organizations are checked for transfers and historical scopes are filtered
-before paging.
+before paging. Migration 052 completes read parity with the Inventory UI/API:
+warehouse/reserve stock filtering, component target candidates, expiring
+software, link candidate search and pre-pagination link filters; it also adds
+`actor_type` to MCP history snapshots and explicit duplicate identifier errors.
+Identity conflict flags are visible through cards and resolved through the same
+card update path.
 
 ## Related records (034)
 

@@ -9,10 +9,20 @@ in TMS #300 and PR #10 checks.
 Status: implementation and automated checks are complete for the revised
 architecture. The configured MIRV server is the trust source for installation
 and updates; publisher signing, embedded keys, key rotation and GitHub Actions
-signing secrets are not used. No 0.5.0 tag, image or GitHub release has been
-published; publication is an explicit owner gate and branch pushes never
-publish releases. The current branch schema is 51 (agent foundation 035–048,
-Inventory identity 049–050, unsigned artifact catalog migration 051).
+signing secrets are not used. `v0.5.0` was published on 27.12.2026 (tag
+`v0.5.0`, schema 51); future release publication remains an explicit owner
+gate and branch pushes never publish releases. The current `main` branch is
+schema 53 (agent foundation 035–048, Inventory identity 049–050, unsigned
+artifact catalog migration 051, Inventory MCP parity 052 and Runbooks MCP
+parity 053) and is prepared for `v0.5.1`.
+
+Post-0.5.0 work on `main` (TMS #316–#318, #226, #351) adds Inventory/Stock/
+Runbooks MCP parity, Runbook attachment deletion UI, an explicit validated
+`min_version` in release builds (`0.5.0` for `v0.5.1`, so installed `0.5.0`
+agents can self-update), and a permanent upgrade regression from published
+`v0.5.0` (schema 51) to schema 53 with populated Inventory, stock, Runbooks
+attachments and agent data, repeated migration, app restart and MCP reads.
+No new services, protocol changes or table/data rewrites are introduced.
 
 ## Requirement checklist and verdict (revised TMS #300)
 
@@ -25,7 +35,7 @@ Inventory identity 049–050, unsigned artifact catalog migration 051).
 | No new complex architecture or command modes | Pass | Reused existing build/packaging scripts, embedded catalog, request/update state machine and watcher; removed code rather than adding infrastructure; migration 051 only simplifies artifact metadata. |
 | Update ADR and documentation | Pass | Updated `docs/adr/0021-mirv-agent.md`, `docs/agent.md`, `docs/agent-operations.md` (incl. compatibility/limitations), `agent/README.md`, `docs/architecture.md`, `docs/deployment.md`, `docs/mcp.md`, `README.md`, UI text `web/src/AgentKeys.tsx`. |
 | Compatibility with existing agents and explicit limitations documented/tested | Pass | Existing config/agent_id/credentials preserved by installer/update e2e and schema migration 051; limitations for earlier signed-build agents, old bootstrap signing fields and old update payloads documented in `docs/agent-operations.md`; migration 051 preserves agent/credential/snapshot/Inventory data and re-syncs unsigned catalog. |
-| Test full build/serve/install/update path without keys and negative scenarios; self-review and CI exact SHA | Pass locally; CI tracked in TMS #300 | Local: `go test ./...` (agent), `go test ./cmd/mirv`, `tests/agent-unsigned-upgrade-smoke.sh`, `tests/agent-release-smoke.sh`, `tests/agent-installer-smoke.sh`, `tests/compose-smoke.sh`, `tests/org-upgrade-smoke.sh` (v0.4.0-rc.2). Negative malformed manifest/checksum, mismatched exact-image manifest, update/hash/platform/version/rollback unit and installer e2e coverage. CI job `agent-release` plus full matrix runs on PR #10. |
+| Test full build/serve/install/update path without keys and negative scenarios; self-review and CI exact SHA | Pass locally; CI tracked in TMS #300 | Local: `go test ./...` (agent), `go test ./cmd/mirv`, `tests/agent-unsigned-upgrade-smoke.sh`, `tests/agent-release-smoke.sh`, `tests/agent-installer-smoke.sh`, `tests/compose-smoke.sh`, `tests/org-upgrade-smoke.sh` (v0.4.0-rc.2 and v0.5.0). Negative malformed manifest/checksum, mismatched exact-image manifest, update/hash/platform/version/rollback unit and installer e2e coverage. CI job `agent-release` plus full matrix runs on PR #10. |
 
 ## Verification matrix and evidence
 
@@ -76,8 +86,10 @@ cross-compile, matching CI):
   artifact sync/manifest validation without signatures, update request
   validation/coalescing/authorization, ACL/cross-tenant negatives, snapshot
   history/retention, restore of nonempty agent data, upgrades from published
-  releases (e.g. `v0.4.0-rc.2` schema 34 to current schema 53) and browser UX
-  (`web/agents-smoke.mjs`, Chromium/Firefox in CI).
+  releases (e.g. `v0.4.0-rc.2` schema 34 to current schema 53 and `v0.5.0`
+  schema 51 to 53 with populated Inventory/stock/Runbooks attachments/agent
+  data, repeated migration, restart and MCP reads in CI and release workflow)
+  and browser UX (`web/agents-smoke.mjs`, Chromium/Firefox in CI).
 
 ### 3. Installers, release catalog and unsigned update E2E
 
@@ -93,24 +105,33 @@ cross-compile, matching CI):
   e2e from configured server (artifact download/hash, service restart,
   `update-state.json` succeeded, `.previous` 0.5.0, config/credential/agent_id
   preserved) plus negative update e2e with mismatched artifact digest
-  (`failed/checksum_mismatch`, installed 0.5.0 kept, no `.previous`).
+  (`failed/checksum_mismatch`, installed 0.5.0 kept, no `.previous`) and an
+  incompatible `min_version=0.5.1` manifest (`failed/min_version_not_met`, no
+  artifact download, installed 0.5.0 kept, no `.previous`).
 - `tests/agent-release-smoke.sh` (new CI `agent-release`): static workflow
   guardrails (manual `workflow_dispatch` only, no signing secret/key/
-  `mirv-agentsign`), builds all 11 artifacts and unsigned catalog without
-  keys, checks exact manifest fields (no `key_id`/`signature`), builds the
+  `mirv-agentsign`, explicit `min_version` input and `--min-version` flag),
+  rejects missing/malformed/newer `min_version` values before building,
+  builds all 11 `v0.5.1` artifacts with `min_version=0.5.0` and unsigned
+  catalog without keys, checks exact manifest fields/version metadata (no
+  `key_id`/`signature`), builds the
   server image from the staged catalog, verifies the exact image serves the
   exact manifest, all artifacts, and unsigned
   scripts; rejects a mismatched manifest for the same image; installs the
   exact built release artifact from a fake configured server and verifies
   enrollment/first snapshot/config ownership/version. No release or
-  production secret is touched.
+  production secret is touched. Negative unit/e2e coverage for incompatible
+  `min_version`, downgrade refusal and rollback is retained.
 
 ### 4. Compatibility and principal limitations
 
 - Existing registered agents, credentials, config, schedules and snapshot
   history are preserved; new installer/update preserves `config.json`,
-  `agent_id` and credentials (tested in update e2e). Normal inventory/config/
-  diagnostics APIs are unchanged.
+  `agent_id` and credentials (tested in update e2e including `0.5.0 -> 0.5.1`).
+  Normal inventory/config/diagnostics APIs are unchanged. `v0.5.1` release
+  manifests declare `min_version=0.5.0`; agents below the declared minimum are
+  still rejected with `min_version_not_met`, and downgrade/rollback negatives
+  remain covered by manager/apply tests.
 - Earlier signed-build agents still require Ed25519 signatures from removed
   embedded keys; they cannot consume the unsigned catalog for self-update or
   new installer verification. They must be manually upgraded/reinstalled with
@@ -146,11 +167,12 @@ but remain post-release owner practical tests:
    checks; install both real products on a target host as a post-release test.
 5. **PowerShell** if `pwsh` is unavailable: syntax/selector check is skipped
    locally when missing and runs in CI when available.
-6. **Release publication**: owner must approve publication; the manual release
-   workflow builds/verifies the unsigned catalog/image and requires no signing
-   keys or secrets. No merge, release, tag, image publication or production
-   change is performed by this task. Repository default catalog remains empty
-   and fail-closed; branch pushes never publish.
+6. **Release publication**: `v0.5.0` was published on 27.12.2026; owner must
+   approve future publication (`v0.5.1` is not published yet); the manual
+   release workflow builds/verifies the unsigned catalog/image and requires no
+   signing keys or secrets. Repository default catalog remains empty and
+   fail-closed; branch pushes never publish. The release workflow requires the
+   explicit `min_version` input for `publish`.
 7. **Real external network/TLS/proxy conditions**: unit tests cover TLS
    enforcement/redirects/timeouts/proxy/user-agent and local Compose covers DB
    outage recovery; real customer reverse-proxy/PKI/proxy path remains a
@@ -167,8 +189,9 @@ node tests/mirv-agent-schema-smoke.mjs
 node tests/agent-prototype-smoke.mjs
 ./tests/agent-installer-smoke.sh   # unsigned install/update/rollback/coexistence e2e
 ./tests/agent-unsigned-upgrade-smoke.sh # migration 051 compatibility/unsigned catalog
-./tests/agent-release-smoke.sh     # 11-artifact build, exact image serve/install, negatives
+./tests/agent-release-smoke.sh     # 11-artifact v0.5.1/min_version=0.5.0 build, exact image serve/install, negatives
 ./tests/compose-smoke.sh           # schema/agent/matching/restore/upgrade/browser smoke
+MIRV_UPGRADE_FROM=v0.5.0 ./tests/org-upgrade-smoke.sh # filled v0.5.0 schema 51->53 regression
 ```
 
 CI on PR #10 (branch `agent-0.5-control`) runs:
@@ -178,6 +201,8 @@ agent tests (Go 1.26.12 and 1.20.14 with cross-test compilation and modern
 vulnerability scan), reproducible builds for all four artifacts, installer
 packaging/unsigned update/Linux container e2e, and release build/exact image
 serving/install smoke (`agent-release`). CI result for the final commit is
-tracked in TMS #300/PR #10; task #225 remains a stage record and no release
-is published until all required checks are green and the owner approves release
+tracked in TMS #300/PR #10; task #225 remains a stage record. Current `main`
+and v0.5.1 PR CI additionally run the `v0.5.0` upgrade regression and the
+explicit `min_version=0.5.0` release manifest checks; no release is published
+until all required checks are green and the owner approves publication
 separately.

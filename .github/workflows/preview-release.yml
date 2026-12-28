@@ -14,6 +14,10 @@ on:
           - repair-latest
         default: publish
         required: true
+      min_version:
+        description: 'Minimum compatible installed agent version for publish (for example 0.5.0 for v0.5.1; ignored for repair-latest)'
+        type: string
+        required: false
 permissions:
   contents: write
   packages: write
@@ -28,6 +32,7 @@ jobs:
     env:
       TAG: ${{ inputs.version }}
       OPERATION: ${{ inputs.operation }}
+      MIN_VERSION: ${{ inputs.min_version }}
       IMAGE_REPO: ghcr.io/mirivlad/mirv
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -45,6 +50,20 @@ jobs:
           [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]
           if [[ "$OPERATION" == publish ]]; then
             [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$ ]]
+            [[ -n "$MIN_VERSION" ]] || { echo "min_version is required for publish" >&2; exit 1; }
+            python3 - "$MIN_VERSION" "${TAG#v}" <<'PY' || { echo "invalid min_version or minimum exceeds release version" >&2; exit 1; }
+          import re, sys
+          pattern = re.compile(r'^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-rc\.([1-9][0-9]*))?$')
+          def key(value):
+              match = pattern.fullmatch(value)
+              if not match:
+                  raise SystemExit(1)
+              rc = match.group(4)
+              return (int(match.group(1)), int(match.group(2)), int(match.group(3)),
+                      1 if rc is None else 0, int(rc) if rc else 0)
+          if key(sys.argv[1]) > key(sys.argv[2]):
+              raise SystemExit(1)
+          PY
             sha="$GITHUB_SHA"
             test "$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" | jq --arg ref "refs/tags/$TAG" '[.[] | select(.ref==$ref)] | length')" = 0
           else
@@ -65,6 +84,7 @@ jobs:
           mkdir -p .work/release
           ./agent/packaging/release/build-release.sh \
             --version "${TAG#v}" \
+            --min-version "$MIN_VERSION" \
             --commit "$RELEASE_SHA" \
             --output .work/release/agent \
             --context .work/release/context
@@ -98,6 +118,8 @@ jobs:
           MIRV_UPGRADE_FROM=v0.2.2 MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/org-upgrade-smoke.sh
           MIRV_UPGRADE_FROM=v0.3.0-rc.1 MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/org-upgrade-smoke.sh
           MIRV_UPGRADE_FROM=v0.3.0 MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/org-upgrade-smoke.sh
+          MIRV_UPGRADE_FROM=v0.4.0-rc.2 MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/org-upgrade-smoke.sh
+          MIRV_UPGRADE_FROM=v0.5.0 MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/org-upgrade-smoke.sh
       - name: Publish image
         if: inputs.operation == 'publish'
         env:

@@ -36,9 +36,11 @@ if "workflow_dispatch:" not in on or "\n  push:" in on or "\n  pull_request:" in
 for forbidden in ("AGENT_SIGNING_KEY", "AGENT_KEY_ID", "key-id", "private-key", "keygen", "mirv-agentsign", "keyring"):
     if forbidden in w:
         raise SystemExit(f"release workflow still references publisher signing: {forbidden}")
-for needle in ("build-release.sh", "MIRV_EXPECT_AGENT_MANIFEST", "PUBLISHED_DIGEST", "IMAGE_ID", "gh release create"):
+for needle in ("build-release.sh", "MIRV_EXPECT_AGENT_MANIFEST", "PUBLISHED_DIGEST", "IMAGE_ID", "gh release create", "--min-version", "min_version", "MIN_VERSION"):
     if needle not in w:
         raise SystemExit(f"release workflow missing {needle}")
+if "min_version=${min_version:-" in Path("agent/packaging/release/build-release.sh").read_text():
+    raise SystemExit("build-release.sh still silently defaults min_version to version")
 for name in ("cmd/mirv/agent_artifacts/install.sh", "cmd/mirv/agent_artifacts/install.ps1"):
     text = Path(name).read_text()
     for forbidden in ("MIRV_AGENT_TRUSTED_KEYS", "Verify-ManifestRelease", "Verify-Ed25519", "key_id", "signature"):
@@ -51,8 +53,24 @@ if Path("agent/cmd/mirv-agentsign").exists():
 PY
 pass "static release workflow and unsigned installer guardrails"
 
-# Full path: build all 11 artifacts, catalog and staged server context.
-./agent/packaging/release/build-release.sh --version 0.5.0 --commit "$sha" \
+# Explicit validated minimum: missing, malformed and too-new values fail early.
+if ./agent/packaging/release/build-release.sh --version 0.5.1 --commit "$sha" \
+  --output "$repo/$work/missing-min" >/dev/null 2>&1; then
+  fail "build accepted missing --min-version"
+fi
+if ./agent/packaging/release/build-release.sh --version 0.5.1 --min-version bad --commit "$sha" \
+  --output "$repo/$work/bad-min" >/dev/null 2>&1; then
+  fail "build accepted malformed --min-version"
+fi
+if ./agent/packaging/release/build-release.sh --version 0.5.1 --min-version 0.5.2 --commit "$sha" \
+  --output "$repo/$work/too-new-min" >/dev/null 2>&1; then
+  fail "build accepted min_version newer than release"
+fi
+[ ! -e "$repo/$work/missing-min" ] && [ ! -e "$repo/$work/bad-min" ] && [ ! -e "$repo/$work/too-new-min" ] || fail "rejected build created output"
+pass "invalid minimum versions rejected before build"
+
+# Full path: build all 11 v0.5.1 artifacts, catalog and staged server context.
+./agent/packaging/release/build-release.sh --version 0.5.1 --min-version 0.5.0 --commit "$sha" \
   --output "$repo/$work/release" --context "$repo/$work/context" \
   --published-at 2026-01-01T00:00:00Z
 python3 - "$repo/$work/release/manifest.json" <<'PY' || fail "unexpected artifact catalog"
@@ -62,10 +80,10 @@ names = {r["artifact"] for r in m["releases"]}
 expected = {
     "mirv-agent-linux-amd64", "mirv-agent-linux-arm64",
     "mirv-agent-windows-amd64.exe", "mirv-agent-windows-legacy-amd64.exe",
-    "mirv-agent_0.5.0_amd64.deb", "mirv-agent_0.5.0_arm64.deb",
-    "mirv-agent-0.5.0-1.x86_64.rpm", "mirv-agent-0.5.0-1.aarch64.rpm",
-    "mirv-agent-setup-0.5.0-x64.exe", "mirv-agent-0.5.0-x64.msi",
-    "mirv-agent-0.5.0-legacy-x64.msi",
+    "mirv-agent_0.5.1_amd64.deb", "mirv-agent_0.5.1_arm64.deb",
+    "mirv-agent-0.5.1-1.x86_64.rpm", "mirv-agent-0.5.1-1.aarch64.rpm",
+    "mirv-agent-setup-0.5.1-x64.exe", "mirv-agent-0.5.1-x64.msi",
+    "mirv-agent-0.5.1-legacy-x64.msi",
 }
 fields = {"version", "artifact", "os", "arch", "sha256", "size", "min_version", "published_at"}
 if m.get("schema_version") != 1 or len(m["releases"]) != 11 or names != expected:
@@ -73,12 +91,16 @@ if m.get("schema_version") != 1 or len(m["releases"]) != 11 or names != expected
 for release in m["releases"]:
     if set(release) != fields:
         raise SystemExit(f"unexpected release fields: {sorted(release)}")
+    if release["version"] != "0.5.1" or release["min_version"] != "0.5.0":
+        raise SystemExit(f"unexpected version metadata: {release}")
+    if release["published_at"] != "2026-01-01T00:00:00Z":
+        raise SystemExit(f"unexpected published_at: {release}")
 PY
 [ ! -e "$repo/$work/context/.work" ] || fail "build context includes .work"
-pass "all 11 artifacts built and catalog staged without publisher keys"
+pass "all 11 v0.5.1 artifacts built with min_version 0.5.0 and staged without publisher keys"
 
 # Build the server image from the staged exact catalog and verify it serves it.
-tag="v0.5.0"
+tag="v0.5.1"
 docker build --build-arg VERSION="$tag" --build-arg COMMIT="$sha" \
   --build-arg BUILT_AT=2026-01-01T00:00:00Z \
   --label "org.opencontainers.image.source=https://github.com/mirivlad/MIRV" \
@@ -128,7 +150,7 @@ for i in $(seq 1 60); do
 done
 echo "$STATE" | grep -q '"enroll": 1'
 echo "$STATE" | grep -q '"snapshots": 1'
-[ "$(/opt/mirv-agent/mirv-agent version | awk '{print $1}')" = "0.5.0" ]
+[ "$(/opt/mirv-agent/mirv-agent version | awk '{print $1}')" = "0.5.1" ]
 [ "$(stat -c %a /etc/mirv-agent/config.json)" = 600 ]
 [ "$(stat -c %U /etc/mirv-agent/config.json)" = mirv-agent ]
 ps -eo user:20,args | grep -Eq '^mirv-agent +/opt/mirv-agent/mirv-agent run'

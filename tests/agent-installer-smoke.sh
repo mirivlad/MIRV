@@ -186,6 +186,12 @@ bad_update_manifest = os.path.join(bad_update, "manifest.json")
 bad_update_data = json.load(open(bad_update_manifest, encoding="utf-8"))
 bad_update_data["releases"][1]["sha256"] = "0" * 64
 json.dump(bad_update_data, open(bad_update_manifest, "w", encoding="utf-8"), separators=(",", ":"))
+min_update = os.path.join(work, "artifacts-update-min")
+shutil.copytree(update, min_update)
+min_update_manifest = os.path.join(min_update, "manifest.json")
+min_update_data = json.load(open(min_update_manifest, encoding="utf-8"))
+min_update_data["releases"][1]["min_version"] = "0.5.1"
+json.dump(min_update_data, open(min_update_manifest, "w", encoding="utf-8"), separators=(",", ":"))
 PYTEST
 
 cp cmd/mirv/agent_artifacts/install.sh "$repo/$work/e2e/install-test.sh"
@@ -425,6 +431,49 @@ if ! docker run --rm -u 0:0 --name "$name" -v "$repo:/work" -w /work "$AGENT_IMA
 fi
 grep -q "negative update installer e2e passed" "$repo/$work/e2e/update-bad.log" || fail "negative update installer e2e incomplete"
 pass "negative update e2e rejects checksum mismatch and keeps installed agent/version"
+
+# Negative update container: an incompatible min_version must fail before download.
+name="mirv-installer-update-min-$$"
+containers+=("$name")
+cat > "$repo/$work/e2e/update-min-test.sh" <<'CONTAINER'
+set -eu
+apt-get update -qq >/dev/null
+apt-get install -y -qq --no-install-recommends curl python3 ca-certificates passwd init-system-helpers procps dpkg >/dev/null
+W="/work/WORKDIR"
+python3 /work/tests/mirv-agent-fake-server.py --artifacts "$W/artifacts-update-min" --port-file /tmp/port \
+  --update-version 0.5.1 --update-artifact mirv-agent-linux-amd64 >/tmp/fake.log 2>&1 &
+FAKE=$!
+for i in $(seq 1 50); do [ -s /tmp/port ] && break; sleep 0.1; done
+PORT=$(cat /tmp/port)
+KEY=mirvk_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+sh "$W/e2e/install-test.sh" --url "http://127.0.0.1:$PORT" --key "$KEY" --format binary >/tmp/install.log
+for i in $(seq 1 60); do
+  STATE=$(curl -fsS "http://127.0.0.1:$PORT/__state")
+  echo "$STATE" | grep -q '"snapshots": 1' && break
+  sleep 0.5
+done
+for i in $(seq 1 80); do
+  STATE=$(curl -fsS "http://127.0.0.1:$PORT/__state")
+  echo "$STATE" | grep -q '"update_reported": true' && break
+  sleep 0.5
+done
+echo "$STATE" | grep -q '"update_reported": true'
+echo "$STATE" | grep -q '"update_downloads": 0'
+echo "$STATE" | grep -q '"detail_code": "min_version_not_met"'
+[ "$(/opt/mirv-agent/mirv-agent version | awk '{print $1}')" = "0.5.0" ]
+cat /var/lib/mirv-agent/health.json | grep -q '"agent_version":"0.5.0"'
+[ ! -e /opt/mirv-agent/mirv-agent.previous ]
+ps -eo user:20,args | grep -Eq '^mirv-agent +/opt/mirv-agent/mirv-agent run'
+kill $FAKE || true
+echo "min-version negative update installer e2e passed"
+CONTAINER
+sed -i "s#WORKDIR#$work#" "$repo/$work/e2e/update-min-test.sh"
+if ! docker run --rm -u 0:0 --name "$name" -v "$repo:/work" -w /work "$AGENT_IMAGE" sh "/work/$work/e2e/update-min-test.sh" 2>&1 | tee "$repo/$work/e2e/update-min.log" | tail -60; then
+  tail -120 "$repo/$work/e2e/update-min.log" >&2
+  fail "min-version negative update e2e failed"
+fi
+grep -q "min-version negative update installer e2e passed" "$repo/$work/e2e/update-min.log" || fail "min-version negative update installer e2e incomplete"
+pass "negative update e2e rejects incompatible min_version before download"
 
 # DEB container.
 name="mirv-installer-deb-$$"

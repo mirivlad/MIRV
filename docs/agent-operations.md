@@ -5,11 +5,13 @@ included in this repository, version line `0.5.x`. The protocol, API, schema,
 security model and threat model are authoritative in [`agent.md`](agent.md)
 and [ADR 0021](adr/0021-mirv-agent.md). Verification evidence and the list of
 scenarios still awaiting a real target host are in
-[`agent-verification.md`](agent-verification.md). No `0.5.0` release is
-published; the manual release workflow builds/embeds/verifies the unsigned
-artifact catalog and is ready for explicit owner publication approval. The
-configured MIRV server is the trust source; no publisher signing keys are
-used.
+[`agent-verification.md`](agent-verification.md). `v0.5.0` was published on
+27.12.2026 (tag `v0.5.0`, schema 51); the current `main` branch is prepared
+for patch release `v0.5.1` (schema 53) and is not published yet. The manual
+release workflow builds/embeds/verifies the unsigned artifact catalog; future
+publication remains an explicit owner approval step and branch pushes never
+publish releases. The configured MIRV server is the trust source; no
+publisher signing keys are used.
 
 MIRV Agent is not MirvMon and has no remote activation or runtime integration
 with MirvMon. It installs disjoint paths, services, packages, keys and API
@@ -17,7 +19,7 @@ namespaces and can coexist with an existing MirvMon Agent on the same host.
 
 ## Supported platforms and compatibility status
 
-| Platform | Artifact | Automated status before 0.5.0 release |
+| Platform | Artifact | Automated status (0.5.x) |
 |---|---|---|
 | Linux amd64 (systemd and SysV fallback) | `mirv-agent-linux-amd64`, DEB, RPM, `install.sh` | Built and unit-tested with Go 1.26.12; binary/DEB/RPM/shell install, upgrade, uninstall, service account, first snapshot and MirvMon-path coexistence tested in isolated Linux containers. |
 | Linux arm64 | `mirv-agent-linux-arm64`, DEB, RPM | Cross-compiled and unit-tested; DEB/RPM packages built. Runtime install/service checks remain post-release owner acceptance because no arm64 host is available on `tomas`. |
@@ -25,22 +27,23 @@ namespaces and can coexist with an existing MirvMon Agent on the same host.
 | Legacy Windows x64 (Windows 7 SP1, 8, 8.1, Server 2008 R2 SP1, 2012, 2012 R2) | `mirv-agent-windows-legacy-amd64.exe`, legacy MSI | Cross-compiled and Windows-tagged tests compiled with pinned Go 1.20.14, matching the MirvMon v0.10.2 legacy toolchain baseline. Runtime install/service/update/rollback on legacy Windows is **declared, not confirmed** until practical owner tests after release. |
 | Unsupported Windows | none | Windows Server 2008 without R2, 32-bit/x86 Windows and Windows 7 without SP1 are unsupported. |
 
-Per TMS #225, unavailable real target OS tests (including legacy Windows) are
-not a blocker for the 0.5.0 release decision, but they are recorded as
+Per TMS #225, unavailable real target OS tests (including legacy Windows) were
+not a blocker for the 0.5.0 release decision and remain recorded as
 unverified in the verification report. The owner performs practical tests on a
 non-critical working host/server first after release. `tomas` is not used as a
 VM or test stand.
 
 ## Requirements
 
-- MIRV server with migrations through the current schema (schema 53 on this
-  branch: agent foundation 035–048, Inventory identity 049–050, unsigned
-  artifact catalog 051, Inventory MCP parity 052 and Runbooks MCP parity 053)
-  and a valid HTTPS public
+- MIRV server with migrations through the current schema (published v0.5.0
+  schema 51; current `main`/v0.5.1 schema 53: agent foundation 035–048,
+  Inventory identity 049–050, unsigned artifact catalog 051, Inventory MCP
+  parity 052 and Runbooks MCP parity 053) and a valid HTTPS public
   origin
   (`MIRV_PUBLIC_ORIGIN`). The embedded artifact catalog must contain published
   artifacts before web/script/package downloads and updates can succeed; the
-  repository default is empty and fail-closed.
+  repository default is empty and fail-closed, while published release images
+  embed their exact release catalog.
 - Outbound HTTPS (443) from the agent host to the MIRV origin. No inbound
   port, broker, local database or new server service is required.
 - Linux: root for installation, systemd or SysV init with the packaged
@@ -125,6 +128,9 @@ install -d -m 0755 /etc/mirv-agent
 install -m 0600 /path/to/bootstrap.json /etc/mirv-agent/bootstrap.json
 dpkg -i mirv-agent_0.5.0_amd64.deb      # or rpm -Uvh mirv-agent-0.5.0-1.x86_64.rpm
 ```
+Use the package version matching the release you are deploying (the command
+above shows the published v0.5.0 artifacts; v0.5.1 packages use `0.5.1` and
+preserve existing configuration and credentials on upgrade).
 
 Without a preseed file the package post-install invokes `mirv-agent install`
 and enrollment waits for a bootstrap/config; clients must be configured before
@@ -355,7 +361,11 @@ tests; no new architecture or signing infrastructure is introduced:
 
 - `publish` requires a successful CI push run for the exact commit and a new
   release tag allowed by the tag policy. It requires no signing secret or key.
-  It builds all 11 supported artifacts (Linux amd64/arm64 binaries and
+  It requires an explicit `min_version` workflow input, validated as a release
+  version not newer than the tag (`0.5.0` for `v0.5.1`); `build-release.sh`
+  requires `--min-version` and rejects missing, malformed or newer values so
+  the manifest cannot silently block compatible agent self-updates. It builds
+  all 11 supported artifacts (Linux amd64/arm64 binaries and
   DEB/RPM, Windows modern/legacy binaries, EXE and modern/legacy MSI), writes
   the unsigned manifest with version/os/arch/size/min_version/SHA-256/
   published_at for every artifact, and stages the catalog with `install.sh`
@@ -371,8 +381,11 @@ tests; no new architecture or signing infrastructure is introduced:
   manifest/catalog tampering and image/digest mismatch fail closed.
 - `repair-latest` only repairs the `latest` alias for the newest already
   published release after checking the release, digest and image labels; it
-  neither rebuilds nor changes artifacts. Branch pushes never trigger the
-  workflow and never publish images, releases or agent artifacts.
+  neither rebuilds nor changes artifacts and ignores `min_version`. Branch
+  pushes never trigger the workflow and never publish images, releases or
+  agent artifacts. `v0.5.0` was published on 27.12.2026 with 11 unsigned
+  artifacts whose manifest has `min_version=0.5.0`; `v0.5.1` remains
+  unpublished and requires owner approval.
 
 ### Compatibility with earlier agents and bootstrap files
 
@@ -412,15 +425,22 @@ matches, discrepancies, suggestions, policies and audit, but no plaintext
 registration keys or agent credentials. Protect backups accordingly.
 
 Before any schema upgrade, take a fresh dump and keep the Vault root-key backup
-separate. Migrations 035–051 are forward-only and additive (agent foundation
-035–048, Inventory identity 049–050, unsigned artifact catalog 051); never
-start an older binary on a newer schema. Migration 051 removes publisher
-signing columns/functions and clears derived artifact rows for re-sync of the
+separate. Migrations 035–053 are forward-only and additive (agent foundation
+035–048, Inventory identity 049–050, unsigned artifact catalog 051, Inventory
+MCP parity 052 and Runbooks MCP parity 053); never start an older binary on a
+newer schema. `v0.5.0` is schema 51; current `main`/`v0.5.1` is schema 53
+(with migrations 052–053 adding SQL service functions only and no table or
+stored-data rewrite). Migration 051 removes publisher signing
+columns/functions and clears derived artifact rows for re-sync of the
 unsigned embedded catalog; existing agent records, credentials, snapshots and
 Inventory data are preserved. The supported rollback is restoring the pre-upgrade dump with the
 matching old image; do not downgrade in place.
-Upgrades from v0.4.0-rc.2 (schema 34) and earlier supported releases are
-covered by CI. Restoring an older dump reverts agent records/credentials to
+Upgrades from v0.4.0-rc.2 (schema 34) and v0.5.0 (schema 51) and earlier
+supported releases are covered by CI; the release workflow also checks the
+exact release image. The v0.5.0 regression populates Inventory, stock,
+Runbooks attachments and agent data, verifies preservation after migration to
+schema 53, re-runs the migration job, restarts the app and verifies MCP
+access. Restoring an older dump reverts agent records/credentials to
 that point in time: credentials rotated or revoked after the backup may become
 valid again, and agents enrolled after it will get authentication failures.
 Restore into an isolated stack first, verify non-empty agent data (agents,
@@ -455,9 +475,10 @@ secret/state after revoking server-side.
 ### Upgrade paths
 
 - Server: use the standard Docker Compose/Portainer migration job; it runs
-  migrations through the current schema (035–053 on this branch) and then
-  starts the app only after readiness. Verify `/healthz`, `/readyz`, agent
-  auth, and a scheduled/manual inventory request.
+  migrations through the current schema (v0.5.0 is schema 51; current
+  branch/v0.5.1 is schema 53) and then starts the app only after readiness.
+  Verify `/healthz`, `/readyz`, agent auth, and a scheduled/manual inventory
+  request.
 - Linux agent: install newer DEB/RPM or re-run `install.sh`/`mirv-agent
   install`; config/credentials are preserved and service restarts. Package
   removal preserves local data unless purge/revoke is explicit.
@@ -465,9 +486,13 @@ secret/state after revoking server-side.
   Verify service `MirvAgent` and local health after upgrade.
 - Self-update: use the admin request/update flow from the configured server
   catalog; check request result and `health.json` version, test rollback in a
-  non-critical host before fleet rollout. Earlier signed-build agents require
-  a manual reinstall/package upgrade first (see compatibility notes above).
-  Real update/rollback on Windows and arm64 is a post-release owner check.
+  non-critical host before fleet rollout. `v0.5.1` artifacts declare
+  `min_version=0.5.0`, so an installed 0.5.0 agent can self-update to 0.5.1
+  after the server catalog is updated; older agents below the declared minimum
+  are rejected with `min_version_not_met` and must be upgraded manually.
+  Earlier signed-build agents require a manual reinstall/package upgrade first
+  (see compatibility notes above). Real update/rollback on Windows and arm64
+  is a post-release owner check.
 
 ## Troubleshooting and safety
 

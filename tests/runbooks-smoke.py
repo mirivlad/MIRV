@@ -77,12 +77,26 @@ assert data==png and h["Content-Type"]=="image/png" and h["Content-Disposition"]
 data,h=fetch_attachment(file["id"],inline=True)
 assert h["Content-Type"]=="application/octet-stream" and h["Content-Disposition"].startswith("attachment")
 fetch_attachment(pic["id"],401,opener=urllib.request.build_opener())
+# Attachment deletion fixture: its own document/collection/organization so the
+# main lifecycle fixture below keeps its counts.
+del_org=request(org,200,{"name":"Attachment delete fixture","request_key":"kb-del-org"})["id"]
+del_col=write("collection.create","kb-del-col",org_id=del_org,title="Delete fixture")["id"]
+del_doc=write("document.create","kb-del-doc",collection_id=del_col,title="Delete fixture doc",body="body")["id"]
+del_other=write("document.create","kb-del-other-doc",collection_id=del_col,title="Other delete fixture",body="body")["id"]
+d1=upload("a.txt",b"alpha","kb-del-a",doc=del_doc)
+d2=upload("b.txt",b"beta","kb-del-b",doc=del_doc)
+other_att=upload("other.txt",b"other","kb-del-other",doc=del_other)
+del_body="[a](/api/v1/runbooks/attachment/"+d1["id"]+") [b](/api/v1/runbooks/attachment/"+d2["id"]+")"
+write("document.update","kb-del-link",id=del_doc,title="Delete fixture doc",body=del_body,revision=1)
+def delete_att(doc,ids,key,expected=200):
+    return request(kb+"attachments/delete",expected,{"document_id":doc,"ids":ids,"request_key":key})
 # A different organization member cannot access the file even with its UUID.
 request(logout,200,{})
 request(login,200,{"username":"bob","password":os.environ["MIRV_TEST_ADMIN_PASSWORD"]})
 fetch_attachment(pic["id"],404)
 request(kb+"attachments?id="+did,404)
 upload("forbidden.txt",b"test","kb-forbidden-attachment",403)
+delete_att(del_doc,[d1["id"]],"kb-del-bob",403)
 request(logout,200,{})
 request(login,200,{"username":"rootadmin","password":os.environ["MIRV_TEST_ADMIN_PASSWORD"]})
 def manage(action,id,version,key,expected=200,**fields):
@@ -91,6 +105,51 @@ def collection_info(id,archived=False):
     return next(c for c in request(kb+("archived-collections" if archived else "collections"),200) if c["id"]==id)
 def current():
     return request(kb+"document?id="+did,200)
+# Attachment deletion: CSRF, physical removal, links in current/historical revisions,
+# ownership checks, idempotency, batch selection, archive lifecycle and cleanup.
+csrf_req=urllib.request.Request(base+kb+"attachments/delete",data=json.dumps({"document_id":del_doc,"ids":[d1["id"]],"request_key":"kb-del-csrf"}).encode(),headers={"Content-Type":"application/json","Origin":origin})
+try: csrf_resp=client.open(csrf_req,timeout=15)
+except urllib.error.HTTPError as e: csrf_resp=e
+with csrf_resp:
+    assert csrf_resp.status==403 and json.load(csrf_resp)["error"]=="csrf_rejected"
+assert {x["id"] for x in request(kb+"attachments?id="+del_doc,200)}=={d1["id"],d2["id"]}
+delete_att(del_doc,[other_att["id"]],"kb-del-wrong",404)
+assert {x["id"] for x in request(kb+"attachments?id="+del_doc,200)}=={d1["id"],d2["id"]}
+assert fetch_attachment(other_att["id"])[0]==b"other"
+deleted_one=delete_att(del_doc,[d1["id"]],"kb-del-one")
+assert deleted_one=={"document_id":del_doc,"deleted":1,"ids":[d1["id"]]}
+assert [x["id"] for x in request(kb+"attachments?id="+del_doc,200)]==[d2["id"]]
+fetch_attachment(d1["id"],404)
+doc_after=request(kb+"document?id="+del_doc,200)
+assert doc_after["body"]==del_body and doc_after["revision"]==2
+assert request(kb+"revision?id="+del_doc+"&offset=1",200)["body"]=="body"
+assert request(kb+"revision?id="+del_doc+"&offset=2",200)["body"]==del_body
+assert delete_att(del_doc,[d1["id"]],"kb-del-one")==deleted_one
+delete_att(del_doc,[d1["id"]],"kb-del-again",404)
+delete_att(del_doc,[d2["id"]],"kb-del-one",409)
+assert [x["id"] for x in request(kb+"attachments?id="+del_doc,200)]==[d2["id"]]
+d3=upload("c.txt",b"gamma","kb-del-c",doc=del_doc)
+d4=upload("d.txt",b"delta","kb-del-d",doc=del_doc)
+delete_att(del_doc,[d3["id"],other_att["id"]],"kb-del-mixed",404)
+assert {d2["id"],d3["id"],d4["id"]} <= {x["id"] for x in request(kb+"attachments?id="+del_doc,200)}
+assert fetch_attachment(other_att["id"])[0]==b"other"
+batch=delete_att(del_doc,[d2["id"],d3["id"],d4["id"]],"kb-del-batch")
+assert batch["deleted"]==3 and set(batch["ids"])=={d2["id"],d3["id"],d4["id"]}
+for aid in (d2["id"],d3["id"],d4["id"]): fetch_attachment(aid,404)
+assert request(kb+"attachments?id="+del_doc,200)==[]
+d5=upload("e.txt",b"epsilon","kb-del-e",doc=del_doc)
+manage("document.archive",del_doc,2,"kb-del-arch")
+delete_att(del_doc,[d5["id"]],"kb-del-arch-rm",409)
+assert [x["id"] for x in request(kb+"attachments?id="+del_doc,200)]==[d5["id"]]
+manage("document.restore",del_doc,3,"kb-del-restore")
+assert delete_att(del_doc,[d5["id"]],"kb-del-e-rm")["deleted"]==1
+delete_att(del_doc,[],"kb-del-empty",400)
+delete_att(del_doc,["not-a-uuid"],"kb-del-bad",400)
+delete_att(del_other,[other_att["id"]],"kb-del-other-rm")
+assert request(kb+"attachments?id="+del_other,200)==[]
+request(org+"/"+del_org+"/change",200,{"action":"archive"})
+impact=request(kb+"purge-impact?id="+del_org,200)
+request(org+"/"+del_org+"/purge",200,{"mode":"delete","confirmation":del_org,"snapshot":impact["snapshot"]})
 assert collection_info(cid)["lifecycle_version"]==1
 rename=manage("collection.rename",cid,1,"kb-col-rename",name="Renamed operations")
 assert manage("collection.rename",cid,1,"kb-col-rename",name="Renamed operations")==rename

@@ -85,29 +85,37 @@ editor/diagram layout and blob images, not inline scripts or external origins.
 
 ## Attachments
 
-Attachments are bounded immutable blobs stored in PostgreSQL. This deliberately differs from the original separate
-filesystem-storage proposal: transactionality, tenant lifecycle and a single
-consistent database backup take precedence for small files. The existing
-attachment volume remains reserved for future storage backends. Limits:
-10 MiB/file, 50 MiB and 100 files/document. No antivirus scan yet; arbitrary
-files are downloaded as octet-stream with attachment disposition, never
-executed by the app. Only sniffed PNG/JPEG/GIF/WebP can be served inline;
-SVG and HTML are always downloads. Direct access is authenticated and follows
-the document's ACL. Uploads require same-origin CSRF and a request key.
-Attachments survive document revisions and detached collections; permanent
-organization deletion removes owned attachment rows via the document FK.
-Unknown module dependencies still block purge. Historical Markdown can refer
-to the same immutable attachment UUID. Individual removal is still not
-provided because it must not break revision references. The single Markdown
-export is not an offline attachment bundle; the portable ZIP bundle below
-includes the document's own current attachments, while revision history,
-ACLs and collection bulk export are not included.
+Attachments are bounded blobs stored in PostgreSQL. This deliberately differs
+from the original separate filesystem-storage proposal: transactionality,
+tenant lifecycle and a single consistent database backup take precedence for
+small files. The existing attachment volume remains reserved for future
+storage backends. Limits: 10 MiB/file, 50 MiB and 100 files/document. No
+antivirus scan yet; arbitrary files are downloaded as octet-stream with
+attachment disposition, never executed by the app. Only sniffed
+PNG/JPEG/GIF/WebP can be served inline; SVG and HTML are always downloads.
+Direct access is authenticated and follows the document's ACL. Uploads and
+deletions require same-origin CSRF; writes require a request key. Attachments
+survive document revisions and detached collections; permanent organization
+deletion removes owned attachment rows via the document FK. Unknown module
+dependencies still block purge. Historical Markdown can refer to the same
+attachment UUID. Deleting an attachment physically removes its row; links in
+current and historical revisions are not checked or rewritten, so broken
+links are accepted by owner decision. The single Markdown export is not an
+offline attachment bundle; the portable ZIP bundle below includes the
+document's own current attachments, while revision history, ACLs and
+collection bulk export are not included.
 
 GET /api/v1/runbooks/attachments?id=DOCUMENT_UUID — list metadata.
 POST /api/v1/runbooks/attachments?id=DOCUMENT_UUID&name=FILENAME — binary body,
 Content-Type application/octet-stream, X-MIRV-Request-Key, X-MIRV-CSRF.
 GET /api/v1/runbooks/attachment/UUID — download; inline=1 enables safe raster
 image display. No public links, no external image loading.
+POST /api/v1/runbooks/attachments/delete — JSON body `document_id`, `ids`
+(1–100 attachment UUIDs) and `request_key`; same-origin CSRF. Requires write
+access to the active document and collection; verifies every attachment belongs
+to that document before deleting anything, records per-attachment audit events
+and replays the same request key idempotently. It never modifies document text
+or revision history and cannot delete attachments of another document.
 
 ## Collection and document lifecycle
 
@@ -174,7 +182,7 @@ removes its explicit Runbooks grants; re-adding does not restore them.
 Collections and individual documents can be restricted to selected organization
 members. Owner/admin retain access; editor/viewer are capped at their membership
 role. Document policy intersects the collection policy, never overrides it.
-All document reads, history, FTS, attachment download/upload and mutations
+All document reads, history, FTS, attachment download/upload/deletion and mutations
 enforce the effective role. ACL changes use an independent version for stale
 write protection and are audited. No direct runtime grants to ACL data.
 
@@ -272,13 +280,13 @@ Open Runbooks to browse collections or search across the knowledge base. The loc
 MCP exposes the existing Runbooks read/write service layer for active and
 archived collections/documents, collection and document rename/move,
 archive/restore, attachments (metadata list, base64 read/add within transport
-limits), templates and revision history, while preserving organization, shared
-and restricted collection scopes, live ACL and outside-scope checks. Writes
-reuse request keys, optimistic versions/revisions, audit and the lifecycle
-lock; detached collections stay private and read-only. Individual attachment
-deletion is intentionally not provided in REST or MCP because immutable
-revisions may reference an attachment. See `docs/mcp.md` for the tool catalog
-and transport limits.
+limits, permanent delete of a document's attachment), templates and revision
+history, while preserving organization, shared and restricted collection
+scopes, live ACL and outside-scope checks. Writes reuse request keys,
+optimistic versions/revisions, audit and the lifecycle lock; detached
+collections stay private and read-only. Attachment deletion never checks or
+rewrites links in current or historical Markdown. See `docs/mcp.md` for the
+tool catalog and transport limits.
 
 ## Collection scopes (0.3.0-rc.2)
 

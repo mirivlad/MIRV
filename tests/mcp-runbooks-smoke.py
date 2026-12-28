@@ -104,11 +104,11 @@ def tool_names(credential):
 
 
 read_names, write_names = tool_names(ro), tool_names(rw)
-assert len(read_names) == 31 and len(write_names) == 61
+assert len(read_names) == 31 and len(write_names) == 62
 assert "add_attachment" in write_names and "add_attachment" not in read_names
-assert "delete_attachment" not in write_names
+assert "delete_attachment" in write_names and "delete_attachment" not in read_names
 assert {"rename_collection", "move_collection", "move_document", "write_template",
-        "list_attachments", "get_attachment", "list_templates"} <= write_names | read_names
+        "list_attachments", "get_attachment", "list_templates", "delete_attachment"} <= write_names | read_names
 
 # Collection lifecycle, document rename through update_document, archive/restore and revisions.
 ca = call(rw, "create_collection", {"org_id": a, "title": "Runbooks MCP A", "request_key": "mcr-col-a"})["id"]
@@ -178,6 +178,45 @@ assert "lifecycle conflict" in err, err
 assert call(ro, "list_attachments", {"document_id": doc})[0]["id"] == att["id"]
 assert call(ro, "get_attachment", {"id": att["id"]})["content_base64"] == base64.b64encode(png).decode()
 call(rw, "restore_document", {"id": doc, "version": 5, "request_key": "mcr-doc-restore-att"})
+# Deletion is physical, follows ACL/scope and never rewrites current or historical links.
+linked_body = "See [schema](/api/v1/runbooks/attachment/" + att["id"] + ")"
+linked = call(ed, "update_document", {"id": doc, "title": "Renamed document", "body": linked_body,
+                                      "revision": 6, "request_key": "mcr-doc-link-att"})
+assert linked["revision"] == 7
+call(vw, "delete_attachment", {"document_id": doc, "id": att["id"],
+                               "request_key": "mcr-att-delete-viewer"}, True)
+call(ro, "delete_attachment", {"document_id": doc, "id": att["id"],
+                               "request_key": "mcr-att-delete-ro"}, True)
+other_doc = call(rw, "create_document", {"collection_id": ca, "title": "Other document",
+                                         "body": "other", "request_key": "mcr-doc-other"})["id"]
+err = call(ed, "delete_attachment", {"document_id": other_doc, "id": att["id"],
+                                     "request_key": "mcr-att-delete-other"}, True)
+assert "access denied" in err or "not found" in err, err
+assert call(ro, "list_attachments", {"document_id": doc})[0]["id"] == att["id"]
+deleted = call(ed, "delete_attachment", {"document_id": doc, "id": att["id"],
+                                         "request_key": "mcr-att-delete"})
+assert deleted == {"document_id": doc, "deleted": 1, "ids": [att["id"]]}
+assert call(ro, "list_attachments", {"document_id": doc}) == []
+call(ro, "get_attachment", {"id": att["id"]}, True)
+unchanged = call(ro, "get_document", {"id": doc})
+assert unchanged["body"] == linked_body and unchanged["revision"] == 7
+assert call(ro, "get_revision", {"id": doc, "offset": 7})["body"] == linked_body
+assert call(ed, "delete_attachment", {"document_id": doc, "id": att["id"],
+                                      "request_key": "mcr-att-delete"}) == deleted
+att2 = call(ed, "add_attachment", {"document_id": doc, "filename": "second.bin",
+                                   "content_base64": base64.b64encode(b"second").decode(),
+                                   "request_key": "mcr-att-2"})
+assert "conflict" in call(ed, "delete_attachment", {"document_id": doc, "id": att2["id"],
+                                                    "request_key": "mcr-att-delete"}, True)
+assert call(ro, "list_attachments", {"document_id": doc})[0]["id"] == att2["id"]
+call(rw, "archive_document", {"id": doc, "version": 7, "request_key": "mcr-doc-archive-delete"})
+assert "lifecycle conflict" in call(ed, "delete_attachment", {"document_id": doc, "id": att2["id"],
+                                                               "request_key": "mcr-att-delete-archived"}, True)
+assert call(ro, "list_attachments", {"document_id": doc})[0]["id"] == att2["id"]
+call(rw, "restore_document", {"id": doc, "version": 8, "request_key": "mcr-doc-restore-delete"})
+assert call(ed, "delete_attachment", {"document_id": doc, "id": att2["id"],
+                                      "request_key": "mcr-att-delete-2"})["deleted"] == 1
+assert call(ro, "list_attachments", {"document_id": doc}) == []
 
 # Templates: mark/unmark, listing, same-collection instantiate, versioning and eligibility.
 tpl = call(rw, "create_document", {"collection_id": ca, "title": "Reusable template",
@@ -208,12 +247,19 @@ assert unmarked["revision"] == 3 and call(ro, "list_templates", {"collection_id"
 bad_template = call(rw, "create_document", {"collection_id": ca, "title": "Attachment template",
                                             "body": "no attachments allowed",
                                             "request_key": "mcr-tpl-att-doc"})["id"]
-call(rw, "add_attachment", {"document_id": bad_template, "filename": "bad.txt",
-                            "content_base64": base64.b64encode(b"x").decode(),
-                            "request_key": "mcr-tpl-att"})
+bad_att = call(rw, "add_attachment", {"document_id": bad_template, "filename": "bad.txt",
+                                      "content_base64": base64.b64encode(b"x").decode(),
+                                      "request_key": "mcr-tpl-att"})
 err = call(rw, "write_template", {"id": bad_template, "action": "mark", "version": 1,
                                   "request_key": "mcr-tpl-att-mark"}, True)
 assert "template unavailable" in err, err
+assert call(rw, "delete_attachment", {"document_id": bad_template, "id": bad_att["id"],
+                                      "request_key": "mcr-tpl-att-delete"})["deleted"] == 1
+marked_after = call(rw, "write_template", {"id": bad_template, "action": "mark", "version": 1,
+                                           "request_key": "mcr-tpl-att-mark-after"})
+assert marked_after["revision"] == 2
+call(rw, "write_template", {"id": bad_template, "action": "unmark", "version": 2,
+                            "request_key": "mcr-tpl-att-unmark-after"})
 
 # Document ACL restriction keeps the document and attachments hidden from an editor.
 restricted_doc = call(rw, "create_document", {"collection_id": ca, "title": "Restricted doc",
@@ -230,9 +276,12 @@ assert call(ro, "get_document", {"id": restricted_doc})["body"] == "restricted b
 for name, args in (("get_document", {"id": restricted_doc}),
                    ("list_revisions", {"id": restricted_doc}),
                    ("list_attachments", {"document_id": restricted_doc}),
-                   ("get_attachment", {"id": restricted_att})):
+                   ("get_attachment", {"id": restricted_att}),
+                   ("delete_attachment", {"document_id": restricted_doc, "id": restricted_att,
+                                          "request_key": "mcr-restricted-delete-denied"})):
     call(ed, name, args, True)
     call(vw, name, args, True)
+assert call(ro, "get_attachment", {"id": restricted_att})["filename"] == "secret.txt"
 
 # Document and collection moves, cross-organization scope, version/confirmation checks.
 ca2 = call(rw, "create_collection", {"org_id": a, "title": "Runbooks MCP A2",
@@ -297,7 +346,7 @@ assert scope_move["scope_type"] == "shared" and scope_move["org_id"] is None
 assert ca2 in [x["id"] for x in call(broad, "list_collections", {"outside": True})]
 assert ca2 not in [x["id"] for x in call(ro, "list_collections", {})]
 assert ca2 in [x["id"] for x in call(vout, "list_collections", {"outside": True})]
-assert call(vout, "get_document", {"id": doc})["body"] == "second body"
+assert call(vout, "get_document", {"id": doc})["body"] == linked_body
 call(vout, "archive_collection", {"id": ca2, "version": scope_move["lifecycle_version"],
                                   "request_key": "mcr-shared-viewer-archive"}, True)
 scope_move = call(broad, "move_collection", {"id": ca2, "destination": "restricted",
@@ -309,7 +358,7 @@ acl = request(root, "/api/v1/runbooks/acl?kind=collection&id=" + ca2, 200)
 updated = request(root, "/api/v1/runbooks/acl", 200, {"kind": "collection", "id": ca2,
                                                       "restricted": True, "users": [viewer_id],
                                                       "editors": [], "version": acl["version"]})
-assert call(vout, "get_document", {"id": doc})["body"] == "second body"
+assert call(vout, "get_document", {"id": doc})["body"] == linked_body
 request(root, "/api/v1/runbooks/acl", 200, {"kind": "collection", "id": ca2, "restricted": True,
                                             "users": [], "editors": [], "version": updated["version"]})
 call(vout, "get_document", {"id": doc}, True)
@@ -344,6 +393,12 @@ satt = call(broad, "add_attachment", {"document_id": sdoc, "filename": "shared.t
                                       "content_base64": base64.b64encode(b"shared").decode(),
                                       "request_key": "mcr-shared-att"})
 assert base64.b64decode(call(vout, "get_attachment", {"id": satt["id"]})["content_base64"]) == b"shared"
+call(vout, "delete_attachment", {"document_id": sdoc, "id": satt["id"],
+                                 "request_key": "mcr-shared-att-delete-denied"}, True)
+assert call(broad, "delete_attachment", {"document_id": sdoc, "id": satt["id"],
+                                         "request_key": "mcr-shared-att-delete"})["deleted"] == 1
+assert call(broad, "list_attachments", {"document_id": sdoc}) == []
+call(vout, "get_attachment", {"id": satt["id"]}, True)
 restricted = call(broad, "create_collection", {"scope_type": "restricted",
                                                "title": "MCP restricted collection",
                                                "request_key": "mcr-restricted-col"})["id"]

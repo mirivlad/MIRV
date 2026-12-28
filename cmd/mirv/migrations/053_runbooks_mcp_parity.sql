@@ -11,9 +11,9 @@ CREATE OR REPLACE FUNCTION mirv_kb.integration_call(p_hash bytea,p_action text,p
  SELECT p.user_id,p.org_id,p.can_write INTO actor,legacy,writable FROM mirv_auth.integration_principal(p_hash) p;
  IF actor IS NULL THEN RAISE EXCEPTION 'forbidden' USING ERRCODE='42501'; END IF;
  SELECT t.id,t.scope_mode INTO tid,mode FROM mirv_auth.integration_tokens t WHERE t.token_hash=p_hash;
- IF p_action IS NULL OR p_action NOT IN ('collections','documents','document','history','revision','templates','attachments','attachment','collection.create','collection.rename','collection.archive','collection.restore','collection.move','document.create','document.update','document.archive','document.restore','document.move','template.write','attachment.upload','org.list','org.create','org.rename','directory.list','directory.create','directory.update')
+ IF p_action IS NULL OR p_action NOT IN ('collections','documents','document','history','revision','templates','attachments','attachment','collection.create','collection.rename','collection.archive','collection.restore','collection.move','document.create','document.update','document.archive','document.restore','document.move','template.write','attachment.upload','attachment.delete','org.list','org.create','org.rename','directory.list','directory.create','directory.update')
  OR p_args IS NULL OR jsonb_typeof(p_args)<>'object' THEN RAISE EXCEPTION 'invalid input' USING ERRCODE='22023'; END IF;
- need_write:=p_action IN ('collection.create','collection.rename','collection.archive','collection.restore','collection.move','document.create','document.update','document.archive','document.restore','document.move','template.write','attachment.upload','org.create','org.rename','directory.create','directory.update');
+ need_write:=p_action IN ('collection.create','collection.rename','collection.archive','collection.restore','collection.move','document.create','document.update','document.archive','document.restore','document.move','template.write','attachment.upload','attachment.delete','org.create','org.rename','directory.create','directory.update');
  IF need_write AND NOT writable THEN RAISE EXCEPTION 'forbidden' USING ERRCODE='42501'; END IF;
  target_id:=nullif(p_args->>'id','')::uuid; target_col:=nullif(p_args->>'collection_id','')::uuid; doc_id:=nullif(p_args->>'document_id','')::uuid;
  org:=nullif(p_args->>'org_id','')::uuid;
@@ -63,6 +63,10 @@ CREATE OR REPLACE FUNCTION mirv_kb.integration_call(p_hash bytea,p_action text,p
  IF doc_id IS NULL THEN RAISE EXCEPTION 'invalid input' USING ERRCODE='22023'; END IF;
  SELECT c.org_id,c.scope_type INTO org,filter_kind FROM mirv_kb.documents d JOIN mirv_kb.collections c ON c.id=d.collection_id WHERE d.id=doc_id;
  IF NOT FOUND OR filter_kind='detached' OR NOT mirv_auth.scope_allows(p_hash,org,true) THEN RAISE EXCEPTION 'not found' USING ERRCODE='M0010'; END IF;
+ ELSIF p_action='attachment.delete' THEN
+ IF doc_id IS NULL OR target_id IS NULL THEN RAISE EXCEPTION 'invalid input' USING ERRCODE='22023'; END IF;
+ SELECT c.org_id,c.scope_type INTO org,filter_kind FROM mirv_kb.documents d JOIN mirv_kb.collections c ON c.id=d.collection_id WHERE d.id=doc_id;
+ IF NOT FOUND OR filter_kind='detached' OR NOT mirv_auth.scope_allows(p_hash,org,true) THEN RAISE EXCEPTION 'not found' USING ERRCODE='M0010'; END IF;
  ELSIF p_action='collection.create' THEN
  filter_kind:=coalesce(nullif(p_args->>'scope_type',''),'organization');
  IF filter_kind NOT IN ('organization','shared','restricted') THEN RAISE EXCEPTION 'invalid input' USING ERRCODE='22023'; END IF;
@@ -106,6 +110,10 @@ CREATE OR REPLACE FUNCTION mirv_kb.integration_call(p_hash bytea,p_action text,p
  ELSIF p_action='attachment.upload' THEN
  result:=mirv_kb.attachment_upload(temporary,doc_id,p_args->>'filename',coalesce(nullif(p_args->>'mime',''),'application/octet-stream'),
  decode(coalesce(p_args->>'content_base64',''),'base64'),p_args->>'request_key');
+ SELECT c.org_id,c.scope_type INTO item_org,filter_kind FROM mirv_kb.documents d JOIN mirv_kb.collections c ON c.id=d.collection_id WHERE d.id=doc_id;
+ IF NOT FOUND OR filter_kind='detached' OR NOT mirv_auth.scope_allows(p_hash,item_org,true) THEN RAISE EXCEPTION 'forbidden' USING ERRCODE='42501'; END IF;
+ ELSIF p_action='attachment.delete' THEN
+ result:=mirv_kb.attachment_delete(temporary,doc_id,ARRAY[target_id],p_args->>'request_key');
  SELECT c.org_id,c.scope_type INTO item_org,filter_kind FROM mirv_kb.documents d JOIN mirv_kb.collections c ON c.id=d.collection_id WHERE d.id=doc_id;
  IF NOT FOUND OR filter_kind='detached' OR NOT mirv_auth.scope_allows(p_hash,item_org,true) THEN RAISE EXCEPTION 'forbidden' USING ERRCODE='42501'; END IF;
  ELSIF p_action IN ('collection.create','document.create','document.update') THEN
@@ -169,7 +177,7 @@ CREATE OR REPLACE FUNCTION mirv_kb.integration_call(p_hash bytea,p_action text,p
  INSERT INTO mirv_auth.integration_audit(token_id,user_id,org_id,action)
  SELECT DISTINCT tid,actor,(x->>'org_id')::uuid,'mcp.'||p_action FROM jsonb_array_elements(result) x;
  ELSE INSERT INTO mirv_auth.integration_audit(token_id,user_id,org_id,action) VALUES(tid,actor,org,'mcp.'||p_action); END IF;
- IF dest_org IS NOT NULL AND dest_org IS DISTINCT FROM org THEN
+ IF p_action IN ('collection.move','document.move') AND dest_org IS DISTINCT FROM org THEN
  INSERT INTO mirv_auth.integration_audit(token_id,user_id,org_id,action) VALUES(tid,actor,dest_org,'mcp.'||p_action);
  END IF;
  RETURN result;
@@ -177,3 +185,49 @@ CREATE OR REPLACE FUNCTION mirv_kb.integration_call(p_hash bytea,p_action text,p
 $$;
 REVOKE ALL ON FUNCTION mirv_kb.integration_call(bytea,text,jsonb) FROM PUBLIC,mirv_runtime;
 GRANT EXECUTE ON FUNCTION mirv_kb.integration_call(bytea,text,jsonb) TO mirv_runtime;
+
+-- Shared Runbooks attachment deletion service used by REST and MCP.
+-- Deletion is physical and never rewrites document text or revision history;
+-- references in current or historical Markdown may become broken by decision.
+CREATE FUNCTION mirv_kb.attachment_delete(p_token bytea,p_doc uuid,p_ids uuid[],p_key text)
+ RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+ DECLARE actor uuid; col uuid; org uuid; role_name text; ids uuid[]; del_id uuid; deleted_count integer;
+ result jsonb; prior text; fp text;
+ BEGIN
+ SELECT id INTO actor FROM mirv_auth.session_user(p_token);
+ IF actor IS NULL THEN RAISE EXCEPTION 'forbidden' USING ERRCODE='42501'; END IF;
+ IF p_doc IS NULL OR p_ids IS NULL OR cardinality(p_ids) NOT BETWEEN 1 AND 100
+ OR array_position(p_ids,NULL::uuid) IS NOT NULL OR p_key IS NULL OR p_key !~ '^[A-Za-z0-9_.:-]{1,128}$'
+ THEN RAISE EXCEPTION 'invalid input' USING ERRCODE='22023'; END IF;
+ SELECT array_agg(DISTINCT x ORDER BY x) INTO ids FROM unnest(p_ids) x;
+ PERFORM pg_advisory_xact_lock(736420111);
+ SELECT id INTO actor FROM mirv_auth.session_user(p_token);
+ IF actor IS NULL THEN RAISE EXCEPTION 'forbidden' USING ERRCODE='42501'; END IF;
+ SELECT d.collection_id,c.org_id INTO col,org FROM mirv_kb.documents d JOIN mirv_kb.collections c ON c.id=d.collection_id WHERE d.id=p_doc;
+ role_name:=mirv_kb.document_role(actor,p_doc);
+ IF EXISTS(SELECT 1 FROM mirv_kb.collections WHERE id=col AND scope_type='detached')
+ OR role_name IS NULL OR role_name NOT IN ('owner','admin','editor')
+ THEN RAISE EXCEPTION 'forbidden' USING ERRCODE='42501'; END IF;
+ IF EXISTS(SELECT 1 FROM mirv_kb.documents d JOIN mirv_kb.collections c ON c.id=d.collection_id WHERE d.id=p_doc AND (d.archived_at IS NOT NULL OR c.archived_at IS NOT NULL))
+ THEN RAISE EXCEPTION 'invalid lifecycle state' USING ERRCODE='M0014'; END IF;
+ fp:=encode(sha256(convert_to(jsonb_build_array('attachment.delete',p_doc,ids)::text,'UTF8')),'hex');
+ SELECT r.fingerprint,r.result INTO prior,result FROM mirv_kb.requests r WHERE actor_id=actor AND request_key=p_key;
+ IF FOUND THEN
+ IF prior<>fp THEN RAISE EXCEPTION 'request conflict' USING ERRCODE='23505'; END IF;
+ RETURN result;
+ END IF;
+ IF EXISTS(SELECT 1 FROM unnest(ids) x WHERE NOT EXISTS(SELECT 1 FROM mirv_kb.attachments a WHERE a.id=x AND a.document_id=p_doc))
+ THEN RAISE EXCEPTION 'not found' USING ERRCODE='M0010'; END IF;
+ DELETE FROM mirv_kb.attachments WHERE document_id=p_doc AND id=ANY(ids);
+ GET DIAGNOSTICS deleted_count = ROW_COUNT;
+ IF deleted_count<>cardinality(ids) THEN RAISE EXCEPTION 'not found' USING ERRCODE='M0010'; END IF;
+ FOR del_id IN SELECT unnest(ids) LOOP
+ PERFORM mirv_kb.record_event(org,actor,'runbooks.attachment.delete','attachment',del_id);
+ END LOOP;
+ result:=jsonb_build_object('document_id',p_doc,'deleted',deleted_count,'ids',to_jsonb(ids));
+ INSERT INTO mirv_kb.requests(actor_id,request_key,fingerprint,result) VALUES(actor,p_key,fp,result);
+ RETURN result;
+ END
+$$;
+REVOKE ALL ON FUNCTION mirv_kb.attachment_delete(bytea,uuid,uuid[],text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION mirv_kb.attachment_delete(bytea,uuid,uuid[],text) TO mirv_runtime;

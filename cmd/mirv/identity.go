@@ -176,6 +176,7 @@ func (s *identity) register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/runbooks/purge-impact", s.kbImpact)
 	mux.HandleFunc("GET /api/v1/runbooks/attachments", s.kbAttachments)
 	mux.HandleFunc("POST /api/v1/runbooks/attachments", s.kbUpload)
+	mux.HandleFunc("POST /api/v1/runbooks/attachments/delete", s.kbAttachmentDelete)
 	mux.HandleFunc("GET /api/v1/runbooks/attachment/{id}", s.kbAttachment)
 }
 func (s *identity) login(w http.ResponseWriter, r *http.Request) {

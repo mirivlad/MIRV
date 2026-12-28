@@ -15,7 +15,7 @@ Every request intersects the token scope with the current account, membership ro
 
 Available base read tools: list_collections, search_documents, get_document, list_revisions, get_revision, list_attachments, get_attachment, list_templates, list_organizations, list_directory. Inventory read tools are listed below.
 
-Additional base write tools: create_collection, rename_collection, archive_collection, restore_collection, move_collection, create_document, update_document, archive_document, restore_document, move_document, write_template, add_attachment, create_organization, rename_organization, create_directory_record, update_directory_record. Creation of organizations requires an instance administrator and all/exclude scope; rename requires current management permission and expected_name. Directory updates require current version, and writes require an idempotency request_key. No deletion, account management, ACL change or Vault values through MCP. Successful calls are audited without document text or credential material.
+Additional base write tools: create_collection, rename_collection, archive_collection, restore_collection, move_collection, create_document, update_document, archive_document, restore_document, move_document, write_template, add_attachment, delete_attachment, create_organization, rename_organization, create_directory_record, update_directory_record. Creation of organizations requires an instance administrator and all/exclude scope; rename requires current management permission and expected_name. Directory updates require current version, and writes require an idempotency request_key. No permanent document/collection deletion, account management, ACL change or Vault values through MCP. Successful calls are audited without document text or credential material.
 
 The database adapter creates a synthetic session only inside the same
 transaction to reuse the existing Runbooks ACL checks; it is never returned
@@ -101,14 +101,22 @@ Write tools:
   with `template unavailable or incompatible`. The source document and history
   are unchanged.
 - `add_attachment` (`document_id`, `filename`, optional `mime`,
-  `content_base64`, `request_key`) uploads immutable bytes through the existing
+  `content_base64`, `request_key`) uploads bytes through the existing
   attachment service and idempotency/quotas (10 MiB/file, 50 MiB and 100
   files/document). Allowed MIME values are `application/octet-stream`
   (default), `image/png`, `image/jpeg`, `image/gif` and `image/webp`; serving
   still re-sniffs bytes. MCP JSON/HTTP transport caps a request at 7 MiB
   (about 5 MiB raw attachment), so larger files use the REST attachment upload.
-  Individual attachment deletion is not provided in REST or MCP because
-  immutable revisions may reference an attachment; no deletion tool is exposed.
+- `delete_attachment` (`document_id`, `id`, `request_key`) permanently deletes
+  one attachment through the shared server deletion service. Current and
+  historical Markdown links are never checked or rewritten; broken links are
+  allowed by explicit owner decision. Requires live write permission on the
+  active document/collection (archived or detached objects fail), verifies the
+  attachment belongs to that document and records per-attachment audit events
+  without filename or content. Request-key replay returns the original result.
+  The shared REST endpoint `POST /api/v1/runbooks/attachments/delete` accepts
+  one or multiple attachment IDs (`ids`, 1–100) for a single document; MCP
+  exposes single deletion.
 
 All Runbooks writes reuse the existing request-key fingerprints, optimistic
 versions/revisions, live ACL checks, audit events, outside audit events and
@@ -322,5 +330,5 @@ retained for API compatibility but does not prune snapshot history (owner
 decision 25.12: history is permanent for the agent record). All calls are
 audited through the integration audit without secrets.
 
-The tool catalog has 31 read tools and 61 tools with a writable credential
-(30 write tools).
+The tool catalog has 31 read tools and 62 tools with a writable credential
+(31 write tools).

@@ -200,6 +200,11 @@ type mcpAttachmentAdd struct {
 	ContentBase64 string `json:"content_base64" jsonschema:"Base64-encoded file bytes; request JSON limit is 7 MiB (about 5 MiB raw)"`
 	Key           string `json:"request_key"`
 }
+type mcpAttachmentDelete struct {
+	DocumentID string `json:"document_id"`
+	ID         string `json:"id" jsonschema:"Attachment UUID to delete permanently"`
+	Key        string `json:"request_key"`
+}
 type mcpTemplates struct {
 	CollectionID string `json:"collection_id"`
 	Offset       int    `json:"offset,omitempty" jsonschema:"Pagination offset, page size 100"`
@@ -441,7 +446,7 @@ type mcpAgentPolicyWrite struct {
 
 func mcpAdd[T any](s *identity, server *mcp.Server, name, action, description string, write bool) {
 	closed := false
-	destructive := write && (strings.HasPrefix(action, "inventory.") || strings.HasPrefix(action, "agent."))
+	destructive := write && (strings.HasPrefix(action, "inventory.") || strings.HasPrefix(action, "agent.") || action == "attachment.delete")
 	mcp.AddTool(server, &mcp.Tool{Name: name, Description: description, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: !write, OpenWorldHint: &closed, DestructiveHint: &destructive, IdempotentHint: write}},
 		func(ctx context.Context, _ *mcp.CallToolRequest, args T) (*mcp.CallToolResult, any, error) {
 			access, ok := ctx.Value(integrationContext{}).(integrationAccess)
@@ -579,7 +584,8 @@ func (s *identity) mcpServer(write bool) *mcp.Server {
 		mcpAdd[mcpLifecycleVersion](s, server, "restore_document", "document.restore", "Restore an archived document and append an unchanged revision snapshot; requires current revision and request key.", true)
 		mcpAdd[mcpDocumentMove](s, server, "move_document", "document.move", "Move a document to another accessible collection; requires current revision, confirmed=true and request key.", true)
 		mcpAdd[mcpTemplateWrite](s, server, "write_template", "template.write", "Mark or unmark a reusable template (owner/admin) or instantiate it as a new document in the same collection (editor); requires current revision and request key.", true)
-		mcpAdd[mcpAttachmentAdd](s, server, "add_attachment", "attachment.upload", "Add an immutable attachment to a document using base64 bytes, filename, optional MIME and request key; subject to transport and attachment quotas.", true)
+		mcpAdd[mcpAttachmentAdd](s, server, "add_attachment", "attachment.upload", "Add an attachment to a document using base64 bytes, filename, optional MIME and request key; subject to transport and attachment quotas.", true)
+		mcpAdd[mcpAttachmentDelete](s, server, "delete_attachment", "attachment.delete", "Permanently delete one attachment of a document; current and historical Markdown links are not checked or rewritten and may become broken. Requires document_id, attachment id and request key.", true)
 		mcpAdd[mcpAgentScheduleWrite](s, server, "write_schedule", "agent.schedule_write", "Create, update or delete an organization-scoped agent schedule with request key and version.", true)
 		mcpAdd[mcpAgentGroupWrite](s, server, "write_group", "agent.group_write", "Create, update or delete an agent group in one organization.", true)
 		mcpAdd[mcpAgentRequestCreate](s, server, "create_agent_request", "agent.request_create", "Create one fixed-body agent request using a unique request key.", true)

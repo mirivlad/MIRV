@@ -57,7 +57,8 @@ No external objects or users are deleted. Document attachments follow their docu
 Responsive collection/document/editor panels, search, source/split/preview,
 Markdown toolbar, starter runbook templates, revision viewer, restore-as-new
 revision, single-file Markdown export, RU/EN and themes. Visual editor, document
-attachments, on-demand Mermaid diagrams, collection/document archive, restoration
+attachments with confirmed single and bulk deletion, on-demand Mermaid diagrams,
+collection/document archive, restoration
 and moves, four built-in starter templates, reusable document templates,
 per-document ACL, collection scopes, MCP tools (including Inventory links) and
 portable ZIP bundle export/import are included. User-managed template libraries
@@ -116,6 +117,12 @@ access to the active document and collection; verifies every attachment belongs
 to that document before deleting anything, records per-attachment audit events
 and replays the same request key idempotently. It never modifies document text
 or revision history and cannot delete attachments of another document.
+In the editor, writers can delete one attachment or select several/all of the
+current document's attachments with checkboxes. Every deletion opens a
+confirmation dialog with the file count; cancel changes nothing. After success
+the list updates in place without a reload and the unsaved editor draft is
+preserved. Links in the current document and historical revisions are neither
+checked nor rewritten, so broken links are accepted.
 
 ## Collection and document lifecycle
 

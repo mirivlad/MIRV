@@ -14,7 +14,8 @@ fail() { echo "agent release build failed: $*" >&2; exit 1; }
 usage() {
   cat >&2 <<'EOF'
 Usage: build-release.sh --version VERSION --commit SHA --output DIR
-                        [--context DIR] [--min-version VERSION] [--published-at RFC3339]
+                        --min-version VERSION [--context DIR]
+                        [--published-at RFC3339]
 EOF
   exit 2
 }
@@ -33,11 +34,24 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-[ -n "$version" ] && [ -n "$commit" ] && [ -n "$output" ] || usage
-printf '%s' "$version" | grep -Eq '^([0-9]+)\.([0-9]+)\.([0-9]+)(-rc\.[1-9][0-9]*)?$' || fail "invalid release version"
+[ -n "$version" ] && [ -n "$commit" ] && [ -n "$output" ] && [ -n "$min_version" ] || usage
+version_pattern='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$'
+printf '%s' "$version" | grep -Eq "$version_pattern" || fail "invalid release version"
 printf '%s' "$commit" | grep -Eq '^[a-f0-9]{40}$' || fail "invalid commit SHA"
-min_version=${min_version:-$version}
-printf '%s' "$min_version" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$' || fail "invalid minimum version"
+printf '%s' "$min_version" | grep -Eq "$version_pattern" || fail "invalid minimum version"
+python3 - "$min_version" "$version" <<'PY' || fail "minimum version exceeds release version"
+import re, sys
+pattern = re.compile(r'^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-rc\.([1-9][0-9]*))?$')
+def key(value):
+    match = pattern.fullmatch(value)
+    if not match:
+        raise SystemExit(1)
+    rc = match.group(4)
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3)),
+            1 if rc is None else 0, int(rc) if rc else 0)
+if key(sys.argv[1]) > key(sys.argv[2]):
+    raise SystemExit(1)
+PY
 published_at=${published_at:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
 python3 - "$published_at" <<'PY' || fail "invalid publication timestamp"
 import sys, time
@@ -186,9 +200,9 @@ with open(os.path.join(output, "manifest.json"), "w", encoding="utf-8") as handl
 PY
 chmod 0644 "$output/manifest.json"
 
-python3 - "$output" "$version" <<'PY'
+python3 - "$output" "$version" "$min_version" <<'PY'
 import hashlib, json, os, re, sys
-output, version = sys.argv[1:]
+output, version, min_version = sys.argv[1:]
 manifest_path = os.path.join(output, "manifest.json")
 manifest = json.load(open(manifest_path, encoding="utf-8"))
 if manifest.get("schema_version") != 1 or len(manifest.get("releases", [])) != 11:
@@ -200,6 +214,8 @@ for release in manifest["releases"]:
     key = release["version"] + "/" + release["artifact"]
     if release["version"] != version or key in seen:
         raise SystemExit("duplicate or wrong-version release")
+    if release["min_version"] != min_version:
+        raise SystemExit("wrong minimum version metadata")
     seen.add(key)
     data = open(os.path.join(output, release["version"], release["artifact"]), "rb").read()
     if len(data) != release["size"] or hashlib.sha256(data).hexdigest() != release["sha256"]:

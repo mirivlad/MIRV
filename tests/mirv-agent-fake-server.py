@@ -32,6 +32,7 @@ STATE = {
     "active_update": None,
     "update_downloads": 0,
     "update_reported": False,
+    "last_result": None,
 }
 
 
@@ -192,8 +193,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send_json(401, {"error": "invalid_credential"})
                 return
             request_id = path[len("/api/v1/mirv-agent/requests/"):-len("/result")].strip("/")
+            try:
+                result_payload = json.loads(body)
+            except Exception:
+                result_payload = None
             with LOCK:
                 STATE["results"] += 1
+                STATE["last_result"] = result_payload
                 if STATE["active_update"] is not None and STATE["active_update"]["request_id"] == request_id:
                     STATE["update_reported"] = True
             self.send_json(200, {"replayed": False, "state": "succeeded"})

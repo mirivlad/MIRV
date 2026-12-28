@@ -14,9 +14,12 @@ operator installation/operations/recovery is in
 [agent-operations.md](agent-operations.md) and configuration examples are in
 [`agent/examples/`](../agent/examples/README.md). The configured MIRV
 server is the trust source; no publisher signing keys or GitHub signing
-secrets are used. Release publication remains an explicit owner gate; the
-manual release workflow builds, embeds and verifies the unsigned artifact
-catalog, and no 0.5.0 release is published by this stage. Real target-OS
+secrets are used. `v0.5.0` was published on 27.12.2026 (tag `v0.5.0`, schema
+51); the current `main` branch (schema 53, including MCP parity migrations
+052–053) is prepared for patch release `v0.5.1` and is not published yet.
+Future release publication remains an explicit owner gate; the manual release
+workflow builds, embeds and verifies the unsigned artifact catalog, and
+branch pushes never publish releases. Real target-OS
 runtime checks that are
 unavailable on tomas (legacy Windows and other real-host scenarios) are
 declared, not confirmed, and become post-release owner tests per TMS #225. The
@@ -36,7 +39,7 @@ polls and executes supported requests sequentially, and reports one result.
 
 | Area | Required decision |
 |---|---|
-| Windows | Modern Windows x64 (Windows 10/11, Server 2016/2019/2022/2025) and legacy Windows x64 (Windows 7 SP1, 8, 8.1, Server 2008 R2 SP1, 2012, 2012 R2) are both mandatory deliverables; compatibility must be no worse than MirvMon v0.10.2 (verified baseline in section 1.1). MIRV pins the legacy Go 1.20.14 toolchain and verifies cross-compilation/tests with Go 1.26.12 modern/Linux; real target-OS runtime checks unavailable on tomas are declared, not confirmed, and are post-release owner tests per TMS #225 (not a blocker for the 0.5.0 release decision). |
+| Windows | Modern Windows x64 (Windows 10/11, Server 2016/2019/2022/2025) and legacy Windows x64 (Windows 7 SP1, 8, 8.1, Server 2008 R2 SP1, 2012, 2012 R2) are both mandatory deliverables; compatibility must be no worse than MirvMon v0.10.2 (verified baseline in section 1.1). MIRV pins the legacy Go 1.20.14 toolchain and verifies cross-compilation/tests with Go 1.26.12 modern/Linux; real target-OS runtime checks unavailable on tomas are declared, not confirmed, and are post-release owner tests per TMS #225 (not a blocker for the v0.5.0 release). |
 | Linux | amd64 and arm64; DEB, RPM and universal shell installer. |
 | Discovery | Newly detected devices are candidates by default; auto-create is optional per organization and off by default. |
 | Scheduling | Simple schedule (interval or time of day) plus CRON; snapshot history is kept for the lifetime of the PC agent record with no time-based snapshot retention (owner decision 25.12; other data retention unchanged). |
@@ -882,7 +885,11 @@ runs in `tests/compose-smoke.sh` (Chromium and, when enabled, Firefox).
   (`workflow_dispatch` only) builds all 11 supported artifacts, writes
   `manifest.json` entries with version, artifact, os, arch, sha256, size,
   min_version and published_at, and embeds the manifest, installers and
-  immutable artifacts into the MIRV image. The image serves
+  immutable artifacts into the MIRV image. Release builds require an explicit
+  validated `min_version` (`--min-version` in `build-release.sh`, and the
+  `min_version` workflow input for `publish`, validated as semver not newer
+  than the release tag); for `v0.5.1` the minimum compatible installed version
+  is `0.5.0`. The image serves
   `/api/v1/mirv-agent/artifacts/manifest.json`, `install.sh`, `install.ps1`
   and `/{version}/{artifact}` from the exact verified build.
 - Update request payload contains only manifest fields
@@ -922,7 +929,9 @@ runs in `tests/compose-smoke.sh` (Chromium and, when enabled, Firefox).
   platform/version/min_version errors, unsafe staged file, replaced/corrupted
   install, service restart/health failure and `.previous` rollback for Linux
   amd64/arm64 and Windows modern/legacy builds, plus full unsigned catalog
-  build/serve/install/update e2e. Compatibility with earlier signed-build
+  build/serve/install/update e2e, generated `v0.5.1` manifests with
+  `min_version=0.5.0`, and the isolated `0.5.0 -> 0.5.1` update scenario.
+  Compatibility with earlier signed-build
   agents/bootstrap files and migration 051 are described in
   [agent-operations.md](agent-operations.md).
 
@@ -1433,7 +1442,9 @@ release decision). The list below is the verification coverage map.
   crash/restart reconciliation and mismatch diagnosis; registry partial-EOF
   bounded enumeration.
 - PostgreSQL integration (isolated PostgreSQL 17/Compose): migrations 035+
-  upgrade from v0.4.0-rc.2, checksum/replay (036 unchanged, 040 additive),
+  upgrade from v0.4.0-rc.2 and v0.5.0 (schema 51 to 53 with populated
+  Inventory/stock/Runbooks attachments/agent data, repeated migration, restart
+  and MCP reads), checksum/replay (036 unchanged, 040 additive),
   RLS/SECURITY DEFINER grants, cross-tenant/wrong agent/expired/revoked/
   cookie/CSRF negatives, archive/purge detach and delete,
   requests/schedules interval/time/cron no-catch-up, offline coalescing over
@@ -1465,7 +1476,7 @@ release decision). The list below is the verification coverage map.
   MSI/EXE/legacy build and PowerShell script parse/selection compile/package
   checks, with real Windows MSI/EXE silent install/service/update/rollback
   marked declared, not confirmed until post-release owner tests (not a blocker
-  for the 0.5.0 release decision per TMS #225);
+  for the v0.5.0 release per TMS #225);
   joint install with MirvMon Agent on one host;
   server outage redelivery of the current snapshot without duplicates; first
   snapshot after enroll; bulk request/cancel; rotate/revoke; unsigned
@@ -1497,4 +1508,6 @@ release decision). The list below is the verification coverage map.
   builds all 11 artifacts, embeds the unsigned manifest/catalog and installers
   in the image, verifies the exact published image and publishes without
   publisher keys or GitHub signing secrets; branch pushes and ordinary CI
-  runs never publish a release.
+  runs never publish a release. `v0.5.0` was published on 27.12.2026; `v0.5.1`
+  remains unpublished and requires the same owner approval and green CI on the
+  exact commit.

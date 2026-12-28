@@ -20,9 +20,9 @@ configuration/bootstrap examples are in [`examples/`](examples/README.md);
 verification results and declared/unconfirmed scenarios are in
 [`docs/agent-verification.md`](../docs/agent-verification.md). The manual
 release workflow builds, embeds and verifies the unsigned artifact catalog
-without publisher keys or signing secrets; owner acceptance/publication
-approval remains an explicit owner step, and no 0.5.0 release is published by
-branch pushes.
+without publisher keys or signing secrets; `v0.5.0` was published on
+27.12.2026, owner acceptance/publication approval remains an explicit owner
+step for future releases, and branch pushes never publish releases.
 
 ## Stage 3 and 4 scope
 
@@ -195,8 +195,8 @@ Compatibility is no worse than MirvMon v0.10.2 (commit
 CI cross-compiles all four target artifacts and all Windows-tagged test
 packages with both toolchains, but does not boot target OS VMs. Per TMS #225,
 unavailable real target-OS runtime checks (modern/legacy Windows, arm64 Linux)
-are declared, not confirmed, are not a blocker for the 0.5.0 release decision,
-and become post-release owner practical tests; see
+are declared, not confirmed, were not a blocker for the v0.5.0 release, and
+remain post-release owner practical tests; see
 [`docs/agent-verification.md`](../docs/agent-verification.md).
 
 ## Build, test and artifacts
@@ -237,11 +237,14 @@ agent/packaging/windows/build-packages.sh --version 0.5.0 --output dist \
 Stage 10 (TMS #225) adds verification/docs/examples; TMS #300 (revised
 27.12.2026) integrates the existing build and unsigned catalog into the
 manual release workflow (`workflow_dispatch`): it builds all supported
-artifacts, embeds the manifest with versions/sizes/SHA-256 and installers in
-the image, verifies the exact published image, and publishes the release
-without publisher keys or GitHub signing secrets. Owner acceptance and
-release publication remain explicit owner decisions; branch pushes never
-publish a release and the preview release workflow stays manual
+artifacts, embeds the manifest with versions/sizes/SHA-256/min_version and
+installers in the image, verifies the exact published image, and publishes
+the release without publisher keys or GitHub signing secrets. `v0.5.0` was
+published on 27.12.2026 (schema 51). Release publication requires explicit
+owner approval, the workflow requires an explicit validated `min_version`
+input for publish (`0.5.0` for `v0.5.1`, so installed 0.5.0 agents can
+self-update), and `build-release.sh` requires `--min-version`. Branch pushes
+never publish a release and the preview release workflow stays manual
 (`workflow_dispatch`).
 
 ## Tests
@@ -255,9 +258,10 @@ service account/health/first snapshot, and coexistence with MirvMon
 paths/services. It also checks statically that the agent has no inbound
 listener, no MirvMon runtime dependency/import and no MirvMon agent/management
 API namespace. The release smoke test `tests/agent-release-smoke.sh` (CI job
-`agent-release`) exercises the release build without keys: all 11 artifacts,
-manifest/catalog validation, exact image serving, install from the built
-server catalog, and negative mismatch/missing/invalid scenarios.
+`agent-release`) exercises the release build without keys: all 11 v0.5.1
+artifacts with `min_version=0.5.0`, manifest/catalog validation, exact image
+serving, install from the built server catalog, and negative
+mismatch/missing/invalid scenarios.
 Compatibility with earlier signed-build agents and bootstrap files is
 documented in
 [`docs/agent-operations.md`](../docs/agent-operations.md); no publisher keys

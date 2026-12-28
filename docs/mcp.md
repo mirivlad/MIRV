@@ -165,8 +165,8 @@ The initial implementation is a local authorization server, not an OIDC
 provider: no CIMD, ID tokens, confidential client authentication, SSO or MFA
 yet. Practical acceptance with real external clients (ChatGPT, LM Studio or
 equivalent Bearer client), write/ACL/revocation behavior and the HTTPS reverse
-proxy path remains required before final 0.4.0; a synthetic OAuth client test
-does not establish actual host interoperability.
+proxy path remains required before relying on MCP as a production interface;
+a synthetic OAuth client test does not establish actual host interoperability.
 
 References:
 - https://developers.openai.com/plugins/build/auth

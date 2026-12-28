@@ -8,8 +8,9 @@ artifact catalog migration 051, Inventory MCP parity migration 052 and
 Runbooks MCP parity migration 053). This
 ADR supersedes the Agent direction in
 ADR 0009, including the former remote activation and MirvMon integration
-direction. No 0.5.0 release has been published; release publication remains an
-explicit owner gate. Related tasks: #213, #215, #216–#225, #300.
+direction. `v0.5.0` was published on 27.12.2026 (tag `v0.5.0`, schema 51);
+future release publication remains an explicit owner gate and branch pushes
+never publish releases. Related tasks: #213, #215, #216–#225, #300, #351.
 
 ## Owner decisions recorded
 
@@ -155,7 +156,9 @@ The complete endpoint, payload and error contract is in
 
 - PostgreSQL is the only new persistence; no new service, broker or search
   engine. Migrations begin at 035, leave 001–034 untouched, are forward-only
-  and are tested as an upgrade from v0.4.0-rc.2.
+  and are tested as an upgrade from v0.4.0-rc.2 (schema 34) and v0.5.0
+  (schema 51 to current schema 53 with populated data, repeated migration and
+  restart).
 - Proposed schema `mirv_agent` owns registration keys, agent registrations,
   credentials, groups, schedules, requests/events, snapshots, normalized
   observations/identifiers, observation-to-asset matches, discrepancies,
@@ -288,7 +291,9 @@ risk in exchange for no publisher key infrastructure.
   approval. The manual `workflow_dispatch` release workflow (TMS #300)
   builds all supported agent artifacts, embeds the unsigned catalog/installers
   in the image, verifies the exact published image and publishes the release
-  without signing keys or GitHub secrets. No release is published by branch
-  pushes or ordinary CI. Compatibility limits with earlier signed-build agents
-  and bootstrap files are documented in
-  [agent-operations.md](../agent-operations.md).
+  without signing keys or GitHub secrets. `v0.5.0` was published on 27.12.2026;
+  future releases remain owner-gated, and branch pushes or ordinary CI never
+  publish releases. Release builds require an explicit validated `min_version`
+  (0.5.0 for `v0.5.1`) so self-update from v0.5.0 remains compatible.
+  Compatibility limits with earlier signed-build agents and bootstrap files
+  are documented in [agent-operations.md](../agent-operations.md).

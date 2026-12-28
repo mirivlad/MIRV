@@ -79,8 +79,23 @@ test "$(owner_sql -c 'SELECT count(*) FROM mirv_inv.links')" = 0
 test "$(owner_sql -c 'SELECT count(*)>0 FROM mirv_inv.requests')" = t
 test "$(owner_sql -c "SELECT has_function_privilege('mirv_runtime','mirv_inv.asset_json(uuid)','EXECUTE') OR has_function_privilege('mirv_runtime','mirv_inv.append_history(uuid,uuid,text)','EXECUTE') OR has_function_privilege('mirv_runtime','mirv_inv.write_base(bytea,uuid,uuid,text,integer,text,jsonb)','EXECUTE') OR has_function_privilege('mirv_runtime','mirv_inv.record_lifecycle(uuid,uuid,text,jsonb)','EXECUTE')")" = f
 echo 'PASS: no orphan Inventory records after purge, request tombstones and private helper privileges'
+owner_sql <<'SQL'
+BEGIN;
+INSERT INTO mirv.organizations(id,name) VALUES ('30000000-0000-4000-8000-000000000316','MCP conflict fixture');
+INSERT INTO mirv.memberships(org_id,user_id,role)
+ SELECT '30000000-0000-4000-8000-000000000316',id,'owner' FROM mirv.users WHERE username='rootadmin';
+ALTER TABLE mirv_inv.assets DISABLE TRIGGER inventory_identity_guard;
+INSERT INTO mirv_inv.assets(id,org_id,name,kind,manufacturer,serial_number,inventory_number,serial_conflict,inventory_conflict) VALUES
+ ('30000000-0000-4000-8000-000000000317','30000000-0000-4000-8000-000000000316','Conflict card A','server','Acme','CONF-S','CONF-I',true,true),
+ ('30000000-0000-4000-8000-000000000318','30000000-0000-4000-8000-000000000316','Conflict card B','server','Acme','CONF-S','CONF-I',true,true);
+COMMIT;
+SQL
+owner_sql -c "ALTER TABLE mirv_inv.assets ENABLE TRIGGER inventory_identity_guard"
 owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
 python3 tests/mcp-smoke.py
+test "$(owner_sql -c "SELECT count(*) FROM mirv.organizations WHERE id='30000000-0000-4000-8000-000000000316'")" = 0
+test "$(owner_sql -c "SELECT count(DISTINCT action) FROM mirv_auth.integration_audit WHERE action LIKE 'mcp.inventory.%'")" -ge 14
+echo 'PASS: Inventory MCP actions audited, conflict fixture purged'
 owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
 python3 tests/standalone-smoke.py
 test "$(runtime_sql -c "SELECT has_table_privilege(current_user,'mirv_kb.outside_events','SELECT')")" = f

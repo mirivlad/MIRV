@@ -212,9 +212,11 @@ Explicit null clears a value; non-software assets cannot have these fields.
 The fields describe entitlement, not activation keys or actual installed seats.
 License keys belong in Vault. GET /inventory/software/expiring returns up to
 100 accessible retained, non-archived assets with an expired or next-30-day
-expiry, oldest first; the Overview links directly to the asset. A null date
-does not generate a reminder. Software associations with devices are a separate
-typed-links feature; staff assignment uses the existing optional reference.
+expiry, oldest first by expiry date then ID; the Overview links directly to the
+asset. The same service backs MCP `list_expiring_software` with an explicit
+organization and offset pagination. A null date does not generate a reminder.
+Software associations with devices are a separate typed-links feature; staff
+assignment uses the existing optional reference.
 
 ## Portable asset table exchange (032)
 
@@ -239,12 +241,28 @@ one invalid row rolls back the entire import. Exact commit replay returns the
 original count, changed contents under the same key conflict. Readers may
 export, but only editors/admins/owners may import.
 
-## MCP Inventory (033)
+## MCP Inventory (033–052)
 
 See [MCP tools](mcp.md). Explicit organization's token scope is checked before
 using shared Inventory services; private custody is not exposed. Both
 organizations are checked for transfers and historical scopes are filtered
-before paging.
+before paging. Migration 052 extends read support with warehouse/reserve stock
+filtering, component target candidates, paginated expiring software, link
+candidate search and pre-pagination link filters; it also adds `actor_type` to
+MCP history snapshots and explicit duplicate identifier errors. Identity
+conflict flags are visible through cards and resolved through the same card
+update path.
+
+MCP is not a complete parity surface yet; the remaining limitations are
+intentional and require separate approval before implementation:
+
+- CSV/XLSX bulk import/export remains REST-only due to binary spreadsheet
+  transport, preview/rollback and formula/size validation semantics.
+- Private `unassigned` custody listing and `assign` are excluded because MCP
+  credentials are organization/membership scoped and cannot represent a
+  personal custodian without a new credential model.
+- Vault links (including labels and targets) are excluded from MCP to keep
+  Vault metadata and secret values outside the integration surface.
 
 ## Related records (034)
 

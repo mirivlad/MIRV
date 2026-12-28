@@ -202,11 +202,29 @@ type mcpInventoryList struct {
 	Allocation string `json:"allocation,omitempty"`
 	Q          string `json:"q,omitempty"`
 	Archived   bool   `json:"archived,omitempty"`
+	Stock      bool   `json:"stock,omitempty" jsonschema:"Only warehouse and reserve assets"`
 	Offset     int    `json:"offset,omitempty"`
 }
 type mcpInventoryID struct {
 	OrgID  string `json:"org_id"`
 	ID     string `json:"id"`
+	Offset int    `json:"offset,omitempty"`
+}
+type mcpInventoryTargets struct {
+	OrgID  string `json:"org_id"`
+	ID     string `json:"id"`
+	Q      string `json:"q,omitempty"`
+	Offset int    `json:"offset,omitempty"`
+}
+type mcpExpiringSoftware struct {
+	OrgID  string `json:"org_id"`
+	Offset int    `json:"offset,omitempty" jsonschema:"Pagination offset, page size 100"`
+}
+type mcpAssetLinks struct {
+	OrgID  string `json:"org_id"`
+	ID     string `json:"id"`
+	Kind   string `json:"kind,omitempty" jsonschema:"Optional asset or runbook filter"`
+	Q      string `json:"q,omitempty"`
 	Offset int    `json:"offset,omitempty"`
 }
 type mcpStockList struct {
@@ -389,7 +407,7 @@ func mcpAdd[T any](s *identity, server *mcp.Server, name, action, description st
 			if strings.HasPrefix(action, "agent.") {
 				query = "SELECT mirv_agent.integration_call($1,$2,$3::jsonb)"
 			}
-			if action == "inventory.links" || action == "inventory.link_write" {
+			if action == "inventory.links" || action == "inventory.link_write" || action == "inventory.link_targets" {
 				query = "SELECT mirv_inv.integration_links($1,$2,$3::jsonb)"
 			}
 			err = s.pool.QueryRow(ctx, query, access.digest, action, payload).Scan(&out)
@@ -405,7 +423,20 @@ func mcpAdd[T any](s *identity, server *mcp.Server, name, action, description st
 						return nil, nil, errors.New("request unavailable")
 					case "M0038":
 						return nil, nil, errors.New("rate limited")
-					case "M0011", "M0014", "M0001", "M0025", "M0026", "M0028", "M0029", "M0040", "M0041", "23505":
+					case "M0040":
+						return nil, nil, errors.New("duplicate serial number")
+					case "M0041":
+						return nil, nil, errors.New("duplicate inventory number")
+					case "23505":
+						switch pe.ConstraintName {
+						case "inv_assets_serial_unique":
+							return nil, nil, errors.New("duplicate serial number")
+						case "inv_assets_inventory_unique":
+							return nil, nil, errors.New("duplicate inventory number")
+						default:
+							return nil, nil, errors.New("revision, state, identifier or request-key conflict")
+						}
+					case "M0011", "M0014", "M0001", "M0025", "M0026", "M0028", "M0029":
 						return nil, nil, errors.New("revision, state, identifier or request-key conflict")
 					case "22023", "22P02", "22008", "22003", "23514", "M0034", "M0035", "M0036":
 						return nil, nil, errors.New("invalid arguments")
@@ -425,12 +456,15 @@ func (s *identity) mcpServer(write bool) *mcp.Server {
 	mcpAdd[mcpRevision](s, server, "get_revision", "revision", "Read one exact historical revision of an accessible document.", false)
 	mcpAdd[mcpOrgList](s, server, "list_organizations", "org.list", "List/search active organizations in the credential scope.", false)
 	mcpAdd[mcpDirectoryList](s, server, "list_directory", "directory.list", "List/search staff, departments or locations in allowed organizations.", false)
-	mcpAdd[mcpInventoryList](s, server, "list_assets", "inventory.assets", "Search inventory assets in one authorized organization; page size 100.", false)
-	mcpAdd[mcpInventoryID](s, server, "get_asset", "inventory.asset", "Read an asset card by ID and explicit organization.", false)
-	mcpAdd[mcpInventoryID](s, server, "list_asset_history", "inventory.history", "Read authorized historical snapshots; page size 100.", false)
+	mcpAdd[mcpInventoryList](s, server, "list_assets", "inventory.assets", "Search inventory assets in one authorized organization, optionally warehouse/reserve only; page size 100.", false)
+	mcpAdd[mcpInventoryID](s, server, "get_asset", "inventory.asset", "Read an asset card by ID and explicit organization, including configuration, software and conflict flags.", false)
+	mcpAdd[mcpInventoryID](s, server, "list_asset_history", "inventory.history", "Read authorized historical snapshots and lifecycle events; page size 100.", false)
 	mcpAdd[mcpInventoryID](s, server, "list_asset_components", "inventory.components", "List installed components of a host.", false)
+	mcpAdd[mcpInventoryTargets](s, server, "list_asset_targets", "inventory.targets", "List active physical host candidates in the same authorized organization for installing or moving a component; page size 100.", false)
+	mcpAdd[mcpExpiringSoftware](s, server, "list_expiring_software", "inventory.expiring", "List retained active software cards in one authorized organization whose license is expired or expires within 30 days, ordered by expiry then ID; page size 100.", false)
 	mcpAdd[mcpStockList](s, server, "list_stock", "inventory.stock", "Search quantitative stock, optionally low balances.", false)
-	mcpAdd[mcpInventoryID](s, server, "list_asset_links", "inventory.links", "List authorized software/device and Runbook links. Vault links are not exposed.", false)
+	mcpAdd[mcpAssetLinks](s, server, "list_asset_links", "inventory.links", "List authorized software/device and Runbook links with optional kind and query filters. Vault links are not exposed.", false)
+	mcpAdd[mcpAssetLinks](s, server, "list_asset_link_targets", "inventory.link_targets", "Search linkable active assets or accessible Runbooks with optional kind and query filters. Vault links are not exposed.", false)
 	mcpAdd[mcpStockView](s, server, "get_stock", "inventory.stock_detail", "Read quantitative stock item, lots or history.", false)
 	mcpAdd[mcpAgentList](s, server, "list_agents", "agent.list", "List agents in one explicit authorized organization; page size 100.", false)
 	mcpAdd[mcpAgentGet](s, server, "get_agent", "agent.get", "Read one agent registration in the explicit organization.", false)
@@ -445,7 +479,7 @@ func (s *identity) mcpServer(write bool) *mcp.Server {
 	mcpAdd[mcpAgentOrg](s, server, "get_agent_policy", "agent.policy_get", "Read agent auto-create and retention policy for one organization.", false)
 	if write {
 		mcpAdd[mcpLinkWrite](s, server, "write_asset_link", "inventory.link_write", "Add or remove software/device or Runbook link. Use current source version, target asset version if applicable, and request key.", true)
-		mcpAdd[mcpInventoryWrite](s, server, "write_asset", "inventory.write", "Create, update, archive or restore an asset. Fields are strings or null. Use current version and unique request key.", true)
+		mcpAdd[mcpInventoryWrite](s, server, "write_asset", "inventory.write", "Create, update, archive or restore an asset. Update replaces editable fields, including software and identity fields; use current version and unique request key. Correcting a conflicting serial or inventory number resolves identifier conflicts.", true)
 		mcpAdd[mcpLifecycle](s, server, "asset_lifecycle", "inventory.lifecycle", "Move a component, record disposition or transfer assets to another allowed organization; exact fields and current versions required.", true)
 		mcpAdd[mcpInventoryWrite](s, server, "write_stock", "inventory.stock_write", "Create/update or receive, consume, return, move, adjust, extract, dispose, archive or restore a material. Decimal quantities are strings; supply current version and request key.", true)
 		mcpAdd[mcpOrgCreate](s, server, "create_organization", "org.create", "Create organization as instance administrator using an all/exclude scope.", true)

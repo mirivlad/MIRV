@@ -51,9 +51,13 @@ def call(t,name,args,error=False):
         return
     assert not x["result"].get("isError"),(name,x)
     return json.loads(x["result"]["content"][0]["text"])
+def call_error(t,name,args):
+    x=rpc(t,"tools/call",{"name":name,"arguments":args})
+    assert "error" in x or x.get("result",{}).get("isError"),(name,x)
+    return json.dumps(x)
 r=ro["token"];w=rw["token"]
-assert len(rpc(r,"tools/list")["result"]["tools"])==25
-assert len(rpc(w,"tools/list")["result"]["tools"])==46
+assert len(rpc(r,"tools/list")["result"]["tools"])==28
+assert len(rpc(w,"tools/list")["result"]["tools"])==49
 assert [x["id"] for x in call(r,"list_collections",{})]==[ca]
 assert call(r,"get_document",{"id":da})["body"]=="synthetic text A"
 call(r,"get_document",{"id":db},True)
@@ -66,20 +70,112 @@ did=created["id"]
 assert call(w,"update_document",{"id":did,"title":"Updated through MCP","body":"changed","revision":1,"request_key":"mcp-update-doc"})["revision"]==2
 assert len(call(r,"list_revisions",{"id":did}))==2
 assert call(r,"get_revision",{"id":did,"offset":1})["body"]=="test"
-# Inventory MCP: explicit scope, versions, idempotency, stock mutation and transfer denial.
+# Inventory MCP: explicit scope, versions, idempotency, cards, filters,
+# composition, snapshots, conflicts, links and write denial.
 card={"org_id":a,"action":"create","version":0,"request_key":"mcp-asset-create","fields":{"name":"MCP server","kind":"server"}}
 asset=call(w,"write_asset",card)
 assert call(w,"write_asset",card)==asset
 aid=asset["id"]
 assert call(r,"list_assets",{"org_id":a,"q":"MCP server"})[0]["id"]==aid
 assert call(r,"get_asset",{"org_id":a,"id":aid})["version"]==1
-assert len(call(r,"list_asset_history",{"org_id":a,"id":aid}))==1
+history=call(r,"list_asset_history",{"org_id":a,"id":aid})
+assert len(history)==1 and history[0]["action"]=="create" and history[0]["actor_type"]=="user"
+assert history[0]["snapshot"]["name"]=="MCP server" and history[0]["snapshot"]["kind"]=="server"
 assert call(r,"list_asset_components",{"org_id":a,"id":aid})==[]
 call(r,"write_asset",card,True)
 call(r,"list_assets",{"org_id":b},True)
 foreign=api("/inventory/write",body={**card,"org_id":b,"request_key":"mcp-foreign"})["id"]
 call(r,"get_asset",{"org_id":a,"id":foreign},True)
+call(r,"list_asset_targets",{"org_id":a,"id":foreign},True)
 call(w,"asset_lifecycle",{"org_id":a,"id":aid,"version":1,"request_key":"mcp-transfer-deny","action":"transfer","fields":{"target_org_id":b,"children":[]}},True)
+# Card create/update/archive/restore, full replacement metadata and duplicate errors.
+editable_fields={"name":"MCP editable PC","kind":"pc","manufacturer":"TestCo","serial_number":"MCP-EDIT-SN","inventory_number":"MCP-EDIT-INV","allocation":"service","condition":"working","accounting":"booked","obsolescence":"current","supplier":"Supplier A","purchased_on":"2025-01-02","warranty_until":"2028-01-02","notes":"initial"}
+editable=call(w,"write_asset",{"org_id":a,"action":"create","version":0,"request_key":"mcp-edit-create","fields":editable_fields})
+eid=editable["id"]
+detail=call(r,"get_asset",{"org_id":a,"id":eid})
+assert detail["manufacturer"]=="TestCo" and detail["serial_number"]=="MCP-EDIT-SN" and detail["notes"]=="initial"
+assert detail["serial_conflict"] is False and detail["inventory_conflict"] is False
+dup_err=call_error(w,"write_asset",{"org_id":a,"action":"create","version":0,"request_key":"mcp-edit-dup-sn","fields":{"name":"Duplicate serial","kind":"pc","manufacturer":"TestCo","serial_number":" mcp-edit-sn ","inventory_number":"MCP-DUP-SN"}})
+assert "duplicate serial number" in dup_err,dup_err
+dup_err=call_error(w,"write_asset",{"org_id":a,"action":"create","version":0,"request_key":"mcp-edit-dup-inv","fields":{"name":"Duplicate inventory","kind":"server","manufacturer":"OtherCo","serial_number":"MCP-DUP-INV","inventory_number":"mcp-edit-inv"}})
+assert "duplicate inventory number" in dup_err,dup_err
+updated_fields={**editable_fields,"name":"MCP editable PC updated","condition":"faulty","notes":"updated"}
+updated=call(w,"write_asset",{"org_id":a,"id":eid,"action":"update","version":1,"request_key":"mcp-edit-update","fields":updated_fields})
+assert updated["version"]==2
+call(w,"write_asset",{"org_id":a,"id":eid,"action":"update","version":1,"request_key":"mcp-edit-stale","fields":updated_fields},True)
+detail=call(r,"get_asset",{"org_id":a,"id":eid})
+assert detail["name"]=="MCP editable PC updated" and detail["condition"]=="faulty" and detail["notes"]=="updated" and detail["purchased_on"]=="2025-01-02"
+assert len(call(r,"list_asset_history",{"org_id":a,"id":eid}))==2
+archived=call(w,"write_asset",{"org_id":a,"id":eid,"action":"archive","version":2,"request_key":"mcp-edit-archive"})
+assert archived["version"]==3
+assert eid not in [x["id"] for x in call(r,"list_assets",{"org_id":a,"q":"MCP editable"})]
+assert eid in [x["id"] for x in call(r,"list_assets",{"org_id":a,"q":"MCP editable","archived":True})]
+restored=call(w,"write_asset",{"org_id":a,"id":eid,"action":"restore","version":3,"request_key":"mcp-edit-restore"})
+assert restored["version"]==4
+assert call(r,"get_asset",{"org_id":a,"id":eid})["archived_at"] is None
+# Warehouse/reserve filter and expiring software metadata.
+warehouse=call(w,"write_asset",{"org_id":a,"action":"create","version":0,"request_key":"mcp-stock-asset","fields":{"name":"MCP warehouse PC","kind":"pc","allocation":"warehouse"}})["id"]
+stock_rows=call(r,"list_assets",{"org_id":a,"stock":True})
+assert warehouse in [x["id"] for x in stock_rows] and eid not in [x["id"] for x in stock_rows]
+assert all(x["allocation"] in ("warehouse","reserve") for x in stock_rows)
+assert call(r,"list_assets",{"org_id":a,"kind":"pc","q":"MCP warehouse"})[0]["id"]==warehouse
+import datetime
+license_until=(datetime.date.today()+datetime.timedelta(days=5)).isoformat()
+software=call(w,"write_asset",{"org_id":a,"action":"create","version":0,"request_key":"mcp-license","fields":{"name":"MCP expiring license","kind":"software","software_version":"1.0","license_type":"subscription","license_seats":"10","license_until":license_until}})
+soft_id=software["id"]
+soft_detail=call(r,"get_asset",{"org_id":a,"id":soft_id})
+assert soft_detail["software_version"]=="1.0" and soft_detail["license_type"]=="subscription" and soft_detail["license_seats"]==10 and soft_detail["license_until"]==license_until
+assert [x["id"] for x in call(r,"list_expiring_software",{"org_id":a})]==[soft_id]
+call(r,"list_expiring_software",{"org_id":b},True)
+# Shared REST/MCP expiring software service: stable ordered pagination over 100 rows.
+lic_org=org("MCP license pagination","mcp-license-org")
+lictok=api("/integrations/tokens",body={"scope_mode":"include","org_ids":[lic_org],"outside":False,"label":"license pagination","can_write":True,"days":1})
+init(lictok["token"]);lt=lictok["token"]
+license_rows=[]
+for i in range(105):
+    until=(datetime.date.today()+datetime.timedelta(days=1+(i%29))).isoformat()
+    made=call(lt,"write_asset",{"org_id":lic_org,"action":"create","version":0,"request_key":f"mcp-license-page-{i}","fields":{"name":f"License {i:03d}","kind":"software","license_until":until}})
+    license_rows.append((until,made["id"]))
+expected_order=sorted(license_rows)
+page1=call(lt,"list_expiring_software",{"org_id":lic_org})
+page2=call(lt,"list_expiring_software",{"org_id":lic_org,"offset":100})
+assert len(page1)==100 and len(page2)==5
+assert [(x["license_until"],x["id"]) for x in page1]==expected_order[:100]
+assert [(x["license_until"],x["id"]) for x in page2]==expected_order[100:]
+assert call(lt,"list_expiring_software",{"org_id":lic_org,"offset":100})==page2
+assert call(lt,"list_expiring_software",{"org_id":lic_org,"offset":200})==[]
+call(lt,"list_expiring_software",{"org_id":lic_org,"offset":-1},True)
+call(r,"list_expiring_software",{"org_id":lic_org},True)
+rest_expiring=api("/inventory/software/expiring")
+assert len(rest_expiring)==100
+assert [(x["license_until"],x["id"]) for x in rest_expiring]==sorted((x["license_until"],x["id"]) for x in rest_expiring)
+assert {x["id"] for x in rest_expiring}.issubset({x[1] for x in license_rows}|{soft_id})
+api("/integrations/tokens/"+lictok["credential"]["id"]+"/revoke",body={})
+rpc(lt,"tools/list",status=401)
+# Component composition: targets, install, components, move out and dispose.
+host=call(w,"write_asset",{"org_id":a,"action":"create","version":0,"request_key":"mcp-comp-host","fields":{"name":"MCP composition host","kind":"pc","allocation":"service","manufacturer":"HostCo"}})
+host_id=host["id"]
+comp=call(w,"write_asset",{"org_id":a,"action":"create","version":0,"request_key":"mcp-comp-disk","fields":{"name":"MCP disk","kind":"component","component_type":"disk","manufacturer":"DiskCo","serial_number":"MCP-DISK-1","allocation":"warehouse"}})
+comp_id=comp["id"]
+targets=call(r,"list_asset_targets",{"org_id":a,"id":comp_id,"q":"composition"})
+assert [x["id"] for x in targets]==[host_id]
+installed=call(w,"asset_lifecycle",{"org_id":a,"id":comp_id,"version":1,"request_key":"mcp-comp-install","action":"move","fields":{"target_id":host_id,"target_version":1}})
+assert installed["version"]==2
+host_detail=call(r,"get_asset",{"org_id":a,"id":host_id})
+assert host_detail["component_count"]==1 and host_detail["version"]==2
+assert [x["id"] for x in call(r,"list_asset_components",{"org_id":a,"id":host_id})]==[comp_id]
+assert host_id not in [x["id"] for x in call(r,"list_asset_targets",{"org_id":a,"id":comp_id})]
+moved=call(w,"asset_lifecycle",{"org_id":a,"id":comp_id,"version":2,"request_key":"mcp-comp-remove","action":"move","fields":{"source_version":2,"allocation":"reserve"}})
+assert moved["version"]==3
+comp_detail=call(r,"get_asset",{"org_id":a,"id":comp_id})
+assert comp_detail["parent_id"] is None and comp_detail["allocation"]=="reserve"
+assert call(r,"list_asset_components",{"org_id":a,"id":host_id})==[]
+disposed=call(w,"asset_lifecycle",{"org_id":a,"id":comp_id,"version":3,"request_key":"mcp-comp-dispose","action":"dispose","fields":{"disposition":"sold","date":"2026-12-17","recipient":"Synthetic buyer","price":"10.00","currency":"RUB","sanitization":"recorded","notes":"sold via MCP"}})
+assert disposed["version"]==4
+comp_detail=call(r,"get_asset",{"org_id":a,"id":comp_id})
+assert comp_detail["disposition"]=="sold" and comp_detail["disposition_on"]=="2026-12-17" and comp_detail["archived_at"] is None
+assert call(r,"list_asset_history",{"org_id":a,"id":comp_id})[0]["snapshot"]["event"]["price"]=="10.00"
+# Stock tools and transfer denial.
 mat=call(w,"write_stock",{"org_id":a,"action":"create","version":0,"request_key":"mcp-stock","fields":{"name":"MCP cables","unit":"meter"}})["id"]
 received={"org_id":a,"id":mat,"action":"receive","version":1,"request_key":"mcp-stock-in","fields":{"quantity":"10.5","date":"2026-12-17"}}
 assert call(w,"write_stock",received)==call(w,"write_stock",received)
@@ -89,14 +185,45 @@ assert call(r,"list_stock",{"org_id":a,"q":"MCP cables"})[0]["id"]==mat
 call(w,"write_stock",{**received,"action":"move","version":2,"request_key":"mcp-stock-cross","fields":{"quantity":"1","target_org_id":b}},True)
 call(w,"write_stock",{**received,"action":"consume","version":2,"request_key":"mcp-stock-overdraw","fields":{"quantity":"11"}},True)
 assert call(r,"get_stock",{"org_id":a,"id":mat})["quantity"] in ("10.500","10.5")
+# Links: candidate search, kind/query filters and Vault exclusion.
 linked=call(w,"write_asset",{**card,"request_key":"mcp-linked-asset"})["id"]
+candidates=call(r,"list_asset_link_targets",{"org_id":a,"id":linked,"kind":"runbook","q":"Visible"})
+assert [x["target_id"] for x in candidates]==[da]
+call(r,"list_asset_link_targets",{"org_id":a,"id":linked,"kind":"vault"},True)
 link_args={"org_id":a,"id":linked,"version":1,"target_id":da,"kind":"runbook","action":"add","request_key":"mcp-link"}
 assert call(w,"write_asset_link",link_args)==call(w,"write_asset_link",link_args)
 assert [x["target_id"] for x in call(r,"list_asset_links",{"org_id":a,"id":linked})]==[da]
+assert [x["target_id"] for x in call(r,"list_asset_links",{"org_id":a,"id":linked,"kind":"runbook","q":"Visible"})]==[da]
+assert call(r,"list_asset_links",{"org_id":a,"id":linked,"kind":"asset"})==[]
+assert da not in [x["target_id"] for x in call(r,"list_asset_link_targets",{"org_id":a,"id":linked,"kind":"runbook"})]
 call(w,"write_asset_link",{**link_args,"target_id":db,"version":2,"request_key":"mcp-link-cross"},True)
 call(w,"write_asset_link",{**link_args,"action":"remove","version":2,"request_key":"mcp-link-remove"})
 assert not call(r,"list_asset_links",{"org_id":a,"id":linked})
-print("PASS: Inventory MCP scoped assets, history, stock, idempotency and cross-org write denial")
+assert da in [x["target_id"] for x in call(r,"list_asset_link_targets",{"org_id":a,"id":linked,"kind":"runbook","q":"Visible"})]
+# Seeded legacy duplicate identity conflicts are visible and resolved through write_asset.
+conflict_org="30000000-0000-4000-8000-000000000316"
+conflict_a="30000000-0000-4000-8000-000000000317";conflict_b="30000000-0000-4000-8000-000000000318"
+ctok=api("/integrations/tokens",body={"scope_mode":"include","org_ids":[conflict_org],"outside":False,"label":"conflict fixture","can_write":True,"days":1})
+init(ctok["token"]);ct=ctok["token"]
+conflict_rows=call(ct,"list_assets",{"org_id":conflict_org})
+assert {x["id"] for x in conflict_rows}=={conflict_a,conflict_b}
+assert all(x["serial_conflict"] and x["inventory_conflict"] for x in conflict_rows)
+conflict_detail=call(ct,"get_asset",{"org_id":conflict_org,"id":conflict_a})
+assert conflict_detail["serial_conflict"] and conflict_detail["inventory_conflict"] and conflict_detail["manufacturer"]=="Acme"
+resolved=call(ct,"write_asset",{"org_id":conflict_org,"id":conflict_a,"action":"update","version":1,"request_key":"mcp-conflict-resolve","fields":{"name":"Conflict card A resolved","kind":"server","manufacturer":"Acme","serial_number":"CONF-S-NEW","inventory_number":"CONF-I-NEW","allocation":"service","condition":"unknown","accounting":"unrecorded","obsolescence":"unknown","supplier":"","purchased_on":None,"warranty_until":None,"notes":""}})
+assert resolved["version"]==2
+resolved_detail=call(ct,"get_asset",{"org_id":conflict_org,"id":conflict_a})
+assert not resolved_detail["serial_conflict"] and not resolved_detail["inventory_conflict"]
+assert resolved_detail["serial_number"]=="CONF-S-NEW" and resolved_detail["inventory_number"]=="CONF-I-NEW"
+other_detail=call(ct,"get_asset",{"org_id":conflict_org,"id":conflict_b})
+assert not other_detail["serial_conflict"] and not other_detail["inventory_conflict"]
+conflict_history=call(ct,"list_asset_history",{"org_id":conflict_org,"id":conflict_a})
+assert any(h["action"]=="update" and h["actor_type"]=="user" for h in conflict_history)
+dup_err=call_error(ct,"write_asset",{"org_id":conflict_org,"action":"create","version":0,"request_key":"mcp-conflict-dup","fields":{"name":"Conflict duplicate","kind":"server","manufacturer":"Acme","serial_number":"CONF-S-NEW","inventory_number":"CONF-I-NEW"}})
+assert "duplicate serial number" in dup_err or "duplicate inventory number" in dup_err,dup_err
+api("/integrations/tokens/"+ctok["credential"]["id"]+"/revoke",body={})
+rpc(ct,"tools/list",status=401)
+print("PASS: Inventory MCP assets, filters, composition, snapshots, conflicts, stock, links, idempotency and scope denial")
 assert all("token" not in x and "token_hash" not in x for x in api("/integrations/tokens"))
 # OAuth uses the same isolated organization and MCP tools.
 import base64,hashlib,html,re,urllib.parse
@@ -149,13 +276,13 @@ tokens=json.loads(exchange("/oauth/token",200,form)[0])
 exchange("/oauth/token",400,form)
 access=tokens["access_token"];refresh=tokens["refresh_token"]
 init(access)
-assert len(rpc(access,"tools/list")["result"]["tools"])==46
+assert len(rpc(access,"tools/list")["result"]["tools"])==49
 assert call(access,"get_document",{"id":da})["body"]=="synthetic text A"
 call(access,"get_document",{"id":db},True)
 refresh_form={"grant_type":"refresh_token","client_id":cid,"resource":resource,"refresh_token":refresh,"scope":"runbooks:read"}
 rotated=json.loads(exchange("/oauth/token",200,refresh_form)[0])
 rpc(access,"tools/list",status=401)
-assert len(rpc(rotated["access_token"],"tools/list")["result"]["tools"])==25
+assert len(rpc(rotated["access_token"],"tools/list")["result"]["tools"])==28
 exchange("/oauth/token",400,refresh_form)
 rpc(rotated["access_token"],"tools/list",status=401)
 # Revoke a separate OAuth grant through settings and verify refresh is blocked.
@@ -194,13 +321,20 @@ def member(role,expected):
 member("viewer","none")
 assert call(mt,"get_document",{"id":da})["body"]=="synthetic text A"
 call(mt,"create_document",{"collection_id":ca,"title":"Denied","body":"x","request_key":"mcp-viewer-write"},True)
+assert any(x["id"]==aid for x in call(mt,"list_assets",{"org_id":a}))
+call(mt,"write_asset",{"org_id":a,"action":"create","version":0,"request_key":"mcp-viewer-asset","fields":{"name":"Denied viewer asset","kind":"pc"}},True)
+call(mt,"list_asset_link_targets",{"org_id":a,"id":aid},True)
 member("editor","viewer")
 assert call(mt,"create_document",{"collection_id":ca,"title":"Member fixture","body":"x","request_key":"mcp-editor-write"})["revision"]==1
+assert call(mt,"write_asset",{"org_id":a,"action":"create","version":0,"request_key":"mcp-editor-asset","fields":{"name":"Member asset","kind":"pc"}})["version"]==1
+assert isinstance(call(mt,"list_asset_link_targets",{"org_id":a,"id":aid}),list)
 member("none","editor")
 call(mt,"get_document",{"id":da},True)
+call(mt,"get_asset",{"org_id":a,"id":aid},True)
 assert call(mt,"list_organizations",{})==[]
 member("viewer","none")
 assert call(mt,"get_document",{"id":da})["body"]=="synthetic text A"
+assert call(mt,"get_asset",{"org_id":a,"id":aid})["id"]==aid
 member("none","viewer")
 
 call(xt,"get_document",{"id":db},True)
@@ -270,7 +404,7 @@ api("/organizations/"+a+"/change",body={"action":"archive"})
 rpc(w,"tools/list",status=401)
 api("/organizations/"+a+"/change",body={"action":"restore"})
 rpc(w,"tools/list",status=401)
-for o in (a,b):
+for o in (a,b,conflict_org,lic_org):
     api("/organizations/"+o+"/change",body={"action":"archive"})
     impact=api("/runbooks/purge-impact?id="+o)
     api("/organizations/"+o+"/purge",body={"mode":"delete","confirmation":o,"snapshot":impact["snapshot"]})

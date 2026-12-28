@@ -93,8 +93,9 @@ of nonempty cards/history/links/stock/attachments, and update from published
 `tests/inventory_composition_smoke.py`, `tests/inventory_software_smoke.py`,
 `tests/inventory_exchange_smoke.py`, `tests/inventory_transfer_smoke.py`,
 `tests/inventory_links_smoke.py`, `tests/stock_smoke.py`,
-`tests/stock_transfer_smoke.py`, `tests/mcp-smoke.py`, the matching
-`web/*-smoke.mjs` suites, and `tests/compose-smoke.sh`.
+`tests/stock_transfer_smoke.py`, `tests/mcp-smoke.py`,
+`tests/mcp-stock-smoke.py`, the matching `web/*-smoke.mjs` suites, and
+`tests/compose-smoke.sh`.
 
 ## Component composition and disposition (026–027)
 
@@ -172,9 +173,13 @@ the purge and backup contracts, not bypass them.
   target_item_id and target_version. Both organizations require write access.
   Original lot dates and suppliers are kept.
 - adjust: lot_id, observed quantity (including zero), date and reason in notes.
-- extract: exactly one piece, date, optional lot_id, serial_number, host_id
-  and host_version. An individual component asset is created atomically, either
-  loose stock or installed in a retained same-organization physical host.
+- extract: exactly one piece, date, optional lot_id, serial_number,
+  manufacturer, component_type, host_id and host_version. An individual
+  component asset is created atomically, either loose stock or installed in a
+  retained same-organization physical host. The card keeps the lot supplier,
+  purchase date and location; its create history links the source stock item
+  and lot, and stock history links the created asset. Identifier uniqueness and
+  duplicate conflicts are enforced by the shared Inventory guard.
 - dispose: quantity, date, optional lot_id, disposition (sold/transferred/
   recycled/lost), recipient for sale or transfer, notes; no paperwork.
 - archive only at zero balance; restore, private assignment and organization
@@ -251,7 +256,11 @@ filtering, component target candidates, paginated expiring software, link
 candidate search and pre-pagination link filters; it also adds `actor_type` to
 MCP history snapshots and explicit duplicate identifier errors. Identity
 conflict flags are visible through cards and resolved through the same card
-update path.
+update path. Stock and component MCP calls reuse the same stock/lifecycle
+services, ACL and idempotency: receipt/consumption/return/adjustment/disposal,
+cross-organization moves and transfers, extraction/provenance, install/uninstall,
+assembly disassembly/sale and explicit stock/conflict error responses are
+covered by `tests/mcp-stock-smoke.py`.
 
 MCP is not a complete parity surface yet; the remaining limitations are
 intentional and require separate approval before implementation:

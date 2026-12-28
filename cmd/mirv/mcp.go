@@ -436,7 +436,19 @@ func mcpAdd[T any](s *identity, server *mcp.Server, name, action, description st
 						default:
 							return nil, nil, errors.New("revision, state, identifier or request-key conflict")
 						}
-					case "M0011", "M0014", "M0001", "M0025", "M0026", "M0028", "M0029":
+					case "M0028":
+						return nil, nil, errors.New("insufficient stock quantity")
+					case "M0029":
+						return nil, nil, errors.New("ambiguous stock destination")
+					case "M0025":
+						return nil, nil, errors.New("invalid parent or composition target")
+					case "M0026":
+						return nil, nil, errors.New("assembly changed or incomplete")
+					case "M0011":
+						return nil, nil, errors.New("revision conflict")
+					case "M0014":
+						return nil, nil, errors.New("lifecycle conflict")
+					case "M0001":
 						return nil, nil, errors.New("revision, state, identifier or request-key conflict")
 					case "22023", "22P02", "22008", "22003", "23514", "M0034", "M0035", "M0036":
 						return nil, nil, errors.New("invalid arguments")
@@ -459,13 +471,13 @@ func (s *identity) mcpServer(write bool) *mcp.Server {
 	mcpAdd[mcpInventoryList](s, server, "list_assets", "inventory.assets", "Search inventory assets in one authorized organization, optionally warehouse/reserve only; page size 100.", false)
 	mcpAdd[mcpInventoryID](s, server, "get_asset", "inventory.asset", "Read an asset card by ID and explicit organization, including configuration, software and conflict flags.", false)
 	mcpAdd[mcpInventoryID](s, server, "list_asset_history", "inventory.history", "Read authorized historical snapshots and lifecycle events; page size 100.", false)
-	mcpAdd[mcpInventoryID](s, server, "list_asset_components", "inventory.components", "List installed components of a host.", false)
+	mcpAdd[mcpInventoryID](s, server, "list_asset_components", "inventory.components", "List installed components of a host, including archived members; page size 100.", false)
 	mcpAdd[mcpInventoryTargets](s, server, "list_asset_targets", "inventory.targets", "List active physical host candidates in the same authorized organization for installing or moving a component; page size 100.", false)
 	mcpAdd[mcpExpiringSoftware](s, server, "list_expiring_software", "inventory.expiring", "List retained active software cards in one authorized organization whose license is expired or expires within 30 days, ordered by expiry then ID; page size 100.", false)
-	mcpAdd[mcpStockList](s, server, "list_stock", "inventory.stock", "Search quantitative stock, optionally low balances.", false)
+	mcpAdd[mcpStockList](s, server, "list_stock", "inventory.stock", "Search quantitative stock items, balances and minimum thresholds in one organization, optionally low balances; page size 100.", false)
 	mcpAdd[mcpAssetLinks](s, server, "list_asset_links", "inventory.links", "List authorized software/device and Runbook links with optional kind and query filters. Vault links are not exposed.", false)
 	mcpAdd[mcpAssetLinks](s, server, "list_asset_link_targets", "inventory.link_targets", "Search linkable active assets or accessible Runbooks with optional kind and query filters. Vault links are not exposed.", false)
-	mcpAdd[mcpStockView](s, server, "get_stock", "inventory.stock_detail", "Read quantitative stock item, lots or history.", false)
+	mcpAdd[mcpStockView](s, server, "get_stock", "inventory.stock_detail", "Read a quantitative stock item, its lots with receipt provenance, or its operation history; lots and history page size 100.", false)
 	mcpAdd[mcpAgentList](s, server, "list_agents", "agent.list", "List agents in one explicit authorized organization; page size 100.", false)
 	mcpAdd[mcpAgentGet](s, server, "get_agent", "agent.get", "Read one agent registration in the explicit organization.", false)
 	mcpAdd[mcpAgentHistory](s, server, "list_agent_history", "agent.history", "Read append-only history of one agent.", false)
@@ -480,8 +492,8 @@ func (s *identity) mcpServer(write bool) *mcp.Server {
 	if write {
 		mcpAdd[mcpLinkWrite](s, server, "write_asset_link", "inventory.link_write", "Add or remove software/device or Runbook link. Use current source version, target asset version if applicable, and request key.", true)
 		mcpAdd[mcpInventoryWrite](s, server, "write_asset", "inventory.write", "Create, update, archive or restore an asset. Update replaces editable fields, including software and identity fields; use current version and unique request key. Correcting a conflicting serial or inventory number resolves identifier conflicts.", true)
-		mcpAdd[mcpLifecycle](s, server, "asset_lifecycle", "inventory.lifecycle", "Move a component, record disposition or transfer assets to another allowed organization; exact fields and current versions required.", true)
-		mcpAdd[mcpInventoryWrite](s, server, "write_stock", "inventory.stock_write", "Create/update or receive, consume, return, move, adjust, extract, dispose, archive or restore a material. Decimal quantities are strings; supply current version and request key.", true)
+		mcpAdd[mcpLifecycle](s, server, "asset_lifecycle", "inventory.lifecycle", "Move a component (install/uninstall via target_id+target_version or allocation), record disposition (sale with price/currency, assembly disassembly via children decisions), or transfer assets between allowed organizations; exact fields and current versions required.", true)
+		mcpAdd[mcpInventoryWrite](s, server, "write_stock", "inventory.stock_write", "Create/update or receive, consume, return, move, adjust, extract, dispose, archive or restore a material. Decimal quantities are strings; supply current version and request key. Extraction creates one component asset (optional serial_number, manufacturer, component_type, host_id/host_version); stock availability and identifier conflicts are enforced.", true)
 		mcpAdd[mcpOrgCreate](s, server, "create_organization", "org.create", "Create organization as instance administrator using an all/exclude scope.", true)
 		mcpAdd[mcpOrgRename](s, server, "rename_organization", "org.rename", "Rename an authorized organization with expected current name and request key.", true)
 		mcpAdd[mcpDirectoryCreate](s, server, "create_directory_record", "directory.create", "Create a staff, department or location record in an allowed organization.", true)

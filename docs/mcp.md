@@ -82,12 +82,14 @@ Read-only tools: `list_assets` (query, kind, allocation, archived, stock for
 warehouse/reserve, offset), `get_asset` (card configuration, composition and
 software fields, directory labels and conflict flags), `list_asset_history`
 (change history with snapshot payloads, lifecycle events and actor_type),
-`list_asset_components`, `list_asset_targets` (query, offset; same-organization
-physical host candidates for component install/move), `list_expiring_software`
-(offset; results ordered by expiry date then asset ID, page size 100),
-`list_stock` (query, low, archived, offset), `get_stock` (view:
-detail/lots/history), `list_asset_links` (kind, query, offset) and
-`list_asset_link_targets` (kind asset/runbook, query, offset; Vault excluded).
+`list_asset_components` (installed host components, including archived, page
+size 100), `list_asset_targets` (query, offset; same-organization physical host
+candidates for component install/move), `list_expiring_software` (offset;
+results ordered by expiry date then asset ID, page size 100), `list_stock`
+(query, low, archived, offset; page size 100), `get_stock` (view:
+detail/lots/history; lots and history page size 100), `list_asset_links` (kind,
+query, offset) and `list_asset_link_targets` (kind asset/runbook, query, offset;
+Vault excluded).
 
 Write tools: `write_asset` (create/update/archive/restore),
 `asset_lifecycle` (move/dispose/transfer), `write_stock` (create/update/receive/
@@ -103,6 +105,71 @@ conflict by updating the card with a unique or empty identifier (the service
 rechecks the whole identity group, rejects duplicates and clears flags
 atomically). Duplicate serial and inventory-number errors are returned
 explicitly. For lifecycle fields, use the JSON types in `docs/inventory.md`.
+
+### Stock and component operations
+
+`list_stock` and `get_stock` return exact decimal quantities as strings, the
+item's minimum threshold and computed `low` flag. `get_stock` `lots` exposes
+receipt provenance (`received_on`, `supplier`, `location_id`/`location_name`,
+current and initial quantity); transferred quantities preserve the original
+receipt date, supplier and lot identity. `get_stock` `history` exposes immutable
+operation events with `allocations` (`lot_id`, quantity, receipt date and
+location), `asset_id` for extraction and `destination_item_id` for stock
+moves. Component cards
+created from stock retain the lot's supplier, purchase date and location and
+record the source `stock_item_id`, `stock_lot_id` and `stock_item_name` in their
+`create` history event, so origin and later component lifecycle remain visible
+through `list_asset_history` and `get_asset`.
+
+- `write_stock`: `create`/`update` (`name`, `unit`, optional `minimum`, `notes`;
+  unit is immutable), `receive` (`quantity`, `date`, optional `supplier`,
+  `location_id`, `notes`), `consume` (`quantity`, `date`, optional `lot_id` and
+  `notes`; oldest lot first without `lot_id`), `return` (`quantity`, `date`,
+  `return_event_id` from a consume history event, optional `location_id`,
+  `notes`; cumulative returns cannot exceed the consumption), `move` (`quantity`,
+  `date`, optional `lot_id`, `location_id`; same-organization or explicit
+  `target_org_id` cross-organization move, optional `target_item_id` +
+  `target_version` for an existing destination), `adjust` (`lot_id`, observed
+  `quantity`, `date`, required reason in `notes`), `extract` (one piece:
+  `quantity` "1", `date`, optional `serial_number`, `manufacturer`,
+  `component_type`, `notes`, and `host_id` + `host_version` to install directly
+  into an active host in the same organization), `dispose` (`quantity`, `date`,
+  optional `lot_id`, `disposition` sold/transferred/recycled/lost, `recipient`
+  required for sold/transferred, `notes`), `archive` (zero balance only) and
+  `restore`. `assign` and unassigned custody are excluded over MCP.
+- `write_stock` cross-organization `move` requires write access and token scope
+  for both organizations. A destination with the same normalized name and unit
+  is reused only when unique; otherwise it is created atomically without copying
+  the source minimum/notes. Multiple matches fail with `ambiguous stock
+  destination` and require explicit `target_item_id` + `target_version`.
+- `asset_lifecycle` `move` installs, moves or uninstalls a component (`target_id`
+  + `target_version` for a same-organization active host, or `allocation`
+  warehouse/reserve/repair to detach; an attached component requires
+  `source_version` from its current host). `dispose` records `disposition`,
+  `date`, `recipient`, optional `sanitization`, `notes`; `price` and three-letter
+  `currency` are allowed only for `sold`. Disposing assembled equipment requires
+  `children` with every installed component's `id`, numeric `version` and
+  `decision` (`include`, `warehouse`, `reserve`, `repair`); the sale total is
+  recorded once on the parent and included children link to it through
+  `included_in_id` without duplicating the amount. Disposition does not archive
+  the card or create accounting documents.
+- `asset_lifecycle` `transfer` moves an asset or a whole assembly to explicitly
+  allowed `target_org_id`; `children` lists all installed component `id`/numeric
+  `version` values and `source_version` is required when detaching an attached
+  component. Both source and destination token scope and live write roles are
+  required. An independently transferred component is detached to destination
+  warehouse stock; directory references are cleared and outgoing/incoming
+  history stays scoped separately.
+
+Stock checks and conflicts are never bypassed: overdrawing, over-returning,
+moving insufficient quantity, archiving non-zero stock, stale versions or
+request keys, ambiguous destinations, invalid hosts, incomplete or changed
+assembly children, and duplicate identifiers fail atomically without keeping
+partial balance, lot, version or history changes. MCP returns explicit reasons
+for these cases (`insufficient stock quantity`, `ambiguous stock destination`,
+`revision conflict`, `lifecycle conflict`, `invalid parent or composition
+target`, `assembly changed or incomplete`, `duplicate serial number`, `duplicate
+inventory number`, `request-key conflict` or `access denied`).
 
 Both source and destination must be explicitly allowed by the credential for
 cross-organization operations, in addition to live user rights. Link candidate

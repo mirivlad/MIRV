@@ -77,6 +77,36 @@ func (s *identity) kbAttachments(w http.ResponseWriter, r *http.Request) {
 	}
 	jsonResponse(w, 200, out)
 }
+func (s *identity) kbAttachmentDelete(w http.ResponseWriter, r *http.Request) {
+	if !s.mutation(w, r) {
+		return
+	}
+	_, digest, ok := s.session(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		DocumentID string   `json:"document_id"`
+		IDs        []string `json:"ids"`
+		RequestKey string   `json:"request_key"`
+	}
+	if decodeJSONLimit(w, r, &in, 65536) != nil || !orgIDPattern.MatchString(in.DocumentID) || len(in.IDs) < 1 || len(in.IDs) > 100 || !keyPattern.MatchString(in.RequestKey) {
+		failure(w, 400, "invalid_input")
+		return
+	}
+	for _, id := range in.IDs {
+		if !orgIDPattern.MatchString(id) {
+			failure(w, 400, "invalid_input")
+			return
+		}
+	}
+	var out json.RawMessage
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_kb.attachment_delete($1,$2::uuid,$3::uuid[],$4)", digest, in.DocumentID, in.IDs, in.RequestKey).Scan(&out); err != nil {
+		kbError(w, err)
+		return
+	}
+	jsonResponse(w, 200, out)
+}
 func (s *identity) kbAttachment(w http.ResponseWriter, r *http.Request) {
 	_, digest, ok := s.session(w, r)
 	if !ok {

@@ -237,6 +237,17 @@ test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.observations WHERE org_id=
 echo 'PASS: snapshot history and compact delivery receipts are retained for the agent lifetime despite age and retention_days'
 rm -f "$MIRV_AGENT_SMOKE_STATE"
 unset MIRV_AGENT_SMOKE_STATE
+owner_sql <<'SQL'
+INSERT INTO mirv_agent.enrollments(identity_digest,public_key,hostname,os,arch,agent_version,capabilities,status,created_at,updated_at,last_request_at)
+SELECT sha256(decode(md5('paged-pending-pub-a'||i)||md5('paged-pending-pub-b'||i),'hex')),
+ decode(md5('paged-pending-pub-a'||i)||md5('paged-pending-pub-b'||i),'hex'),
+ 'paged-pending-'||lpad(i::text,3,'0'),'linux','amd64','0.5.2','["snapshot_v1"]'::jsonb,'pending',
+ clock_timestamp()-interval '2 hours'+make_interval(secs=>i),
+ clock_timestamp()-interval '2 hours'+make_interval(secs=>i),
+ clock_timestamp()-interval '2 hours'+make_interval(secs=>i)
+FROM generate_series(1,105) i
+ON CONFLICT (identity_digest) DO NOTHING;
+SQL
 owner_sql -c "DELETE FROM mirv_agent.agent_rate_limits"
 owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
 node web/agents-smoke.mjs
@@ -245,6 +256,7 @@ if [[ "${MIRV_FIREFOX_SMOKE:-0}" = 1 ]]; then
   owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
   MIRV_AGENT_ENGINE=firefox node web/agents-smoke.mjs
 fi
+owner_sql -c "DELETE FROM mirv_agent.enrollments WHERE hostname LIKE 'paged-pending-%'"
 source tests/restore-smoke.sh
 "${dc[@]}" stop db
 test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$base/readyz")" = 503

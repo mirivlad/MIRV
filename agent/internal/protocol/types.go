@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -395,6 +396,7 @@ type EnrollRequest struct {
 	AgentVersion    string          `json:"agent_version"`
 	Capabilities    []string        `json:"capabilities"`
 	Nonce           string          `json:"nonce"`
+	Challenge       string          `json:"challenge,omitempty"`
 }
 
 // Validate checks enrollment request fields before sending.
@@ -404,12 +406,13 @@ func (request EnrollRequest) Validate() error {
 		return ErrInvalidEnroll
 	}
 	if keyMode {
-		if !ValidRegistrationKey(request.RegistrationKey) || request.Identity != nil {
+		if !ValidRegistrationKey(request.RegistrationKey) || request.Identity != nil || request.Challenge != "" {
 			return ErrInvalidEnroll
 		}
 	} else {
 		if request.Identity == nil || request.Identity.Algorithm != "ed25519" ||
 			!validEnrollToken(request.Identity.PublicKey, 32) || !validEnrollToken(request.Identity.Signature, 64) ||
+			!ValidEnrollmentChallenge(request.Challenge) ||
 			request.Binding.OrgID != nil || request.Binding.DepartmentID != nil || request.Binding.LocationID != nil {
 			return ErrInvalidEnroll
 		}
@@ -438,9 +441,33 @@ func validEnrollToken(value string, size int) bool {
 	return err == nil && len(raw) == size && encodeRawURL(raw) == value
 }
 
+// ValidEnrollmentChallenge reports whether value is a canonical raw-URL
+// encoded 32-byte server challenge.
+func ValidEnrollmentChallenge(value string) bool {
+	return validEnrollToken(value, 32)
+}
+
 // EnrollSignatureMessage returns the canonical keyless enrollment proof input.
-func EnrollSignatureMessage(origin, nonce, hostname, osName, arch, version, publicKey string) []byte {
-	return []byte("mirv-agent-enroll-v1\n" + origin + "\n" + nonce + "\n" + hostname + "\n" + osName + "\n" + arch + "\n" + version + "\n" + publicKey)
+// Every field is length-prefixed so the challenge, identity fields and
+// capability list cannot be confused or reordered across signing boundaries.
+func EnrollSignatureMessage(origin, challenge, nonce, hostname, osName, arch, version, publicKey string, capabilities []string) []byte {
+	var out strings.Builder
+	field := func(value string) {
+		out.WriteString(strconv.Itoa(len(value)))
+		out.WriteByte(':')
+		out.WriteString(value)
+		out.WriteByte('|')
+	}
+	out.WriteString("mirv-agent-enroll-v2|")
+	for _, value := range []string{origin, challenge, nonce, hostname, osName, arch, version, publicKey} {
+		field(value)
+	}
+	out.WriteString(strconv.Itoa(len(capabilities)))
+	out.WriteByte('|')
+	for _, capability := range capabilities {
+		field(capability)
+	}
+	return []byte(out.String())
 }
 
 // EnrollResponse is the strict POST /api/v1/mirv-agent/enroll 201 response.

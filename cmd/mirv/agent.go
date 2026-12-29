@@ -42,6 +42,7 @@ type agentPrincipal struct {
 type agentContextKey struct{}
 
 func (s *identity) registerAgent(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/v1/mirv-agent/enroll/challenge", s.agentKeylessChallenge)
 	mux.HandleFunc("POST /api/v1/mirv-agent/enroll", s.agentEnroll)
 	mux.HandleFunc("GET /api/v1/mirv-agent/config", s.agentConfig)
 	mux.HandleFunc("POST /api/v1/mirv-agent/requests/{request_id}/result", s.agentRequestResult)
@@ -189,6 +190,7 @@ func (s *identity) agentEnroll(w http.ResponseWriter, r *http.Request) {
 		AgentVersion string   `json:"agent_version"`
 		Capabilities []string `json:"capabilities"`
 		Nonce        string   `json:"nonce"`
+		Challenge    string   `json:"challenge"`
 	}
 	if !agentDecodeJSON(w, r, &in, agentEnrollMaxBytes) {
 		return
@@ -219,7 +221,7 @@ func (s *identity) agentEnroll(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.agentKeylessEnroll(w, r, in.Identity.Algorithm, in.Identity.PublicKey, in.Identity.Signature,
-			hostname, osName, in.Arch, in.AgentVersion, in.Capabilities, in.Nonce,
+			hostname, osName, in.Arch, in.AgentVersion, in.Capabilities, in.Nonce, in.Challenge,
 			in.SchemaVersion, validBinding, org != nil || dept != nil || loc != nil)
 		return
 	}
@@ -287,8 +289,72 @@ func (s *identity) agentEnroll(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, http.StatusCreated, obj)
 }
 
-func agentIdentitySignatureMessage(origin, nonce, hostname, osName, arch, version, publicKey string) []byte {
-	return []byte("mirv-agent-enroll-v1\n" + origin + "\n" + nonce + "\n" + hostname + "\n" + osName + "\n" + arch + "\n" + version + "\n" + publicKey)
+func agentIdentitySignatureMessage(origin, challenge, nonce, hostname, osName, arch, version, publicKey string, capabilities []string) []byte {
+	var out strings.Builder
+	field := func(value string) {
+		out.WriteString(strconv.Itoa(len(value)))
+		out.WriteByte(':')
+		out.WriteString(value)
+		out.WriteByte('|')
+	}
+	out.WriteString("mirv-agent-enroll-v2|")
+	for _, value := range []string{origin, challenge, nonce, hostname, osName, arch, version, publicKey} {
+		field(value)
+	}
+	out.WriteString(strconv.Itoa(len(capabilities)))
+	out.WriteByte('|')
+	for _, capability := range capabilities {
+		field(capability)
+	}
+	return []byte(out.String())
+}
+
+func (s *identity) agentKeylessChallenge(w http.ResponseWriter, r *http.Request) {
+	if !agentOriginOK(w, r, s.origin) {
+		return
+	}
+	if s.rejectAgentNonBearer(w, r) {
+		return
+	}
+	var in struct {
+		SchemaVersion int `json:"schema_version"`
+		Identity      *struct {
+			Algorithm string `json:"algorithm"`
+			PublicKey string `json:"public_key"`
+		} `json:"identity"`
+	}
+	if !agentDecodeJSON(w, r, &in, 8192) {
+		return
+	}
+	if in.SchemaVersion != 1 || in.Identity == nil || in.Identity.Algorithm != "ed25519" {
+		failure(w, 400, "invalid_input")
+		return
+	}
+	publicKey, ok := decodeAgentIdentityToken(in.Identity.PublicKey, ed25519.PublicKeySize)
+	if !ok {
+		failure(w, 400, "invalid_input")
+		return
+	}
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		failure(w, 503, "unavailable")
+		return
+	}
+	challenge := base64.RawURLEncoding.EncodeToString(raw[:])
+	challengeDigest := sha256.Sum256([]byte(challenge))
+	identityDigest := sha256.Sum256(publicKey)
+	var expiresAt time.Time
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.enroll_challenge_create($1,$2,$3,$4,$5)",
+		agentRemoteIP(r), identityDigest[:], challengeDigest[:], s.origin, 120).Scan(&expiresAt); err != nil {
+		kbError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	jsonResponse(w, 200, map[string]any{
+		"challenge":  challenge,
+		"expires_at": expiresAt.UTC().Format(time.RFC3339Nano),
+	})
 }
 
 func decodeAgentIdentityToken(value string, size int) ([]byte, bool) {
@@ -300,7 +366,7 @@ func decodeAgentIdentityToken(value string, size int) ([]byte, bool) {
 }
 
 func (s *identity) agentKeylessEnroll(w http.ResponseWriter, r *http.Request, algorithm, publicKeyText, signatureText,
-	hostname, osName, arch, agentVersion string, capabilities []string, nonce string,
+	hostname, osName, arch, agentVersion string, capabilities []string, nonce, challenge string,
 	schemaVersion int, validBinding bool, bindingProvided bool) {
 	if !validBinding || schemaVersion != 1 || bindingProvided || algorithm != "ed25519" ||
 		hostname == "" || len([]rune(hostname)) > 255 || strings.ContainsAny(hostname, "\x00\r\n\t") ||
@@ -308,6 +374,10 @@ func (s *identity) agentKeylessEnroll(w http.ResponseWriter, r *http.Request, al
 		!agentArchPattern.MatchString(arch) || agentVersion == "" || len([]rune(agentVersion)) > 64 || strings.ContainsRune(agentVersion, 0) ||
 		len([]rune(nonce)) < 16 || len([]rune(nonce)) > 256 || !agentNoncePattern.MatchString(nonce) ||
 		capabilities == nil || len(capabilities) > 32 {
+		failure(w, 400, "invalid_input")
+		return
+	}
+	if _, ok := decodeAgentIdentityToken(challenge, 32); !ok {
 		failure(w, 400, "invalid_input")
 		return
 	}
@@ -338,7 +408,7 @@ func (s *identity) agentKeylessEnroll(w http.ResponseWriter, r *http.Request, al
 		failure(w, 429, "rate_limited")
 		return
 	}
-	message := agentIdentitySignatureMessage(s.origin, nonce, hostname, osName, arch, agentVersion, publicKeyText)
+	message := agentIdentitySignatureMessage(s.origin, challenge, nonce, hostname, osName, arch, agentVersion, publicKeyText, capabilities)
 	if !ed25519.Verify(ed25519.PublicKey(publicKey), message, signature) {
 		failure(w, 401, "invalid_enrollment_signature")
 		return
@@ -349,9 +419,10 @@ func (s *identity) agentKeylessEnroll(w http.ResponseWriter, r *http.Request, al
 		return
 	}
 	capJSON, _ := json.Marshal(capabilities)
+	challengeDigest := sha256.Sum256([]byte(challenge))
 	var out json.RawMessage
-	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.enroll_keyless($1,$2,$3,$4,$5,$6,$7::jsonb,$8)",
-		digest[:], publicKey, hostname, osName, arch, agentVersion, capJSON, credDigest).Scan(&out); err != nil {
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.enroll_keyless($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10)",
+		digest[:], publicKey, hostname, osName, arch, agentVersion, capJSON, credDigest, challengeDigest[:], s.origin).Scan(&out); err != nil {
 		kbError(w, err)
 		return
 	}

@@ -13,6 +13,7 @@ export type Agent={id:string;org_id:string;org_name:string;hostname:string;os:st
  next_inventory_at:string|null;active_request_count:number;latest_inventory_state?:string|null;
  latest_inventory_error_code?:string|null;latest_inventory_request_at?:string|null;role?:string;effective_schedule?:Schedule|null;
  active_requests?:RequestRow[];latest_inventory_request?:RequestRow|null;
+ latest_successful_inventory_request?:RequestRow|null;
  latest_inventory_linked_assets?:{id:string;name:string}[];
  latest_inventory_discovered?:{id:string;entity_kind:string;match_state:string;hostname:string;component?:string;label:string}[];
  latest_snapshot?:SnapshotSummary|null;versions?:{version:string;collector_version:string;at:string}[]};
@@ -28,7 +29,9 @@ export type RequestRow={id:string;request_id:string;org_id:string;agent_id:strin
  state:'pending'|'running'|'succeeded'|'failed'|'canceled';requested_by:string|null;batch_id:string|null;
  schedule_id:string|null;scheduled_for:string|null;result:Record<string,unknown>|null;error_code:string|null;
  error_message:string|null;created_at:string;updated_at:string;version:number;events?:RequestEvent[];
- snapshot_id?:string|null;snapshot_sample_id?:string|null;request_kind?:string;request_reason?:string;request_state?:string};
+ snapshot_id?:string|null;snapshot_sample_id?:string|null;result_sample_id?:string|null;result_linked?:boolean;
+ snapshot_received_at?:string|null;snapshot_collected_at?:string|null;
+ request_kind?:string;request_reason?:string;request_state?:string};
 
 export type PendingEnrollment={id:string;hostname:string;os:string;arch:string;agent_version:string;
  capabilities:string[];identity_fingerprint:string;status:string;created_at:string;updated_at:string;last_request_at:string};
@@ -83,6 +86,8 @@ const errors:Record<string,[string,string]>={
  enrollment_rejected:['Регистрация агента отклонена администратором','Agent registration was rejected by an administrator'],
  request_unavailable:['Запрос недоступен','Request unavailable'],
  result_conflict:['Конфликт результата запроса','Request result conflict'],
+ organization_required:['Для ключа экземпляра выберите организацию','Select an organization for this instance key'],
+ invalid_enrollment_challenge:['Запрос регистрации устарел. Повторите попытку.','Registration request expired. Try again.'],
  download_failed:['Не удалось скачать пакет','Could not download the package']
 };
 export function errCode(e:unknown):string{

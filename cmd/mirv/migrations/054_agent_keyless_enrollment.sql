@@ -23,14 +23,86 @@ CREATE TABLE mirv_agent.enrollments (
   OR (status='rejected' AND org_id IS NULL AND agent_id IS NULL AND decided_at IS NOT NULL))
 );
 CREATE INDEX enrollments_pending ON mirv_agent.enrollments(status,created_at DESC,id);
+CREATE INDEX enrollments_pending_activity ON mirv_agent.enrollments(last_request_at) WHERE status='pending';
 ALTER TABLE mirv_agent.enrollments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE mirv_agent.enrollments FORCE ROW LEVEL SECURITY;
 CREATE POLICY enrollments_deny ON mirv_agent.enrollments USING(false) WITH CHECK(false);
 REVOKE ALL ON TABLE mirv_agent.enrollments FROM PUBLIC,mirv_runtime;
 
+CREATE TABLE mirv_agent.enroll_challenges (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ identity_digest bytea NOT NULL CHECK(octet_length(identity_digest)=32),
+ challenge_digest bytea NOT NULL UNIQUE CHECK(octet_length(challenge_digest)=32),
+ origin text NOT NULL CHECK(length(origin) BETWEEN 1 AND 512 AND origin !~ '[[:cntrl:]]'),
+ expires_at timestamptz NOT NULL,
+ used_at timestamptz,
+ created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ CHECK(expires_at>created_at)
+);
+CREATE INDEX enroll_challenges_cleanup ON mirv_agent.enroll_challenges(expires_at,used_at);
+ALTER TABLE mirv_agent.enroll_challenges ENABLE ROW LEVEL SECURITY;
+ALTER TABLE mirv_agent.enroll_challenges FORCE ROW LEVEL SECURITY;
+CREATE POLICY enroll_challenges_deny ON mirv_agent.enroll_challenges USING(false) WITH CHECK(false);
+REVOKE ALL ON TABLE mirv_agent.enroll_challenges FROM PUBLIC,mirv_runtime;
+
+CREATE FUNCTION mirv_agent.enroll_cleanup(p_now timestamptz DEFAULT clock_timestamp()) RETURNS jsonb
+ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+ DECLARE pending_deleted integer:=0; challenges_deleted integer:=0;
+ BEGIN
+ IF p_now IS NULL THEN RAISE EXCEPTION 'invalid time' USING ERRCODE='22023'; END IF;
+ PERFORM pg_advisory_xact_lock(736420111);
+ WITH gone AS (
+  DELETE FROM mirv_agent.enrollments WHERE ctid IN (
+   SELECT ctid FROM mirv_agent.enrollments
+   WHERE status='pending' AND last_request_at < p_now - interval '24 hours'
+   ORDER BY last_request_at,id LIMIT 1000)
+  RETURNING 1)
+ SELECT count(*) INTO pending_deleted FROM gone;
+ WITH gone AS (
+  DELETE FROM mirv_agent.enroll_challenges WHERE ctid IN (
+   SELECT ctid FROM mirv_agent.enroll_challenges
+   WHERE expires_at < p_now - interval '1 hour'
+    OR (used_at IS NOT NULL AND used_at < p_now - interval '1 hour')
+   ORDER BY expires_at,id LIMIT 1000)
+  RETURNING 1)
+ SELECT count(*) INTO challenges_deleted FROM gone;
+ RETURN jsonb_build_object('pending_deleted',pending_deleted,'challenges_deleted',challenges_deleted);
+ END
+$$;
+
+CREATE FUNCTION mirv_agent.enroll_challenge_create(p_ip text,p_identity_digest bytea,p_challenge_digest bytea,p_origin text,p_ttl_seconds integer) RETURNS timestamptz
+ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+ DECLARE expires timestamptz; now_ts timestamptz:=clock_timestamp();
+ BEGIN
+ IF p_ip IS NULL OR length(p_ip) NOT BETWEEN 1 AND 128
+  OR p_identity_digest IS NULL OR octet_length(p_identity_digest)<>32
+  OR p_challenge_digest IS NULL OR octet_length(p_challenge_digest)<>32
+  OR p_origin IS NULL OR length(p_origin) NOT BETWEEN 1 AND 512 OR p_origin ~ '[[:cntrl:]]'
+  OR p_ttl_seconds IS NULL OR p_ttl_seconds NOT BETWEEN 1 AND 600 THEN
+  RAISE EXCEPTION 'invalid input' USING ERRCODE='22023';
+ END IF;
+ PERFORM mirv_agent.enroll_cleanup(now_ts);
+ IF EXISTS(SELECT 1 FROM mirv_agent.enrollments WHERE identity_digest=p_identity_digest) THEN
+  IF NOT mirv_agent.touch_limit('enroll:challenge:identity:'||encode(p_identity_digest,'hex'),240,900) THEN
+   RAISE EXCEPTION 'rate limited' USING ERRCODE='M0038';
+  END IF;
+ ELSE
+  IF NOT mirv_agent.touch_limit('enroll:challenge:ip:'||p_ip,60,900) THEN
+   RAISE EXCEPTION 'rate limited' USING ERRCODE='M0038';
+  END IF;
+  IF NOT mirv_agent.touch_limit('enroll:challenge:identity:'||encode(p_identity_digest,'hex'),30,900) THEN
+   RAISE EXCEPTION 'rate limited' USING ERRCODE='M0038';
+  END IF;
+ END IF;
+ expires:=now_ts + make_interval(secs=>p_ttl_seconds);
+ INSERT INTO mirv_agent.enroll_challenges(identity_digest,challenge_digest,origin,expires_at,created_at)
+ VALUES(p_identity_digest,p_challenge_digest,p_origin,expires,now_ts);
+ RETURN expires;
+ END
+$$;
+
 CREATE FUNCTION mirv_agent.enroll_keyless_limit(p_ip text,p_identity_digest bytea) RETURNS boolean
  LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
- DECLARE pending_count integer;
  BEGIN
  IF p_ip IS NULL OR length(p_ip) NOT BETWEEN 1 AND 128 OR p_identity_digest IS NULL OR octet_length(p_identity_digest)<>32 THEN
   RAISE EXCEPTION 'invalid input' USING ERRCODE='22023';
@@ -39,21 +111,21 @@ CREATE FUNCTION mirv_agent.enroll_keyless_limit(p_ip text,p_identity_digest byte
   RETURN mirv_agent.touch_limit('enroll:identity:'||encode(p_identity_digest,'hex'),240,900);
  END IF;
  IF NOT mirv_agent.touch_limit('enroll:ip:'||p_ip,60,900) THEN RETURN false; END IF;
- IF NOT mirv_agent.touch_limit('enroll:identity:'||encode(p_identity_digest,'hex'),30,900) THEN RETURN false; END IF;
- SELECT count(*) INTO pending_count FROM mirv_agent.enrollments WHERE status='pending';
- IF pending_count>=500 THEN RETURN false; END IF;
- RETURN true;
+ RETURN mirv_agent.touch_limit('enroll:identity:'||encode(p_identity_digest,'hex'),30,900);
  END
 $$;
 
-CREATE FUNCTION mirv_agent.enroll_keyless(p_digest bytea,p_public bytea,p_hostname text,p_os text,p_arch text,p_agent_version text,p_capabilities jsonb,p_credential_digest bytea)
+CREATE FUNCTION mirv_agent.enroll_keyless(p_digest bytea,p_public bytea,p_hostname text,p_os text,p_arch text,p_agent_version text,p_capabilities jsonb,p_credential_digest bytea,p_challenge_digest bytea,p_origin text)
  RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
  DECLARE e mirv_agent.enrollments%ROWTYPE; aid uuid; cid uuid; rev integer; sched jsonb;
   now_ts timestamptz:=clock_timestamp(); archived timestamptz; ag mirv_agent.agents%ROWTYPE;
+  ch mirv_agent.enroll_challenges%ROWTYPE; pending_count integer;
  BEGIN
  PERFORM pg_advisory_xact_lock(736420111);
  IF p_digest IS NULL OR octet_length(p_digest)<>32 OR p_public IS NULL OR octet_length(p_public)<>32
   OR p_digest<>sha256(p_public) OR p_credential_digest IS NULL OR octet_length(p_credential_digest)<>32
+  OR p_challenge_digest IS NULL OR octet_length(p_challenge_digest)<>32
+  OR p_origin IS NULL OR length(p_origin) NOT BETWEEN 1 AND 512 OR p_origin ~ '[[:cntrl:]]'
   OR p_hostname IS NULL OR length(btrim(p_hostname)) NOT BETWEEN 1 AND 255 OR p_hostname ~ '[[:cntrl:]]'
   OR p_os IS NULL OR length(btrim(p_os)) NOT BETWEEN 1 AND 128 OR p_os ~ '[[:cntrl:]]'
   OR p_arch IS NULL OR p_arch !~ '^[a-z0-9_.-]{1,64}$'
@@ -61,8 +133,17 @@ CREATE FUNCTION mirv_agent.enroll_keyless(p_digest bytea,p_public bytea,p_hostna
   OR p_capabilities IS NULL OR jsonb_typeof(p_capabilities)<>'array' OR jsonb_array_length(p_capabilities)>32
   OR EXISTS(SELECT 1 FROM jsonb_array_elements(p_capabilities) c WHERE jsonb_typeof(c)<>'string' OR length(c #>> '{}') NOT BETWEEN 1 AND 64)
  THEN RAISE EXCEPTION 'invalid input' USING ERRCODE='22023'; END IF;
+ PERFORM mirv_agent.enroll_cleanup(now_ts);
+ SELECT * INTO ch FROM mirv_agent.enroll_challenges
+  WHERE challenge_digest=p_challenge_digest AND identity_digest=p_digest AND origin=p_origin FOR UPDATE;
+ IF NOT FOUND OR ch.used_at IS NOT NULL OR ch.expires_at<=now_ts THEN
+  RAISE EXCEPTION 'invalid enrollment challenge' USING ERRCODE='M0042';
+ END IF;
+ UPDATE mirv_agent.enroll_challenges SET used_at=now_ts WHERE id=ch.id;
  SELECT * INTO e FROM mirv_agent.enrollments WHERE identity_digest=p_digest FOR UPDATE;
  IF NOT FOUND THEN
+  SELECT count(*) INTO pending_count FROM mirv_agent.enrollments WHERE status='pending';
+  IF pending_count>=500 THEN RAISE EXCEPTION 'rate limited' USING ERRCODE='M0038'; END IF;
   INSERT INTO mirv_agent.enrollments(identity_digest,public_key,hostname,os,arch,agent_version,capabilities)
   VALUES(p_digest,p_public,btrim(p_hostname),btrim(p_os),p_arch,p_agent_version,p_capabilities)
   RETURNING * INTO e;
@@ -74,7 +155,6 @@ CREATE FUNCTION mirv_agent.enroll_keyless(p_digest bytea,p_public bytea,p_hostna
   WHERE id=e.id;
   RETURN jsonb_build_object('status','pending');
  ELSIF e.status='rejected' THEN
-  UPDATE mirv_agent.enrollments SET last_request_at=now_ts WHERE id=e.id;
   RETURN jsonb_build_object('status','rejected');
  END IF;
  UPDATE mirv_agent.enrollments SET last_request_at=now_ts WHERE id=e.id;
@@ -110,6 +190,7 @@ CREATE FUNCTION mirv_agent.enrollments_list(p_token bytea,p_offset integer)
  IF NOT coalesce(inst,false) AND NOT EXISTS(SELECT 1 FROM mirv.memberships m WHERE m.user_id=actor AND m.role IN ('owner','admin')) THEN
   RAISE EXCEPTION 'forbidden' USING ERRCODE='42501';
  END IF;
+ PERFORM mirv_agent.enroll_cleanup(clock_timestamp());
  RETURN (SELECT coalesce(jsonb_agg(jsonb_build_object(
   'id',e.id,'hostname',e.hostname,'os',e.os,'arch',e.arch,'agent_version',e.agent_version,
   'capabilities',e.capabilities,'identity_fingerprint',encode(e.identity_digest,'hex'),
@@ -209,7 +290,7 @@ CREATE FUNCTION mirv_agent.registration_key_package(p_token bytea,p_digest bytea
  SELECT * INTO k FROM mirv_agent.registration_keys WHERE digest=p_digest;
  IF NOT FOUND OR k.revoked_at IS NOT NULL OR (k.expires_at IS NOT NULL AND k.expires_at<=now_ts)
   OR (k.max_uses IS NOT NULL AND k.used_count>=k.max_uses) THEN
-  RAISE EXCEPTION 'not found' USING ERRCODE='M0010';
+  RAISE EXCEPTION 'invalid registration key' USING ERRCODE='M0036';
  END IF;
  IF k.key_kind='instance' THEN
   IF NOT coalesce(inst,false) THEN RAISE EXCEPTION 'forbidden' USING ERRCODE='42501'; END IF;
@@ -226,10 +307,11 @@ CREATE FUNCTION mirv_agent.registration_key_package(p_token bytea,p_digest bytea
   IF p_org IS NOT NULL AND p_org<>k.org_id THEN RAISE EXCEPTION 'invalid input' USING ERRCODE='22023'; END IF;
   target_org:=k.org_id;
  END IF;
- IF target_org IS NULL THEN RAISE EXCEPTION 'invalid input' USING ERRCODE='22023'; END IF;
- SELECT archived_at INTO archived FROM mirv.organizations WHERE id=target_org;
- IF NOT FOUND THEN RAISE EXCEPTION 'not found' USING ERRCODE='M0010'; END IF;
- IF archived IS NOT NULL THEN RAISE EXCEPTION 'organization archived' USING ERRCODE='M0030'; END IF;
+ IF target_org IS NOT NULL THEN
+  SELECT archived_at INTO archived FROM mirv.organizations WHERE id=target_org;
+  IF NOT FOUND THEN RAISE EXCEPTION 'not found' USING ERRCODE='M0010'; END IF;
+  IF archived IS NOT NULL THEN RAISE EXCEPTION 'organization archived' USING ERRCODE='M0030'; END IF;
+ END IF;
  RETURN jsonb_build_object('id',k.id,'scope',k.key_kind,'org_id',target_org,'label',k.label,
   'binding_department_id',k.binding_department_id,'binding_location_id',k.binding_location_id);
  END
@@ -258,10 +340,16 @@ CREATE OR REPLACE FUNCTION mirv_agent.process_observations(p_org uuid,p_agent uu
  END
 $$;
 
-REVOKE ALL ON FUNCTION mirv_agent.enroll_keyless_limit(text,bytea),mirv_agent.enroll_keyless(bytea,bytea,text,text,text,text,jsonb,bytea),
+REVOKE ALL ON FUNCTION mirv_agent.enroll_cleanup(timestamptz),
+ mirv_agent.enroll_challenge_create(text,bytea,bytea,text,integer),
+ mirv_agent.enroll_keyless_limit(text,bytea),
+ mirv_agent.enroll_keyless(bytea,bytea,text,text,text,text,jsonb,bytea,bytea,text),
  mirv_agent.enrollments_list(bytea,integer),mirv_agent.enrollment_approve(bytea,uuid,uuid,text),
  mirv_agent.enrollment_reject(bytea,uuid,text),mirv_agent.registration_key_package(bytea,bytea,uuid),
  mirv_agent.process_observations(uuid,uuid,uuid,jsonb) FROM PUBLIC,mirv_runtime;
-GRANT EXECUTE ON FUNCTION mirv_agent.enroll_keyless_limit(text,bytea),mirv_agent.enroll_keyless(bytea,bytea,text,text,text,text,jsonb,bytea),
+GRANT EXECUTE ON FUNCTION mirv_agent.enroll_cleanup(timestamptz),
+ mirv_agent.enroll_challenge_create(text,bytea,bytea,text,integer),
+ mirv_agent.enroll_keyless_limit(text,bytea),
+ mirv_agent.enroll_keyless(bytea,bytea,text,text,text,text,jsonb,bytea,bytea,text),
  mirv_agent.enrollments_list(bytea,integer),mirv_agent.enrollment_approve(bytea,uuid,uuid,text),
  mirv_agent.enrollment_reject(bytea,uuid,text),mirv_agent.registration_key_package(bytea,bytea,uuid) TO mirv_runtime;

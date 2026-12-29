@@ -196,7 +196,19 @@ enroll a second credential without rotation.
 **Keyless mode (default on 0.5.2).** An install package or bootstrap without
 `registration_key` contains only `server_url`, `os` and `arch` (no binding).
 The agent generates a persistent Ed25519 identity stored in protected local
-`identity.json` (seed/private key, mode `0600`/Windows secret ACL) and sends:
+`identity.json` (seed/private key, mode `0600`/Windows secret ACL). Each
+registration attempt first requests a short-lived (120 s), single-use server
+challenge for its public key and the server origin:
+```http
+POST /api/v1/mirv-agent/enroll/challenge
+Content-Type: application/json
+
+{"schema_version":1,"identity":{"algorithm":"ed25519","public_key":"base64url raw 32-byte key"}}
+```
+Response `200` `{"challenge":"base64url raw 32-byte random","expires_at":"RFC3339"}`.
+The challenge is stored only as a hash with its identity digest, origin and
+expiry; creation is rate-limited independently by IP/new identity and by
+existing identity. The agent then sends:
 ```json
 {
   "schema_version": 1,
@@ -205,6 +217,7 @@ The agent generates a persistent Ed25519 identity stored in protected local
   "agent_version": "0.5.2",
   "capabilities": ["snapshot_v1", "offline_collect", "self_update_v1"],
   "nonce": "base64url 128-bit random",
+  "challenge": "the server challenge token",
   "identity": {
     "algorithm": "ed25519",
     "public_key": "base64url raw 32-byte public key",
@@ -212,21 +225,34 @@ The agent generates a persistent Ed25519 identity stored in protected local
   }
 }
 ```
-The signature covers
-`mirv-agent-enroll-v1\n<origin>\n<nonce>\n<hostname>\n<os>\n<arch>\n<agent_version>\n<public_key>`.
-The server verifies proof of possession, rate-limits by IP/identity and
-coalesces by identity digest. Response `202` `{"status":"pending","retry_after":30}`
-means the registration is in the pending queue; the agent stores protected
-`pending-enrollment.json`, serves the pending enrollment loop with the same
-identity (no config/credential/data access until approval) and does not
-create duplicate rows on repeated polls. A rejected identity returns `403
-enrollment_rejected` and stays terminal. Administrators list `/api/v1/agents/enrollments`,
-choose an organization and approve or reject; approval creates the agent and
-the immediate `enroll` inventory request in that organization. The next
-signed poll returns `201` with an individual credential (same response shape
-as key mode) and `config.json`; repeated approved polls reuse the same agent
-and replace the previous credential, so reconnect/reinstall with the same
-identity never creates duplicate agents. Key enrollment behavior above is
+The signature covers `mirv-agent-enroll-v2|` followed by length-prefixed
+`origin`, `challenge`, `nonce`, `hostname`, `os`, `arch`, `agent_version`,
+`public_key`, the capability count and each capability string. This binds
+proof of possession to the server origin, fresh challenge and every
+significant request field including capabilities. The server verifies the
+signature, checks enrollment rate limits and consumes the challenge in the
+same SQL transaction as enrollment/credential issuance, matching existing
+challenge identity, origin and unexpired unused state. Replayed, expired or
+foreign challenges return `401 invalid_enrollment_challenge` without changing
+enrollment or credential state. Invalid signatures return `401
+invalid_enrollment_signature` and do not consume the challenge. A new
+challenge may be requested after a lost response; approved identities reuse
+the same `agent_id` and receive a replacement credential (the previous one is
+revoked), without creating duplicate agents or rows. Response `202`
+`{"status":"pending","retry_after":30}` means the registration is waiting;
+the agent stores protected `pending-enrollment.json`, runs the pending
+enrollment loop with the same identity (no config/credential/data access
+until approval) and coalesces repeated polls. Approved/rejected decisions are
+permanent; rejected identities return `403 enrollment_rejected` on every new
+challenge and are never revived. Pending entries without activity for 24
+hours (`last_request_at`) are cleaned in bounded batches by the hourly worker
+and on queue/registration access, freeing the atomic 500-entry pending queue
+cap; an expired identity can register again as a new pending entry.
+Administrators list `/api/v1/agents/enrollments` with offset pagination (100
+per page), choose an organization and approve or reject; approval creates the
+agent and the immediate `enroll` inventory request in that organization. The
+next signed poll returns `201` with an individual credential (same response
+shape as key mode) and `config.json`. Key enrollment behaviour above is
 unchanged for optional automatic mode; keys are bootstrap-only and never
 needed after the first config is written.
 
@@ -922,13 +948,19 @@ runs in `tests/compose-smoke.sh` (Chromium and, when enabled, Firefox).
 
 - `GET /api/v1/agents/enrollments?offset=` lists pending keyless
   registrations (hostname, OS, arch, agent version, capabilities, identity
-  fingerprint, timestamps) for instance administrators and organization
-  owner/admin users; it returns no credentials/secrets. `POST
-  /api/v1/agents/enrollments/{id}/approve` with `org_id` and `request_key`
-  requires instance admin or owner/admin of a chosen active organization and
-  creates the agent plus `enroll` inventory request idempotently. `POST
-  /api/v1/agents/enrollments/{id}/reject` with `request_key` records a
-  terminal rejection. Both use audit and request-key replay/conflict rules.
+  fingerprint, timestamps) with `LIMIT 100 OFFSET` pagination, independent
+  of the registered-agent pagination. It returns no credentials/secrets and
+  triggers bounded 24-hour stale-pending cleanup. Pending queue cap (500
+  active records) and insert occur under the existing enrollment advisory
+  lock; creation is rate-limited and coalesced by identity digest. Approved
+  and rejected records are retained; rejected identities cannot re-register.
+  `POST /api/v1/agents/enrollments/{id}/approve` with `org_id` and
+  `request_key` requires instance admin or owner/admin of a chosen active
+  organization and creates the agent plus `enroll` inventory request
+  idempotently. `POST /api/v1/agents/enrollments/{id}/reject` with
+  `request_key` records a terminal rejection. Both use audit and request-key
+  replay/conflict rules. The UI has its own previous/next controls for the
+  pending queue and refreshes the current page after approve/reject.
 - `GET /api/v1/mirv-agent/install-options` returns the serving origin,
   released version and download metadata; `GET
   /api/v1/mirv-agent/install-packages/{variant}` serves public keyless
@@ -936,11 +968,19 @@ runs in `tests/compose-smoke.sh` (Chromium and, when enabled, Firefox).
   `linux-rpm-amd64`, `linux-rpm-arm64`, `windows-exe`,
   `windows-msi-modern`, `windows-msi-legacy`) with `Cache-Control: no-store`.
   `POST /api/v1/agents/install-packages` (authenticated session + CSRF,
-  JSON `variant`, `key`, optional `org_id` for instance keys) validates an
-  active registration key via `mirv_agent.registration_key_package`, embeds
-  the key and organization/bindings only into the returned package, and
-  never puts the key into a URL, filename, response header, log or shared
-  cache. Packaged artifacts embed a fixed placeholder bootstrap; the server
+  JSON `variant`, `key`, optional `org_id` for unbound instance keys)
+  validates an active, unexpired, unrevoked, unused-limit registration key
+  with permission/organization checks via
+  `mirv_agent.registration_key_package`, embeds the key and
+  organization/bindings only into the returned package, and never puts the
+  key into a URL, filename, response header, log or shared cache. Invalid,
+  revoked, expired or exhausted keys return `401 invalid_registration_key`;
+  an organization key resolves its own binding even when `org_id` is omitted;
+  an unbound instance key without `org_id` returns `400
+  organization_required`, so the authenticated UI asks for an explicit
+  organization. The install page accepts a previously saved active key in a
+  password input after reload (never stored in browser storage or URL) and
+  keeps keyless pending mode as the default. Packaged artifacts embed a fixed placeholder bootstrap; the server
   patches the exact server origin (and optional key) in memory while keeping
   artifact updates and SHA-256 verification unchanged. Linux packages contain
   `/etc/mirv-agent/embedded-bootstrap.json` consumed and removed by postinst,
@@ -1282,23 +1322,33 @@ Core tables and invariants:
   multiplicity matching, manual-link precedence/conflict and remove-confirm
   completeness/ignored presence checks. Replaces `primary_inventory` to honor
   `no_reuse` for acceptance of additional serial-less components.
-- **054 `agent_keyless_enrollment`**: TMS #352. Adds private
+- **054 `agent_keyless_enrollment`**: TMS #352 (review round 2 adds
+  challenge/TTL/atomic queue). Adds private
   `enrollments(id, identity_digest UNIQUE, public_key, hostname, os, arch,
   agent_version, capabilities, status pending|approved|rejected, org_id,
-  agent_id, decided_by/at, timestamps)` with forced RLS/deny policy;
-  `enroll_keyless_limit`, `enroll_keyless` (pending coalescing/rate limits,
-  approved credential issue reusing the same agent), `enrollments_list`,
-  `enrollment_approve` (creates agent + enroll inventory request, audit and
-  idempotency), `enrollment_reject`, `registration_key_package` (active key
-  metadata for package download with permission/org validation), and
-  defensive `process_observations` normalization of non-array identifiers
-  before the base matcher.
+  agent_id, decided_by/at, timestamps, last_request_at)` and
+  `enroll_challenges(identity_digest, challenge_digest UNIQUE, origin,
+  expires_at, used_at, created_at)` with forced RLS/deny policies;
+  `enroll_cleanup` (bounded 24h stale-pending and expired-challenge cleanup,
+  also called by the hourly worker), `enroll_challenge_create` (rate-limited
+  challenge issue), `enroll_keyless_limit`, `enroll_keyless` (one-time
+  origin/identity-bound challenge consumption, atomic pending cap/coalescing,
+  approved credential issue reusing the same agent, rejected preservation),
+  `enrollments_list` (cleanup + offset pagination), `enrollment_approve`,
+  `enrollment_reject`, `registration_key_package` (active key metadata with
+  permission/org validation and invalid-key semantics), and defensive
+  `process_observations` normalization of non-array identifiers before the
+  base matcher.
 - **055 `agent_inventory_status_links`**: TMS #352. Replaces
   `agent_list_json` with `latest_inventory_state/error_code/request_at`,
-  `agent_detail` with `latest_inventory_request` (state/time/error/result,
-  snapshot id/sample), `latest_inventory_linked_assets` and
-  `latest_inventory_discovered`, and `agent_history` with request kind/state/
-  reason/error context. API-only; no tables or stored data rewritten.
+  `agent_detail` with `latest_inventory_request` and
+  `latest_successful_inventory_request` (state/time/error/result and a
+  snapshot link resolved only for a succeeded request from its
+  `result.sample_id` within the same org/agent, including unchanged-state
+  dedup receipts), current `latest_inventory_linked_assets` and
+  `latest_inventory_discovered` shown separately from the concrete request,
+  and `agent_history` with request kind/state/reason/error context. API-only;
+  no tables or stored data rewritten.
 - **051 `agent_unsigned_artifacts`**: TMS #300 revised 27.12.2026. Removes
   publisher signing columns/functions from `artifact_releases`,
   `artifact_release_json`, `artifact_sync` and `request_payload_valid`,
@@ -1366,10 +1416,12 @@ Core tables and invariants:
 - `enrollments(id, identity_digest bytea UNIQUE, public_key bytea, hostname,
   os, arch, agent_version, capabilities jsonb, status pending|approved|rejected,
   org_id, agent_id, decided_by, decided_at, created_at, updated_at,
-  last_request_at)` (migration 054): pending/approved/rejected state check
-  invariants, forced RLS deny policy, no plaintext credentials; keyless
-  identity digest is SHA-256 of the Ed25519 public key and all operations go
-  through SECURITY DEFINER functions.
+  last_request_at)` and `enroll_challenges(id, identity_digest,
+  challenge_digest UNIQUE, origin, expires_at, used_at, created_at)`
+  (migration 054): pending/approved/rejected check invariants, forced RLS
+  deny policies, no plaintext credentials; keyless identity digest is SHA-256
+  of the Ed25519 public key, challenges are stored hashed with identity and
+  origin, and all operations go through SECURITY DEFINER functions.
 
 Roles, RLS and SECURITY DEFINER:
 

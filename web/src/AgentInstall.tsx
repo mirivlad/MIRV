@@ -16,6 +16,7 @@ const text={
  windowsTitle:'Windows',linuxTitle:'Linux',downloadPending:'Скачать',modePending:'Ожидает одобрения',modeAuto:'Автоматическая регистрация',
  autoTitle:'Автоматическая регистрация по ключу',autoDesc:'Необязательный режим: ключ встроен только в скачиваемый пакет и не передаётся в URL, логах или общем кеше. После первой регистрации ключ не используется.',
  autoNoKey:'Создайте ключ регистрации, чтобы скачать настроенный пакет для автоматической регистрации.',goKeys:'К ключам регистрации',
+ existingKeyHint:'Или введите ранее сохранённый действующий ключ, чтобы скачать пакет для автоматической регистрации.',existingKeyLabel:'Секрет ключа регистрации',existingKeyOrg:'Организация (для ключа экземпляра)',existingKeyOrgAuto:'Определить по ключу',existingKeyNotStored:'Секрет не сохраняется в браузере, не попадает в URL и передаётся только в защищённом POST.',
  keyLabel:'Ключ',keyWarning:'Ключ регистрации — секрет. Не публикуйте его в логах, тикетах или переписке.',
  org:'Организация для автоматической регистрации',chooseOrg:'Выберите организацию',downloadAuto:'Скачать с ключом',downloading:'Скачивание…',downloadFailed:'Не удалось скачать пакет',
  extraTitle:'Дополнительные варианты: Shell и PowerShell',extraDesc:'Ручные команды для Linux и Windows. Основной способ — готовые пакеты выше.',
@@ -29,6 +30,7 @@ const text={
  windowsTitle:'Windows',linuxTitle:'Linux',downloadPending:'Download',modePending:'Pending approval',modeAuto:'Automatic registration',
  autoTitle:'Automatic registration with a key',autoDesc:'Optional mode: the key is embedded only into the downloaded package and is never placed in a URL, logs or shared cache. After the first registration the key is no longer used.',
  autoNoKey:'Create a registration key to download a package preconfigured for automatic registration.',goKeys:'Registration keys',
+ existingKeyHint:'Or enter a previously saved active registration key to download a package for automatic registration.',existingKeyLabel:'Registration key secret',existingKeyOrg:'Organization (for an instance key)',existingKeyOrgAuto:'Resolve from key',existingKeyNotStored:'The secret is not stored in the browser, is never placed in a URL and is sent only in a protected POST.',
  keyLabel:'Key',keyWarning:'The registration key is a secret. Do not put it in logs, tickets or chat.',
  org:'Organization for automatic registration',chooseOrg:'Select an organization',downloadAuto:'Download with key',downloading:'Downloading…',downloadFailed:'Could not download the package',
  extraTitle:'Extra options: Shell and PowerShell',extraDesc:'Manual commands for Linux and Windows. Ready packages above are the primary method.',
@@ -43,6 +45,7 @@ export function AgentInstall({api,orgs,user,lang,createdKey,onNavigate}:{api:Api
  const t=text[lang],ru=lang==='ru';
  const [options,setOptions]=useState<InstallOptions|null>(null),[loading,setLoading]=useState(true),[error,setError]=useState<string>('');
  const [busy,setBusy]=useState(''),[notice,setNotice]=useState(''),[downloadError,setDownloadError]=useState('');
+ const [existingKey,setExistingKey]=useState(''),[existingOrg,setExistingOrg]=useState('');
  const [tab,setTab]=useState<'shell'|'powershell'>('shell'),[extraMode,setExtraMode]=useState<'keyless'|'auto'>('keyless');
  const selectableOrgs=user.instance_admin?orgs:orgs.filter(isAdmin);
  const [autoOrg,setAutoOrg]=useState('');
@@ -54,7 +57,7 @@ export function AgentInstall({api,orgs,user,lang,createdKey,onNavigate}:{api:Api
  },[api]);
  useEffect(()=>{
   if(initializedOrg.current)return;
-  if(createdKey){setAutoOrg(createdKey.org_id||selectableOrgs[0]?.id||'');initializedOrg.current=true}
+  if(createdKey){setAutoOrg(createdKey.org_id||'');initializedOrg.current=true}
   else if(selectableOrgs.length){setAutoOrg(selectableOrgs[0].id);initializedOrg.current=true}
  },[createdKey,selectableOrgs]);
  useEffect(()=>{setExtraMode(createdKey?'auto':'keyless')},[createdKey]);
@@ -66,11 +69,17 @@ export function AgentInstall({api,orgs,user,lang,createdKey,onNavigate}:{api:Api
  const keylessPS=server?`Invoke-WebRequest ${shellQuote(server+'/api/v1/mirv-agent/artifacts/install.ps1')} -OutFile install.ps1; .\\install.ps1 -ServerUrl ${shellQuote(server)}`:'';
  const autoCommands=createdKey?.install_commands||{};
  const command=extraMode==='auto'?(autoCommands[tab]||''):(tab==='shell'?keylessShell:keylessPS);
+ const manualKey=existingKey.trim();
+ const autoKey=createdKey?createdKey.secret:manualKey;
+ const autoOrgValue=createdKey?autoOrg:existingOrg;
+ const autoReady=createdKey?(createdKey.scope==='instance'?!!autoOrg:true):!!manualKey;
  async function downloadAuto(opt:DownloadOption){
-  if(!createdKey||!autoOrg||busy)return;
+  if(!autoKey||!autoReady||busy)return;
   setBusy(opt.id);setDownloadError('');setNotice('');
   try{
-   const response=await fetch('/api/v1/agents/install-packages',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json','X-MIRV-CSRF':'1'},body:JSON.stringify({variant:opt.id,key:createdKey.secret,org_id:autoOrg})});
+   const payload:Record<string,string>={variant:opt.id,key:autoKey};
+   if(autoOrgValue)payload.org_id=autoOrgValue;
+   const response=await fetch('/api/v1/agents/install-packages',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json','X-MIRV-CSRF':'1'},body:JSON.stringify(payload)});
    if(!response.ok){
     let code='unavailable';
     try{const body=await response.json();if(body&&typeof body.error==='string')code=body.error}catch{}
@@ -83,13 +92,13 @@ export function AgentInstall({api,orgs,user,lang,createdKey,onNavigate}:{api:Api
    const url=URL.createObjectURL(blob),a=document.createElement('a');
    a.href=url;a.download=filename;document.body.appendChild(a);a.click();a.remove();
    setTimeout(()=>URL.revokeObjectURL(url),0);
-  }catch(e){const code=errCode(e);setDownloadError(['invalid_input','unauthenticated','rate_limited','forbidden','not_found'].includes(code)?code:'download_failed');}
+  }catch(e){const code=errCode(e);setDownloadError(['invalid_input','unauthenticated','rate_limited','forbidden','not_found','invalid_registration_key','organization_required','organization_archived'].includes(code)?code:'download_failed');}
   finally{setBusy('')}
  }
  const label=(id:string)=>(t.labels as Record<string,string>)[id]||id;
  const renderDownload=(opt:DownloadOption,auto:boolean)=><div className="agent-install-download" key={(auto?'auto-':'pending-')+opt.id} data-install-option={opt.id} data-install-mode={auto?'auto':'pending'}>
   <div><strong>{label(opt.id)}</strong><div className="muted">{opt.os} · {opt.arch} · v{opt.version} · {auto?t.modeAuto:t.modePending}</div></div>
-  {auto?<button type="button" className="primary" data-install-download={opt.id} disabled={!createdKey||!autoOrg||busy===opt.id} onClick={()=>void downloadAuto(opt)}>{busy===opt.id?t.downloading:t.downloadAuto}</button>
+  {auto?<button type="button" className="primary" data-install-download={opt.id} disabled={!autoReady||busy===opt.id} onClick={()=>void downloadAuto(opt)}>{busy===opt.id?t.downloading:t.downloadAuto}</button>
    :<a className="button secondary" href={opt.href} download data-install-download={opt.id}>{t.downloadPending}</a>}
  </div>;
  return <div className="agents-page agent-install">
@@ -97,7 +106,7 @@ export function AgentInstall({api,orgs,user,lang,createdKey,onNavigate}:{api:Api
   <p className="agent-hint">{t.hint}</p>
   {options&&<p className="muted agent-install-meta">{t.server}: <code className="agent-mono">{options.server_url}</code>{options.version?<> · {t.version}: <strong>{options.version}</strong></>:null}</p>}
   {error&&<p className="error" role="alert">{errText({message:error},lang)}</p>}
-  {downloadError&&<p className="error" role="alert">{errText({message:downloadError},lang)}</p>}
+  {downloadError&&<p className="error" role="alert" id="agent-install-download-error">{errText({message:downloadError},lang)}</p>}
   {loading?<p className="muted" role="status">{t.loadingOptions}</p>:!available.length?<section className="panel padded"><p className="muted">{t.noPublished}</p></section>:<>
    <section className="panel padded agent-install-mode" id="agent-install-pending">
     <h2>{t.pendingTitle}</h2>
@@ -112,18 +121,24 @@ export function AgentInstall({api,orgs,user,lang,createdKey,onNavigate}:{api:Api
     <p className="muted">{t.autoDesc}</p>
     {createdKey?<>
      <p className="muted">{t.keyLabel}: <strong>{createdKey.label}</strong> · {t.keyWarning}</p>
-     {createdKey.scope==='instance'?<label className="agent-field">{t.org}<select id="agent-install-auto-org" value={autoOrg} onChange={e=>setAutoOrg(e.target.value)}>
+     {createdKey.scope==='instance'?<label className="agent-field">{t.org}<select id="agent-install-auto-org" value={autoOrg} onChange={e=>{setAutoOrg(e.target.value);setDownloadError('')}}>
       {!autoOrg&&<option value="">{t.chooseOrg}</option>}
       {selectableOrgs.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}
      </select></label>:<p className="muted">{t.org}: {orgs.find(o=>o.id===createdKey.org_id)?.name||createdKey.org_id||'—'}</p>}
-     <div className="agent-install-platforms">
-      <div><h3>{t.windowsTitle}</h3>{windows.map(d=>renderDownload(d,true))}</div>
-      <div><h3>{t.linuxTitle}</h3>{linux.map(d=>renderDownload(d,true))}</div>
-     </div>
     </>:<>
-     <p className="muted">{t.autoNoKey}</p>
+     <p className="muted">{t.existingKeyHint}</p>
+     <label className="agent-field">{t.existingKeyLabel}<input id="agent-install-existing-key" type="password" autoComplete="off" spellCheck={false} maxLength={256} value={existingKey} onChange={e=>{setExistingKey(e.target.value);setDownloadError('')}}/></label>
+     <label className="agent-field">{t.existingKeyOrg}<select id="agent-install-existing-org" value={existingOrg} onChange={e=>{setExistingOrg(e.target.value);setDownloadError('')}}>
+      <option value="">{t.existingKeyOrgAuto}</option>
+      {selectableOrgs.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}
+     </select></label>
+     <p className="muted">{t.existingKeyNotStored}</p>
      <button type="button" id="agent-install-goto-keys" onClick={()=>onNavigate('agent-keys')}>{t.goKeys}</button>
     </>}
+    <div className="agent-install-platforms">
+     <div><h3>{t.windowsTitle}</h3>{windows.map(d=>renderDownload(d,true))}</div>
+     <div><h3>{t.linuxTitle}</h3>{linux.map(d=>renderDownload(d,true))}</div>
+    </div>
    </section>
   </>}
   {options&&<section className="panel padded" id="agent-install-extra">

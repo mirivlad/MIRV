@@ -251,10 +251,16 @@ never publish a release and the preview release workflow stays manual
 
 ## Tests
 
+Keyless enrollment uses a short-lived single-use server challenge bound to
+the persistent Ed25519 identity and server origin; challenge + signed fields
+(including capabilities) are verified/consumed atomically with registration
+or credential issuance, and pending queue cleanup uses a 24h activity TTL.
 The configured package smoke test `tests/agent-install-packages-smoke.sh`
 verifies direct keyless/auto package downloads, embedded server URL/key,
-`no-store` headers, Windows EXE/MSI extraction, arm64 package metadata and
-real Linux DEB/RPM installs through pending approval and inventory. The
+`no-store` headers, package key validation errors (invalid/revoked/expired/
+exhausted/mismatch/unbound instance), Windows EXE/MSI extraction, arm64
+package metadata and real Linux DEB/RPM installs through pending approval and
+inventory. The
 installer smoke test `tests/agent-installer-smoke.sh` builds unsigned
 test artifacts, packages and runs isolated Linux containers covering manifest
 and artifact checksum negatives, binary/DEB/RPM install, unsigned update from

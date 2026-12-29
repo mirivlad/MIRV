@@ -28,22 +28,45 @@ inventory status links 055) and is prepared for `v0.5.2`.
   pending/approval/inventory. The installer smoke checks MSI hidden
   properties/custom actions, package embedded-bootstrap placeholders, existing
   binary/DEB/RPM preseed, upgrade, `0.5.1 -> 0.5.2` update preserving
-  config/credentials/`.previous`, and update negative checks.
+  config/credentials/`.previous`, and update negative checks. Its package API
+  tests also cover invalid/revoked/expired/exhausted keys, org mismatch,
+  unbound instance `organization_required`, organization-key resolution and
+  no key in URL/filename/headers.
 - Keyless registration/security: `tests/agent-smoke.py` verifies Ed25519
-  proof-of-possession, pending queue coalescing, approve/reject, org
-  authorization, terminal rejection, rate limiting of repeated invalid
-  proofs, same-agent credential reissue with old credential invalidation, no
-  duplicate agents, key-mode preservation and agent detail result links.
-  SQL/RLS/security checks in `tests/schema-smoke.sh` cover the new private
-  table/functions and fixed search paths.
+  proof-of-possession with short-lived one-time challenges, replay before and
+  after approval, parallel replay, signature-field/capabilities tampering,
+  foreign challenge, simulated lost-response retry preserving agent_id,
+  revoked/rejected refusal, active credential preservation, rate limiting,
+  pending queue coalescing/approve/reject and org authorization, same-agent
+  credential reissue, no duplicate agents, key-mode preservation and
+  request-specific inventory result links. `tests/schema-smoke.sh` covers
+  expired challenge rejection in SQL, 24h pending TTL cleanup preserving
+  approved/rejected records, stale identity re-registration, rejected
+  non-revival and concurrent atomic queue-cap enforcement near 500. The
+  hourly agent worker reuses `enroll_cleanup`.
+- Pending queue pagination and existing-key UI: `tests/compose-smoke.sh`
+  seeds >100 pending entries; `web/agents-smoke.mjs` processes entries beyond
+  the first page in Chromium and Firefox, and verifies reusing an active key
+  after reload, protected input/no browser storage/URL leakage, org mismatch,
+  invalid/revoked/exhausted keys, explicit unbound-instance organization
+  selection and package downloads against published packages or deterministic
+  route-mocked package metadata/API responses in the PR smoke image. Additional
+  UI checks cover pending/failed requests never borrowing the previous
+  snapshot, separate last-successful/current links and direct opening of the
+  linked snapshot.
 - Inventory failure regression and UI: Go tests cover non-nil observation
   identifier arrays; SQL normalization accepts legacy `null`; real Linux
   snapshot upload/processing is verified in keyless e2e and configured package
-  tests; `web/agents-smoke.mjs` verifies pending approval queue UI, simplified
-  install page/no artifact table, inventory failure reason, manual retry
-  success and snapshot/asset/discovered links, localized history without raw
-  event codes, desktop/mobile, light/dark, keyboard and RU/EN. Connection
-  status is not treated as inventory success.
+  tests; `web/agents-smoke.mjs` verifies pending approval queue UI with
+  independent pagination, simplified install page/no artifact table,
+  inventory failure reason, manual retry success, pending/failed isolation
+  and separate last-successful/current snapshot/asset/discovered links,
+  localized history without raw event codes, desktop/mobile, light/dark,
+  keyboard and RU/EN. Connection status is not treated as inventory success.
+  `tests/agent-smoke.py` verifies result linking by `result.sample_id` within
+  org/agent scope, unchanged-content dedup receipts without extra snapshots,
+  older snapshot links after later delivery, pending/failed unlinked fields,
+  unknown/other-agent samples honestly unlinked and direct snapshot access.
 - Upgrade and credentials: `tests/org-upgrade-smoke.sh` with
   `MIRV_UPGRADE_FROM=v0.5.1` upgrades published schema 53 to schema 55 with
   populated agent/Inventory/stock/Runbooks data, repeat migration, restart and

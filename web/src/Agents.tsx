@@ -33,19 +33,22 @@ export function AgentsList({api,orgs,user,lang,onSessionLost,onOpenAgent}:{api:A
  const [org,setOrg]=useState(''),[status,setStatus]=useState(''),[os,setOs]=useState(''),[group,setGroup]=useState(''),[q,setQ]=useState('');
  const [rows,setRows]=useState<Agent[]>([]),[osOptions,setOsOptions]=useState<string[]>([]),[groups,setGroups]=useState<GroupRow[]>([]);
  const [offset,setOffset]=useState(0),[refresh,setRefresh]=useState(0),[loading,setLoading]=useState(false),[error,setError]=useState<unknown>(null);
- const [pending,setPending]=useState<PendingEnrollment[]>([]),[pendingNotice,setPendingNotice]=useState(''),[pendingError,setPendingError]=useState<unknown>(null),[pendingOrgs,setPendingOrgs]=useState<Record<string,string>>({}),[pendingBusy,setPendingBusy]=useState('');
+ const [pending,setPending]=useState<PendingEnrollment[]>([]),[pendingNotice,setPendingNotice]=useState(''),[pendingError,setPendingError]=useState<unknown>(null),[pendingOrgs,setPendingOrgs]=useState<Record<string,string>>({}),[pendingBusy,setPendingBusy]=useState(''),[pendingOffset,setPendingOffset]=useState(0),[pendingLoading,setPendingLoading]=useState(false);
  const [rejectTarget,setRejectTarget]=useState<PendingEnrollment|null>(null);
  const canManagePending=user.instance_admin||orgs.some(isAdmin);
  const approvableOrgs=user.instance_admin?orgs:orgs.filter(isAdmin);
  useEffect(()=>{
-  if(!canManagePending)return;
-  let alive=true;setPendingError(null);
-  api<PendingEnrollment[]>('/agents/enrollments?offset=0').then(list=>{
-   if(!alive)return;setPending(list);
+  if(!canManagePending){setPending([]);setPendingLoading(false);return}
+  let alive=true;setPendingError(null);setPendingLoading(true);
+  api<PendingEnrollment[]>('/agents/enrollments?offset='+pendingOffset).then(list=>{
+   if(!alive)return;
+   setPendingLoading(false);
+   if(!list.length&&pendingOffset>0){setPending([]);setPendingOffset(Math.max(0,pendingOffset-100));return}
+   setPending(list);
    setPendingOrgs(prev=>{const next={...prev};for(const p of list)if(!next[p.id])next[p.id]=approvableOrgs[0]?.id||'';return next});
-  }).catch(e=>{if(!alive)return;if(errCode(e)==='unauthenticated'){onSessionLost();return}setPendingError(e)});
+  }).catch(e=>{if(!alive)return;setPendingLoading(false);if(errCode(e)==='unauthenticated'){onSessionLost();return}setPendingError(e)});
   return()=>{alive=false};
- },[api,refresh,canManagePending,onSessionLost,approvableOrgs.length]);
+ },[api,refresh,canManagePending,onSessionLost,approvableOrgs.length,pendingOffset]);
  useEffect(()=>{let alive=true;api<GroupRow[]>('/agents/groups?offset=0').then(g=>{if(alive)setGroups(g)}).catch(()=>{});return()=>{alive=false}},[refresh]);
  useEffect(()=>{
   let alive=true;setLoading(true);setError(null);
@@ -86,7 +89,7 @@ export function AgentsList({api,orgs,user,lang,onSessionLost,onOpenAgent}:{api:A
    <div className="agent-section-head"><div><h2>{t.pendingTitle}</h2><p className="muted">{t.pendingHint}</p></div></div>
    {pendingNotice&&<p className="notice" role="status">{pendingNotice}</p>}
    {!!pendingError&&<p className="error" role="alert">{errText(pendingError,lang)}</p>}
-   {!pending.length?<p className="muted">{t.pendingEmpty}</p>:<div className="agent-table-wrap"><table className="agent-table" aria-label={t.pendingTitle}>
+   {pendingLoading&&!pending.length?<p className="muted" role="status">{t.loading}</p>:!pending.length?<p className="muted">{t.pendingEmpty}</p>:<div className="agent-table-wrap"><table className="agent-table" aria-label={t.pendingTitle}>
     <thead><tr><th scope="col">{t.pendingHost}</th><th scope="col">{t.os}</th><th scope="col">{t.pendingVersion}</th><th scope="col">{t.pendingSeen}</th><th scope="col">{t.pendingOrg}</th><th scope="col"/></tr></thead>
     <tbody>{pending.map(p=><tr key={p.id} data-pending-id={p.id}>
      <td><strong>{p.hostname}</strong><div className="muted agent-mono">{p.identity_fingerprint.slice(0,16)}…</div></td>
@@ -99,6 +102,11 @@ export function AgentsList({api,orgs,user,lang,onSessionLost,onOpenAgent}:{api:A
       <button className="danger secondary" data-reject-enrollment={p.id} disabled={pendingBusy===p.id} onClick={()=>setRejectTarget(p)}>{t.pendingReject}</button>
      </div></td>
     </tr>)}</tbody></table></div>}
+   {pending.length>0&&<div className="agent-pager" id="agent-pending-pager">
+    <button type="button" id="agent-pending-prev" disabled={!pendingOffset||pendingLoading} onClick={()=>setPendingOffset(x=>Math.max(0,x-100))}>{t.prev}</button>
+    <span className="muted">{pendingOffset+1}–{pendingOffset+pending.length}</span>
+    <button type="button" id="agent-pending-next" disabled={pending.length<100||pendingLoading} onClick={()=>setPendingOffset(x=>x+100)}>{t.next}</button>
+   </div>}
   </section>}
   <div className="agent-filters" role="search" aria-label={t.title}>
    <OrgFilter id="agent-f-org" orgs={orgs} value={org} lang={lang} onChange={v=>{setOrg(v);resetPage()}}/>
@@ -168,7 +176,8 @@ const cardText={
  inventoryStatus:'Результат инвентаризации',latestRequest:'Последний запрос инвентаризации',noInventoryRequests:'Запросов инвентаризации ещё не было',
  inventoryStateTime:'Состояние и время',inventoryErrorReason:'Причина ошибки',openSnapshot:'Открыть снимок',linkedAsset:'Связанный актив',discoveredDevice:'Обнаруженное устройство',
  lastSuccessfulInventory:'Последняя успешная инвентаризация',connectionHint:'Связь сама по себе не означает успешную инвентаризацию.',
- requestResult:'Результат запроса',requestResultSample:'Снимок',requestResultProcessed:'Результат обработан',openAssetHint:'Перейти к активу'},
+ requestResult:'Результат запроса',requestResultSample:'Снимок',requestResultProcessed:'Результат обработан',openAssetHint:'Перейти к активу',
+ inventoryResultUnlinked:'Результат инвентаризации не связан с доступным снимком',noSuccessfulInventory:'Успешных инвентаризаций ещё не было',currentInventoryLinks:'Текущие активы и обнаруженные устройства',currentInventoryLinksHint:'По последнему сохранённому снимку агента'},
  en:{back:'Back to agents',title:'Agent card',notFound:'Agent not found',loading:'Loading…',retry:'Retry',refresh:'Refresh',
  details:'Details',status:'Status',org:'Organization',group:'Group',os:'OS',arch:'Architecture',version:'Agent version',collector:'Collector version',
  capabilities:'Capabilities',enrolled:'Enrolled',lastSeen:'Last seen',lastInventory:'Last inventory',nextInventory:'Next inventory',
@@ -194,7 +203,8 @@ const cardText={
  inventoryStatus:'Inventory result',latestRequest:'Latest inventory request',noInventoryRequests:'No inventory requests yet',
  inventoryStateTime:'State and time',inventoryErrorReason:'Error reason',openSnapshot:'Open snapshot',linkedAsset:'Linked asset',discoveredDevice:'Discovered device',
  lastSuccessfulInventory:'Last successful inventory',connectionHint:'Connection alone does not mean inventory succeeded.',
- requestResult:'Request result',requestResultSample:'Snapshot',requestResultProcessed:'Result processed',openAssetHint:'Open asset'}
+ requestResult:'Request result',requestResultSample:'Snapshot',requestResultProcessed:'Result processed',openAssetHint:'Open asset',
+ inventoryResultUnlinked:'The inventory result is not linked to an available snapshot',noSuccessfulInventory:'No successful inventories yet',currentInventoryLinks:'Current assets and discovered devices',currentInventoryLinksHint:'From the latest stored agent snapshot'}
 };
 
 export function AgentCard({api,orgs,lang,agentId,onBack,onSessionLost,onOpenAsset,onOpenDiscovered}:{api:Api;orgs:Org[];lang:Lang;agentId:string;onBack:()=>void;onSessionLost:()=>void;onOpenAsset?:(id:string)=>void;onOpenDiscovered?:(id:string)=>void}){
@@ -263,6 +273,7 @@ export function AgentCard({api,orgs,lang,agentId,onBack,onSessionLost,onOpenAsse
  const archived=!!agent.archived_at,revoked=!!agent.revoked_at;
  const active=agent.active_requests||[];
  const latestInv=agent.latest_inventory_request||null;
+ const latestSuccess=agent.latest_successful_inventory_request||null;
  const linkedAssets=agent.latest_inventory_linked_assets||[];
  const discovered=agent.latest_inventory_discovered||[];
  const sectionEntries=snapDetail&&snapDetail.payload&&snapDetail.payload.sections&&typeof snapDetail.payload.sections==='object'&&!Array.isArray(snapDetail.payload.sections)?Object.entries(snapDetail.payload.sections as Record<string,unknown>):[];
@@ -289,14 +300,25 @@ export function AgentCard({api,orgs,lang,agentId,onBack,onSessionLost,onOpenAsse
       <strong>{requestKindLabel(latestInv.kind,lang)}</strong> <Pill state={latestInv.state} label={requestStateLabel(latestInv.state,lang)}/>
       <div className="muted">{requestReasonLabel(latestInv.reason,lang)} · {t.inventoryStateTime}: {fmtDate(latestInv.updated_at||latestInv.created_at,lang)}</div>
       {latestInv.state==='failed'&&<p className="error" role="alert">{t.inventoryErrorReason}: {requestErrorText(latestInv.error_code,latestInv.error_message,lang)}</p>}
+      {latestInv.state==='succeeded'&&latestInv.result_linked&&latestInv.snapshot_sample_id&&<div className="agent-row-actions agent-inventory-result-link"><button type="button" className="secondary" data-open-snapshot={latestInv.snapshot_sample_id} onClick={()=>void viewSnapshot(latestInv.snapshot_sample_id!)}>{t.openSnapshot}</button></div>}
+      {latestInv.state==='succeeded'&&!latestInv.result_linked&&<p className="muted" id="agent-inventory-unlinked">{t.inventoryResultUnlinked}</p>}
      </div>
     </div>
-    <div className="agent-row-actions">
-     {latestInv.snapshot_sample_id&&latestInv.state==='succeeded'&&<button type="button" className="secondary" data-open-snapshot={latestInv.snapshot_sample_id} onClick={()=>void viewSnapshot(latestInv.snapshot_sample_id!)}>{t.openSnapshot}</button>}
-     {linkedAssets.map(a=><button type="button" key={'asset:'+a.id} className="secondary" data-open-linked-asset={a.id} onClick={()=>onOpenAsset?.(a.id)}>{t.linkedAsset}: {a.name}</button>)}
-     {discovered.map(d=><button type="button" key={'disc:'+d.id} className="secondary" data-open-discovered={d.id} onClick={()=>onOpenDiscovered?.(d.id)}>{t.discoveredDevice}: {d.label||d.hostname||d.component} · {({unmatched:ru?'Кандидат':'Candidate',ambiguous:ru?'Неоднозначно':'Ambiguous',conflict:ru?'Конфликт':'Conflict'} as Record<string,string>)[d.match_state]||d.match_state}</button>)}
-    </div>
-    {latestInv.state==='succeeded'&&latestInv.snapshot_sample_id&&!linkedAssets.length&&!discovered.length&&<p className="muted">{t.requestResultProcessed}</p>}
+    {latestInv.state!=='succeeded'&&(latestSuccess?<div className="agent-list-item" id="agent-last-successful-inventory" data-inventory-state={latestSuccess.state}>
+     <div>
+      <strong>{t.lastSuccessfulInventory}</strong> <Pill state={latestSuccess.state} label={requestStateLabel(latestSuccess.state,lang)}/>
+      <div className="muted">{requestReasonLabel(latestSuccess.reason,lang)} · {t.inventoryStateTime}: {fmtDate(latestSuccess.updated_at||latestSuccess.created_at,lang)}</div>
+      {latestSuccess.result_linked&&latestSuccess.snapshot_sample_id?<div className="agent-row-actions"><button type="button" className="secondary" data-open-successful-snapshot={latestSuccess.snapshot_sample_id} onClick={()=>void viewSnapshot(latestSuccess.snapshot_sample_id!)}>{t.openSnapshot}</button></div>:<p className="muted">{t.inventoryResultUnlinked}</p>}
+     </div>
+    </div>:<p className="muted" id="agent-no-successful-inventory">{t.noSuccessfulInventory}</p>)}
+    {(linkedAssets.length>0||discovered.length>0)&&<div className="agent-current-inventory-links" id="agent-current-inventory-links">
+     <h3>{t.currentInventoryLinks}</h3><p className="muted">{t.currentInventoryLinksHint}</p>
+     <div className="agent-row-actions">
+      {linkedAssets.map(a=><button type="button" key={'asset:'+a.id} className="secondary" data-open-linked-asset={a.id} onClick={()=>onOpenAsset?.(a.id)}>{t.linkedAsset}: {a.name}</button>)}
+      {discovered.map(d=><button type="button" key={'disc:'+d.id} className="secondary" data-open-discovered={d.id} onClick={()=>onOpenDiscovered?.(d.id)}>{t.discoveredDevice}: {d.label||d.hostname||d.component} · {({unmatched:ru?'Кандидат':'Candidate',ambiguous:ru?'Неоднозначно':'Ambiguous',conflict:ru?'Конфликт':'Conflict'} as Record<string,string>)[d.match_state]||d.match_state}</button>)}
+     </div>
+    </div>}
+    {latestInv.state==='succeeded'&&latestInv.result_linked&&latestInv.snapshot_sample_id&&!linkedAssets.length&&!discovered.length&&<p className="muted">{t.requestResultProcessed}</p>}
    </>:<p className="muted">{t.noInventoryRequests}</p>}
   </section>
   <div className="agent-card-grid">

@@ -34,13 +34,13 @@ type ResumeRequest struct {
 	HTTPClient *http.Client
 }
 
-func signedKeylessRequest(private ed25519.PrivateKey, publicText, baseURL, hostname, osName, arch, version string) (protocol.EnrollRequest, error) {
+func signedKeylessRequest(private ed25519.PrivateKey, publicText, baseURL, challenge, hostname, osName, arch, version string) (protocol.EnrollRequest, error) {
 	nonce, err := newNonce()
 	if err != nil {
 		return protocol.EnrollRequest{}, errors.New("enrollment request failed")
 	}
 	capabilities := []string{protocol.SnapshotV1, protocol.OfflineCollect, protocol.SelfUpdateV1}
-	signature := ed25519.Sign(private, protocol.EnrollSignatureMessage(baseURL, nonce, hostname, osName, arch, version, publicText))
+	signature := ed25519.Sign(private, protocol.EnrollSignatureMessage(baseURL, challenge, nonce, hostname, osName, arch, version, publicText, capabilities))
 	request := protocol.EnrollRequest{
 		SchemaVersion: protocol.SchemaVersion,
 		Identity: &protocol.EnrollIdentity{
@@ -54,11 +54,59 @@ func signedKeylessRequest(private ed25519.PrivateKey, publicText, baseURL, hostn
 		AgentVersion: version,
 		Capabilities: capabilities,
 		Nonce:        nonce,
+		Challenge:    challenge,
 	}
 	if err := request.Validate(); err != nil {
 		return protocol.EnrollRequest{}, errors.New("invalid enrollment request")
 	}
 	return request, nil
+}
+
+func fetchKeylessChallenge(ctx context.Context, provided *http.Client, baseURL, publicText, version string) (string, error) {
+	payload := struct {
+		SchemaVersion int `json:"schema_version"`
+		Identity      struct {
+			Algorithm string `json:"algorithm"`
+			PublicKey string `json:"public_key"`
+		} `json:"identity"`
+	}{SchemaVersion: protocol.SchemaVersion}
+	payload.Identity.Algorithm = "ed25519"
+	payload.Identity.PublicKey = publicText
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return "", errors.New("enrollment challenge failed")
+	}
+	httpClient, err := enrollmentClient(provided)
+	if err != nil {
+		return "", errors.New("enrollment challenge failed")
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/v1/mirv-agent/enroll/challenge", bytes.NewReader(body))
+	if err != nil {
+		return "", errors.New("enrollment challenge failed")
+	}
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("User-Agent", "mirv-agent/"+safeVersion(version))
+	response, err := httpClient.Do(request)
+	if err != nil {
+		return "", errors.New("enrollment challenge failed")
+	}
+	defer response.Body.Close()
+	responseBody, err := readLimited(response.Body, maxResponseBytes)
+	if err != nil || response.StatusCode != http.StatusOK {
+		return "", errors.New("enrollment challenge rejected")
+	}
+	var result struct {
+		Challenge string `json:"challenge"`
+		ExpiresAt string `json:"expires_at"`
+	}
+	if decodeStrict(responseBody, &result) != nil || !protocol.ValidEnrollmentChallenge(result.Challenge) {
+		return "", errors.New("enrollment challenge rejected")
+	}
+	if _, err := time.Parse(time.RFC3339Nano, result.ExpiresAt); err != nil {
+		return "", errors.New("enrollment challenge rejected")
+	}
+	return result.Challenge, nil
 }
 
 func postEnrollment(ctx context.Context, provided *http.Client, baseURL string, request protocol.EnrollRequest) (int, []byte, error) {
@@ -174,7 +222,11 @@ func activateKeyless(ctx context.Context, request Request, baseURL string, boots
 	if err != nil {
 		return errors.New("enrollment identity failed")
 	}
-	enrollmentRequest, err := signedKeylessRequest(privateKey, publicText, baseURL, hostname, bootstrap.OS, bootstrap.Arch, version)
+	challenge, err := fetchKeylessChallenge(ctx, request.HTTPClient, baseURL, publicText, version)
+	if err != nil {
+		return err
+	}
+	enrollmentRequest, err := signedKeylessRequest(privateKey, publicText, baseURL, challenge, hostname, bootstrap.OS, bootstrap.Arch, version)
 	if err != nil {
 		return err
 	}
@@ -241,7 +293,11 @@ func Resume(ctx context.Context, request ResumeRequest) error {
 	if version == "" {
 		version = "dev"
 	}
-	enrollmentRequest, err := signedKeylessRequest(privateKey, publicText, pending.ServerURL, hostname, runtime.GOOS, runtime.GOARCH, version)
+	challenge, err := fetchKeylessChallenge(ctx, request.HTTPClient, pending.ServerURL, publicText, version)
+	if err != nil {
+		return err
+	}
+	enrollmentRequest, err := signedKeylessRequest(privateKey, publicText, pending.ServerURL, challenge, hostname, runtime.GOOS, runtime.GOARCH, version)
 	if err != nil {
 		return err
 	}
@@ -268,7 +324,8 @@ func Resume(ctx context.Context, request ResumeRequest) error {
 		return nil
 	case http.StatusAccepted:
 		var pendingResponse pendingResponse
-		if decodeStrict(body, &pendingResponse) != nil || pendingResponse.Status != "pending" {
+		if decodeStrict(body, &pendingResponse) != nil || pendingResponse.Status != "pending" ||
+			(pendingResponse.RetryAfter != nil && (*pendingResponse.RetryAfter < 1 || *pendingResponse.RetryAfter > 3600)) {
 			return errors.New("enrollment configuration rejected")
 		}
 		return ErrPendingApproval

@@ -26,22 +26,39 @@ release, not a production-readiness guarantee.
   still carry the same release artifacts.
 - **Keyless registration with administrator approval (default).** A keyless
   install generates a persistent Ed25519 host identity in protected local
-  state and registers into a pending approval queue. The agent has no API
-  access, data access or inventory mutation capability until an administrator
-  chooses an organization and approves it; rejected identities are terminal.
-  Registration is rate-limited and pending entries coalesce by identity, so
-  repeated polls do not create duplicates. On approval the server issues an
-  individual credential bound to the chosen organization and creates the
+  state, obtains a 120-second single-use server challenge bound to the public
+  key and server origin, and registers into a pending approval queue. The
+  signature covers the challenge, origin, all identity fields and
+  capabilities using length-prefixed canonical encoding. Challenge expiry and
+  one-time consumption happen atomically in the same transaction as
+  enrollment/credential issuance; replay (including after approval), expiry,
+  foreign challenges and tampered fields fail without changing data or
+  rotating credentials. A lost response can retry with a new challenge while
+  preserving the same `agent_id`. The agent has no API access, data access or
+  inventory mutation capability until an administrator chooses an
+  organization and approves it; rejected identities remain terminal.
+  Registration is rate-limited, pending entries coalesce by identity, the
+  500-entry queue cap/insert is atomic under the existing advisory lock, and
+  pending entries expire after 24 hours without activity (`last_request_at`)
+  while approved/rejected records are retained. On approval the server issues
+  an individual credential bound to the chosen organization and creates the
   normal inventory request; repeated signed polls reuse the same agent and
   only replace the credential. The existing registration-key mode remains as
   optional automatic registration into the configured organization; the key
   is bootstrap-only and is not needed after the first enrollment and is not
   retained in the generated config, URL or logs. Existing PC matching and
   component conflict/dedup logic is reused unchanged.
-- **Installation UI cleanup.** The main install page no longer shows the raw
-  artifact table, manifest link, SHA-256, byte sizes or the confusing retry
-  button. It shows version, platform, registration mode (pending approval or
-  automatic), clear download links and short Linux/Windows instructions.
+- **Installation UI cleanup and existing-key reuse.** The main install page
+  no longer shows the raw artifact table, manifest link, SHA-256, byte sizes
+  or the confusing retry button. It shows version, platform, registration
+  mode (pending approval or automatic), clear download links and short
+  Linux/Windows instructions. After reload an administrator can enter a
+  previously saved active key in a password input (not stored in browser
+  storage or URL) and download configured packages through the same
+  authenticated POST. Organization keys resolve their bound organization;
+  unbound instance keys require an explicit organization selection; invalid,
+  revoked, expired, exhausted and organization-mismatched keys are rejected
+  without leaking the secret. Keyless pending mode remains the default.
 - **Inventory request failure fix (v0.5.1 regression).** A real Linux amd64
   host failed its first inventory: the server serialized observations with a
   `nil` Go slice as `"identifiers": null` for a component with facts but no
@@ -52,18 +69,25 @@ release, not a production-readiness guarantee.
   non-array identifiers in SQL; the full real snapshot path and manual
   inventory requests are covered end-to-end.
 - **Readable inventory results and history.** The agent card shows the latest
-  inventory request state, time, human-readable error reason, a link to the
-  resulting snapshot, linked Inventory asset(s) and discovered device(s)
-  without searching other modules. Connection status is explicitly separate
-  from inventory success. Request state/kind/reason/error labels and agent
-  history are localized in RU/EN instead of raw event/error codes; the
+  inventory request state, time, human-readable error reason, and a snapshot
+  link resolved only from that succeeded request’s `result.sample_id` within
+  the same agent/org (including unchanged-state dedup receipts). Failed or
+  pending requests never borrow a previous snapshot; the last successful
+  inventory is shown separately. Current linked assets/discovered devices
+  come from the latest stored snapshot in a separate block when historical
+  per-request binding is unavailable. Connection status is explicitly
+  separate from inventory success. Request state/kind/reason/error labels and
+  agent history are localized in RU/EN instead of raw event/error codes; the
   requests page uses the same readable labels. The API exposes
-  `latest_inventory_request`, `latest_inventory_linked_assets` and
-  `latest_inventory_discovered` alongside the existing snapshot/history data.
+  `latest_inventory_request`, `latest_successful_inventory_request`,
+  `latest_inventory_linked_assets` and `latest_inventory_discovered` alongside
+  the existing snapshot/history data. The pending approval queue has its own
+  pagination independent of the registered agents list.
 - **Upgrade compatibility.** Server schema is 55. Migrations 054–055 are
-  additive: 054 adds the enrollment approval table/functions, package key
-  metadata lookup and observation normalization; 055 replaces agent
-  list/detail/history API functions and adds no table rewrites. Upgrades from
+  additive: 054 adds keyless enrollments/challenges/functions, pending TTL
+  cleanup, package key metadata validation and observation normalization; 055
+  adds request-specific snapshot resolution and last-successful/current
+  result fields with no table rewrites. Upgrades from
   published `v0.5.1` (schema 53) and `v0.5.0` (schema 51) preserve agents,
   credentials, snapshots, registration keys, Inventory/stock/Runbooks data
   and audit; existing agent credentials keep working. `v0.5.2` artifacts are
@@ -81,11 +105,27 @@ release, not a production-readiness guarantee.
   automatic-key DEB (immediate enrollment, key absent from config/logs/args,
   inventory) and keyless RPM (pending, approval, inventory, service/config
   permissions); Windows EXE/MSI runtime is not available on `tomas`.
-- `tests/agent-smoke.py`: keyless pending/approve/reject flows, signature
-  verification and rate limiting of invalid repeated proofs, no duplicate
-  agents on repeated identity, credential reissue, preservation of
-  registration-key mode, and related asset/discovered result fields in agent
-  detail.
+- `tests/agent-smoke.py`: keyless challenge flow, replay before/after
+  approval, parallel replay, signature-field tampering (including
+  capabilities), foreign challenge, simulated lost-response retry with a new
+  challenge preserving agent_id, revoked/rejected refusal, active credential
+  preservation on replay, challenge/enrollment rate limits, pending
+  queue/result linking tests (older snapshot, later delivery, unchanged
+  content, pending/failed isolation, unlinked/other-agent samples, ACL and
+  direct snapshot access), preservation of registration-key mode.
+- `tests/schema-smoke.sh`: expired/replayed challenge rejection in SQL,
+  pending TTL cleanup preserving approved/rejected records, stale identity
+  re-registration, rejected identity non-revival and concurrent queue-cap
+  enforcement near 500 pending entries.
+- `web/agents-smoke.mjs`: pending-queue paging and processing beyond the
+  first 100 entries when seeded by compose smoke, existing-key reuse after
+  reload with split valid/invalid/revoked/exhausted/mismatch/unbound-instance
+  checks, pending/failed vs last-successful snapshot UI and direct linked
+  snapshot navigation (in addition to the existing UI/theme/RU-EN checks).
+- `tests/agent-install-packages-smoke.sh`: package API validation for
+  invalid/revoked/expired/exhausted keys, org mismatch, unbound instance
+  `organization_required`, bound/org key resolution, no key in
+  URL/filename/headers, and all configured packages/real Linux installs.
 - `tests/agent-installer-smoke.sh`: updated MSI/EXE hidden properties and
   embedded-bootstrap presence, existing preseed binary/DEB/RPM, upgrade,
   `0.5.1 -> 0.5.2` agent self-update preserving config/credentials and

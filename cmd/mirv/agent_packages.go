@@ -318,7 +318,11 @@ func (s *identity) agentConfiguredPackageDownload(w http.ResponseWriter, r *http
 		failure(w, 503, "unavailable")
 		return
 	}
-	if keyMeta.OrgID == nil || !orgIDPattern.MatchString(*keyMeta.OrgID) {
+	if keyMeta.OrgID == nil {
+		failure(w, 400, "organization_required")
+		return
+	}
+	if !orgIDPattern.MatchString(*keyMeta.OrgID) {
 		failure(w, 400, "invalid_input")
 		return
 	}

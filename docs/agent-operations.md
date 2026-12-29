@@ -79,26 +79,36 @@ or manual configuration parameters are required.
   (or the package manager/RPM), Windows with the EXE or MSI (normal elevation
   is requested; install runs without a console or questions). The service is
   installed, enabled for automatic start and started by the package. The
-  agent generates a persistent Ed25519 identity and registers itself into
-  **Agents → Pending approval**. Until an administrator chooses an
-  organization and approves it, the agent has no API credential and no access
-  to data or inventory mutations. Repeating connections with the same identity
-  reuses the pending entry (no duplicates); a rejected identity is terminal.
-  On approval the server issues an individual credential and queues the first
-  inventory request; the service completes enrollment and inventory
-  automatically. The agent stores protected local state
-  (`identity.json`, `pending-enrollment.json`, then `config.json`) beside its
-  configuration.
+  agent generates a persistent Ed25519 identity, obtains a short-lived
+  single-use server challenge and registers itself into **Agents → Pending
+  approval**. Until an administrator chooses an organization and approves it,
+  the agent has no API credential and no access to data or inventory
+  mutations. Replayed, expired or foreign challenges are rejected without
+  credential rotation; retry after a lost response uses a fresh challenge and
+  keeps the same pending/approved agent id. Repeated connections with the same
+  identity reuse the pending entry (no duplicates); a rejected identity is
+  terminal and is never revived. Pending entries expire after 24 hours without
+  activity (`last_request_at`); the 500-entry queue cap is enforced atomically
+  and the queue has its own pagination in the UI. On approval the server
+  issues an individual credential and queues the first inventory request; the
+  service completes enrollment and inventory automatically. The agent stores
+  protected local state (`identity.json`, `pending-enrollment.json`, then
+  `config.json`) beside its configuration.
 - **Automatic registration with a key (optional):** create a registration
-  key in **Agents → Registration keys** (or reuse the one-time secret while it
-  is displayed), then use the same install page's automatic-mode buttons.
-  The server embeds the server URL, key and organization/bindings into the
-  downloaded package only; the key is never placed in a URL, filename,
-  response header, shared cache or log (`Cache-Control: no-store` for the
-  authenticated POST download). After first enrollment the key is
-  bootstrap-only, removed with the embedded bootstrap and never needed again.
-  Existing organization-bound and instance keys keep their scope, binding,
-  expiry/use-limit and revocation semantics.
+  key in **Agents → Registration keys**, or after reload enter a previously
+  saved active key secret in the install page's protected password field
+  (not stored in browser storage or URL). Use the automatic-mode buttons for
+  the target platform. The server validates the key through the authenticated
+  `POST /api/v1/agents/install-packages` (expiry, revocation, max uses,
+  permissions and organization), embeds the server URL, key and
+  organization/bindings only into the returned package, and never places the
+  key in a URL, filename, response header, shared cache or log
+  (`Cache-Control: no-store`). An organization key uses its own organization;
+  an unbound instance key requires explicit organization selection
+  (`organization_required`), while bound instance keys resolve their binding.
+  Invalid/revoked/expired/exhausted keys return `invalid_registration_key`.
+  After first enrollment the key is bootstrap-only, removed with the embedded
+  bootstrap and never needed again.
 - **Extra Shell/PowerShell variants** remain available on the same page for
   manual installation; they accept `--url` without `--key` (keyless) or with
   `--key` (automatic), write a protected bootstrap and verify the artifact
@@ -344,12 +354,16 @@ and use a new sample ID. Manual inventory requests from the agent card use the
 same request mechanism; the agent picks them up on its next configuration
 poll (the normal poll interval is 60 seconds) and the card updates with the
 request state and result. The agent card shows connection status separately
-from the latest inventory request state/time and a readable error reason, with
-a link to the snapshot, linked Inventory asset(s) and discovered device(s),
-so operators do not have to search other sections; request/history events are
-localized in RU/EN rather than raw event or error codes. `health.json` and
-diagnostics are redacted and never contain credentials, URLs with secrets or
-arbitrary host data.
+from the latest inventory request state/time and a readable error reason. A
+succeeded request links only to the snapshot resolved from its own
+`result.sample_id` within the same org/agent (including unchanged-state dedup
+receipts); failed/pending requests never borrow a previous snapshot, and the
+last successful inventory is shown separately. Current linked assets and
+discovered devices come from the latest stored snapshot in a separate block
+because historical per-request binding may be unavailable; request/history
+events are localized in RU/EN rather than raw event or error codes.
+`health.json` and diagnostics are redacted and never contain credentials, URLs
+with secrets or arbitrary host data.
 
 Snapshot history stores the first snapshot and each later **changed** state
 after normalization of delivery metadata and known volatile service fields
@@ -547,10 +561,12 @@ secret/state after revoking server-side.
 - Server: use the standard Docker Compose/Portainer migration job; it runs
   migrations through the current schema (v0.5.0 is schema 51; v0.5.1 is schema
   53; current branch/v0.5.2 is schema 55) and then starts the app only after
-  readiness. Migration 054 adds keyless enrollments/functions and migration
-  055 replaces agent list/detail/history functions without rewriting stored
-  data; existing agents, credentials, snapshots, keys, Inventory/stock/
-  Runbooks and audit are preserved. Verify `/healthz`, `/readyz`, agent auth,
+  readiness. Migration 054 adds keyless enrollments/challenges/functions
+  (single-use challenges, 24-hour stale-pending cleanup, atomic queue cap,
+  package-key metadata validation) and migration 055 adds request-specific
+  snapshot resolution and last-successful/current result fields without
+  rewriting stored data; existing agents, credentials, snapshots, keys,
+  Inventory/stock/Runbooks and audit are preserved. Verify `/healthz`, `/readyz`, agent auth,
   and a scheduled/manual inventory request.
 - Linux agent: install newer DEB/RPM or re-run `install.sh`/`mirv-agent
   install`; config/credentials are preserved and service restarts. Package

@@ -1,4 +1,4 @@
-import json, os, sys, urllib.request, urllib.error, http.cookiejar, copy, uuid, base64, gzip, time, subprocess, tempfile, hashlib
+import json, os, sys, urllib.request, urllib.error, http.cookiejar, copy, uuid, base64, gzip, time, subprocess, tempfile, hashlib, atexit, shutil, threading
 from datetime import datetime
 
 BASE=os.environ["MIRV_TEST_BASE"]
@@ -149,40 +149,97 @@ kexp=admin("/agents/registration-keys",200,"POST",{"scope":"org","org_id":orgA,"
 expect("/api/v1/mirv-agent/enroll",401,"POST",enroll_payload(kexp["secret"],org=orgA),headers={"Content-Type":"application/json"},opener=agentop,error="invalid_registration_key")
 print("keys ok")
 
-# Keyless registration: pending approval queue, persistent identity and no duplicates.
+# Keyless registration: server challenge, pending approval, replay protection.
 def keyless_identity():
     directory=tempfile.mkdtemp(prefix="mirv-keyless-")
+    atexit.register(shutil.rmtree, directory, ignore_errors=True)
     key=os.path.join(directory,"key.pem")
     subprocess.run(["openssl","genpkey","-algorithm","ED25519","-out",key],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     der=subprocess.check_output(["openssl","pkey","-in",key,"-pubout","-outform","DER"],stderr=subprocess.DEVNULL)
     pub=der[-32:]
     return directory,key,pub,base64.urlsafe_b64encode(pub).decode().rstrip("=")
-def keyless_payload(identity, host, org=None, nonce=None):
+def keyless_sig_message(origin,challenge,nonce,hostname,version,pub_text,capabilities):
+    values=[origin,challenge,nonce,hostname,"linux","amd64",version,pub_text]
+    msg="mirv-agent-enroll-v2|"
+    for value in values:
+        msg+=str(len(value.encode()))+":"+value+"|"
+    msg+=str(len(capabilities))+"|"
+    for caps in capabilities:
+        msg+=str(len(caps.encode()))+":"+caps+"|"
+    return msg.encode()
+def keyless_challenge(identity,expected=200):
+    status,val,headers=rawreq(ap+"/enroll/challenge","POST",{"schema_version":1,"identity":{"algorithm":"ed25519","public_key":identity[3]}},headers={"Content-Type":"application/json"},opener=agentop)
+    assert status==expected,(status,val)
+    if expected==200:
+        challenge=val.get("challenge")
+        assert isinstance(challenge,str) and len(base64.urlsafe_b64decode(challenge+"="*(-len(challenge)%4)))==32 and len(challenge)==43,val
+        assert "expires_at" in val and headers.get("Cache-Control")=="no-store",headers
+        return challenge
+    return val
+def keyless_payload(identity, host, challenge, org=None, nonce=None, capabilities=None, version="1.0.0", origin=None):
     directory,key,pub,pub_text=identity
     nonce=nonce or ("nonce"+uuid.uuid4().hex)
-    msg=("mirv-agent-enroll-v1\n"+ORIGIN+"\n"+nonce+"\n"+host+"\nlinux\namd64\n1.0.0\n"+pub_text).encode()
-    mpath=os.path.join(directory,"msg")
-    spath=os.path.join(directory,"sig")
+    capabilities=list(capabilities or ["snapshot_v1","offline_collect","self_update_v1"])
+    msg=keyless_sig_message(origin or ORIGIN,challenge,nonce,host,version,pub_text,capabilities)
+    mpath=os.path.join(directory,"msg"); spath=os.path.join(directory,"sig")
     open(mpath,"wb").write(msg)
     subprocess.run(["openssl","pkeyutl","-sign","-inkey",key,"-rawin","-in",mpath,"-out",spath],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     sig=base64.urlsafe_b64encode(open(spath,"rb").read()).decode().rstrip("=")
     return {"schema_version":1,"binding":{"org_id":org,"department_id":None,"location_id":None},
-      "hostname":host,"os":"linux","arch":"amd64","agent_version":"1.0.0",
-      "capabilities":["snapshot_v1","offline_collect","self_update_v1"],"nonce":nonce,
+      "hostname":host,"os":"linux","arch":"amd64","agent_version":version,
+      "capabilities":capabilities,"nonce":nonce,"challenge":challenge,
       "identity":{"algorithm":"ed25519","public_key":pub_text,"signature":sig}}
+def keyless_enroll(payload, expected, error=None):
+    return expect(ap+"/enroll",expected,"POST",payload,headers={"Content-Type":"application/json"},opener=agentop,error=error)
+
+# Challenge request validation and pending replay before approval.
 kl1=keyless_identity(); host_kl1="keyless-"+SUF
-p1=expect(ap+"/enroll",202,"POST",keyless_payload(kl1,host_kl1),headers={"Content-Type":"application/json"},opener=agentop)
-assert p1.get("status")=="pending" and "credential" not in p1
-# Repeated polling with the same identity does not create a second pending row.
-expect(ap+"/enroll",202,"POST",keyless_payload(kl1,host_kl1),headers={"Content-Type":"application/json"},opener=agentop)
-# Invalid proof of possession and keyless bindings are rejected.
-bad=keyless_payload(kl1,host_kl1); bad["identity"]["signature"]="A"*86
-expect(ap+"/enroll",401,"POST",bad,headers={"Content-Type":"application/json"},opener=agentop,error="invalid_enrollment_signature")
-expect(ap+"/enroll",400,"POST",keyless_payload(kl1,host_kl1,org=orgA),headers={"Content-Type":"application/json"},opener=agentop,error="invalid_input")
+expect(ap+"/enroll/challenge",400,"POST",{"schema_version":1,"identity":{"algorithm":"ed25519","public_key":"bad"}},headers={"Content-Type":"application/json"},opener=agentop,error="invalid_input")
+expect(ap+"/enroll/challenge",403,"POST",{"schema_version":1,"identity":{"algorithm":"ed25519","public_key":kl1[3]}},headers={"Content-Type":"application/json","Origin":"https://evil.example"},opener=agentop,error="origin_rejected")
+ch1=keyless_challenge(kl1)
+p1=keyless_payload(kl1,host_kl1,ch1)
+r1=keyless_enroll(p1,202)
+assert r1.get("status")=="pending" and "credential" not in r1
 plist=admin("/agents/enrollments?offset=0")
-assert isinstance(plist,list) and sum(1 for x in plist if x["hostname"]==host_kl1)==1
-pend1=[x for x in plist if x["hostname"]==host_kl1][0]
+matches=[x for x in plist if x["hostname"]==host_kl1]
+assert len(matches)==1
+pend1=matches[0]
+pending_id=pend1["id"]
 assert pend1["status"]=="pending" and pend1["identity_fingerprint"]==hashlib.sha256(kl1[2]).hexdigest()
+# Replaying the exact signed request before approval is rejected without side effects.
+keyless_enroll(p1,401,"invalid_enrollment_challenge")
+assert [x["id"] for x in admin("/agents/enrollments?offset=0") if x["hostname"]==host_kl1]==[pending_id]
+# A fresh challenge coalesces into the same pending identity row.
+ch_coalesce=keyless_challenge(kl1)
+keyless_enroll(keyless_payload(kl1,host_kl1,ch_coalesce),202)
+assert [x["id"] for x in admin("/agents/enrollments?offset=0") if x["hostname"]==host_kl1]==[pending_id]
+# Signature failures and tampered signed fields neither consume the challenge nor change data.
+ch_tamper=keyless_challenge(kl1)
+base_tamper=keyless_payload(kl1,host_kl1,ch_tamper)
+def tamper_capabilities(body): body["capabilities"].append("extra_capability")
+def tamper_hostname(body): body["hostname"]="tampered-"+SUF
+def tamper_version(body): body["agent_version"]="9.9.9"
+for mutate in (tamper_capabilities,tamper_hostname,tamper_version):
+    bad=copy.deepcopy(base_tamper); mutate(bad)
+    keyless_enroll(bad,401,"invalid_enrollment_signature")
+bad=copy.deepcopy(base_tamper); bad["identity"]["signature"]="A"*86
+keyless_enroll(bad,401,"invalid_enrollment_signature")
+keyless_enroll(keyless_payload(kl1,host_kl1,ch_tamper,origin="https://evil.example"),401,"invalid_enrollment_signature")
+bad=copy.deepcopy(base_tamper); bad["challenge"]="short"
+keyless_enroll(bad,400,"invalid_input")
+assert [x["id"] for x in admin("/agents/enrollments?offset=0") if x["hostname"]==host_kl1]==[pending_id]
+# The untouched valid request still works with the still-valid challenge.
+keyless_enroll(base_tamper,202)
+# A challenge issued for one identity cannot be used by another identity.
+kl_foreign=keyless_identity(); host_foreign="foreign-"+SUF
+foreign_challenge=keyless_challenge(kl1)
+keyless_enroll(keyless_payload(kl_foreign,host_foreign,foreign_challenge),401,"invalid_enrollment_challenge")
+assert not any(x["hostname"]==host_foreign for x in admin("/agents/enrollments?offset=0"))
+keyless_enroll(keyless_payload(kl1,host_kl1,foreign_challenge),202)
+# Keyless bindings remain forbidden.
+ch_binding=keyless_challenge(kl1)
+keyless_enroll(keyless_payload(kl1,host_kl1,ch_binding,org=orgA),400,"invalid_input")
+
 # Org owner cannot approve into an unrelated organization.
 appbody={"org_id":orgA,"request_key":rkey("klapp")}
 expect("/api/v1/agents/enrollments/"+pend1["id"]+"/approve",403,"POST",{"org_id":orgB,"request_key":rkey("klwrong")},opener=oc,csrf=True,error="forbidden")
@@ -190,38 +247,85 @@ approved=admin("/agents/enrollments/"+pend1["id"]+"/approve",200,"POST",appbody)
 assert approved["status"]=="approved" and approved["org_id"]==orgA and approved["agent_id"]
 assert admin("/agents/enrollments/"+pend1["id"]+"/approve",200,"POST",appbody)["agent_id"]==approved["agent_id"]
 expect("/api/v1/agents/enrollments/"+pend1["id"]+"/approve",409,"POST",{"org_id":orgA,"request_key":rkey("klagain")},csrf=True,error="lifecycle_conflict")
-# After approval the same identity claims its individual credential without a duplicate agent.
-kl_enroll=expect(ap+"/enroll",201,"POST",keyless_payload(kl1,host_kl1),headers={"Content-Type":"application/json"},opener=agentop)
+# Old pre-approval signed request replay cannot issue credentials.
+keyless_enroll(p1,401,"invalid_enrollment_challenge")
+# First claim issues an individual credential and preserves agent id.
+ch_claim=keyless_challenge(kl1)
+claim_payload=keyless_payload(kl1,host_kl1,ch_claim)
+kl_enroll=keyless_enroll(claim_payload,201)
 assert kl_enroll["agent_id"]==approved["agent_id"] and kl_enroll["org_id"]==orgA and kl_enroll["credential"].startswith("mirva_")
 authKL={"Authorization":"Bearer "+kl_enroll["credential"]}
 cfgKL=expect(ap+"/config?since=1",200,headers=authKL,opener=agentop)
 assert any(x["kind"]=="inventory" and x["reason"]=="enroll" for x in cfgKL["requests"])
-# Reconnect: same identity again reuses the same agent and invalidates the previous credential.
-kl_again=expect(ap+"/enroll",201,"POST",keyless_payload(kl1,host_kl1),headers={"Content-Type":"application/json"},opener=agentop)
+# Replay of the used claim request cannot rotate the active credential.
+keyless_enroll(claim_payload,401,"invalid_enrollment_challenge")
+assert expect(ap+"/config",200,headers=authKL,opener=agentop)["config_revision"]==1
+# Reconnect with a fresh challenge reuses the same agent and invalidates the old credential.
+ch_reclaim=keyless_challenge(kl1)
+reclaim_payload=keyless_payload(kl1,host_kl1,ch_reclaim)
+kl_again=keyless_enroll(reclaim_payload,201)
 assert kl_again["agent_id"]==approved["agent_id"] and kl_again["credential"]!=kl_enroll["credential"]
 expect(ap+"/config",401,"GET",headers=authKL,opener=agentop,error="invalid_credential")
 authKL={"Authorization":"Bearer "+kl_again["credential"]}
-# Approved agent inventory result exposes snapshot and related discovered device in one detail call.
+keyless_enroll(claim_payload,401,"invalid_enrollment_challenge")
+expect(ap+"/config",200,headers=authKL,opener=agentop)
+# Simulated lost response: the first new claim succeeded server-side; a new challenge retry
+# reissues the credential for the same agent without creating duplicates.
+lost_payload=keyless_payload(kl1,host_kl1,keyless_challenge(kl1))
+lost_response=keyless_enroll(lost_payload,201)
+auth_lost={"Authorization":"Bearer "+lost_response["credential"]}
+after_loss=keyless_enroll(keyless_payload(kl1,host_kl1,keyless_challenge(kl1)),201)
+assert after_loss["agent_id"]==approved["agent_id"] and after_loss["credential"]!=lost_response["credential"]
+expect(ap+"/config",401,"GET",headers=auth_lost,opener=agentop,error="invalid_credential")
+auth_after_loss={"Authorization":"Bearer "+after_loss["credential"]}
+expect(ap+"/config",200,headers=auth_after_loss,opener=agentop)
+# Concurrent replay of the same challenge: exactly one claim succeeds.
+par_payload=keyless_payload(kl1,host_kl1,keyless_challenge(kl1))
+par_results=[None,None]
+def parallel_claim(slot):
+    par_results[slot]=rawreq(ap+"/enroll","POST",par_payload,headers={"Content-Type":"application/json"},opener=urllib.request.build_opener())
+threads=[threading.Thread(target=parallel_claim,args=(i,)) for i in range(2)]
+for thread in threads: thread.start()
+for thread in threads: thread.join()
+statuses=sorted(r[0] for r in par_results)
+assert statuses==[201,401],par_results
+winner=[r for r in par_results if r[0]==201][0][1]
+loser=[r for r in par_results if r[0]==401][0][1]
+assert loser.get("error")=="invalid_enrollment_challenge",loser
+assert winner["agent_id"]==approved["agent_id"]
+auth_parallel={"Authorization":"Bearer "+winner["credential"]}
+expect(ap+"/config",200,headers=auth_parallel,opener=agentop)
+expect(ap+"/config",401,"GET",headers=auth_after_loss,opener=agentop,error="invalid_credential")
+assert sum(1 for a in admin("/agents?org_id="+orgA) if a["hostname"]==host_kl1)==1
+# Approved agent inventory result resolves by result.sample_id and exposes related links.
 kl_snap=json.load(open("tests/fixtures/mirv-agent/snapshot-linux-agent.json"))
 kl_snap["agent_id"]=approved["agent_id"]; kl_snap["sample_id"]=str(uuid.uuid4()); kl_snap["collected_at"]="2026-12-29T10:00:00Z"
-expect(ap+"/snapshots",201,"POST",kl_snap,headers={**authKL,"Content-Type":"application/json"},opener=agentop)
+expect(ap+"/snapshots",201,"POST",kl_snap,headers={**auth_parallel,"Content-Type":"application/json"},opener=agentop)
 inv_req=[x for x in cfgKL["requests"] if x["kind"]=="inventory"][0]
-expect(ap+"/requests/"+inv_req["request_id"]+"/result",200,"POST",{"state":"succeeded","result":{"sample_id":kl_snap["sample_id"],"snapshot_status":"accepted"}},headers={**authKL,"Content-Type":"application/json"},opener=agentop)
+expect(ap+"/requests/"+inv_req["request_id"]+"/result",200,"POST",{"state":"succeeded","result":{"sample_id":kl_snap["sample_id"],"snapshot_status":"accepted"}},headers={**auth_parallel,"Content-Type":"application/json"},opener=agentop)
 kl_detail=admin("/agents/"+approved["agent_id"])
 assert kl_detail["latest_inventory_request"]["state"]=="succeeded"
+assert kl_detail["latest_inventory_request"]["result_linked"] is True
 assert kl_detail["latest_inventory_request"]["snapshot_sample_id"]==kl_snap["sample_id"]
+assert kl_detail["latest_successful_inventory_request"]["snapshot_sample_id"]==kl_snap["sample_id"]
 assert isinstance(kl_detail["latest_inventory_linked_assets"],list) and isinstance(kl_detail["latest_inventory_discovered"],list)
-# Rejected registration is terminal and does not create an agent.
+# Rejected registration is terminal and does not create an agent; rejected identities cannot be revived.
 kl2=keyless_identity(); host_kl2="reject-"+SUF
-expect(ap+"/enroll",202,"POST",keyless_payload(kl2,host_kl2),headers={"Content-Type":"application/json"},opener=agentop)
+ch_kl2=keyless_challenge(kl2)
+keyless_enroll(keyless_payload(kl2,host_kl2,ch_kl2),202)
 pend2=[x for x in admin("/agents/enrollments?offset=0") if x["hostname"]==host_kl2][0]
 rej=admin("/agents/enrollments/"+pend2["id"]+"/reject",200,"POST",{"request_key":rkey("klrej")})
 assert rej["status"]=="rejected"
 assert not any(x["id"]==pend2["id"] for x in admin("/agents/enrollments?offset=0"))
-expect(ap+"/enroll",403,"POST",keyless_payload(kl2,host_kl2),headers={"Content-Type":"application/json"},opener=agentop,error="enrollment_rejected")
+rejected_payload=keyless_payload(kl2,host_kl2,keyless_challenge(kl2))
+keyless_enroll(rejected_payload,403,"enrollment_rejected")
+keyless_enroll(rejected_payload,401,"invalid_enrollment_challenge")
 assert not any(a["hostname"]==host_kl2 for a in admin("/agents?org_id="+orgA))
-# Cleanup pending/rejected fixture rate limits for later tests.
-admin("/agents/"+approved["agent_id"]+"/revoke",200,"POST",{"request_key":rkey("klrevoke")})
+# Revoked agents cannot obtain a new credential through a fresh challenge.
+revoke_resp=admin("/agents/"+approved["agent_id"]+"/revoke",200,"POST",{"request_key":rkey("klrevoke")})
+assert revoke_resp.get("revoked_at")
+keyless_enroll(keyless_payload(kl1,host_kl1,keyless_challenge(kl1)),409,"lifecycle_conflict")
+assert sum(1 for a in admin("/agents?org_id="+orgA) if a["hostname"]==host_kl1)==1
 print("keyless approval queue ok")
 
 # Agent auth negatives
@@ -803,12 +907,128 @@ if state_file:
     os.chmod(state_file,0o600)
 print("snapshot history fixture ok")
 
+# Inventory request result links are scoped by result.sample_id, org_id and agent_id.
+def link_inventory_request(agent_id, auth):
+    created=admin("/agents/"+agent_id+"/requests",200,"POST",{"kind":"inventory","reason":"manual","request_key":rkey("invlink")})
+    rid=created["request_id"]
+    cfg=expect(ap+"/config?since=1",200,headers=auth,opener=agentop)
+    assert any(r["request_id"]==rid for r in cfg["requests"]),cfg
+    return rid
+def finish_inventory_request(rid, auth, state, result=None, error_code=None, error_message=None):
+    body={"state":state}
+    if result is not None: body["result"]=result
+    if error_code is not None: body["error_code"]=error_code
+    if error_message is not None: body["error_message"]=error_message
+    return expect(ap+"/requests/"+rid+"/result",200,"POST",body,headers={**auth,"Content-Type":"application/json"},opener=agentop)
+
+link_base=copy.deepcopy(snap)
+link_base["sample_id"]=str(uuid.uuid4()); link_base["collected_at"]="2026-12-29T12:00:00Z"
+link_base["host"]["hostname"]="link-"+SUF; link_base["sections"]["system"]["hostname"]="link-"+SUF
+link_base["sections"]["smbios"]["serial_number"]="LINK-A-"+SUF
+up_link_a=expect(ap+"/snapshots",201,"POST",link_base,headers={**auth1,"Content-Type":"application/json"},opener=agentop)
+assert up_link_a["changed"] is True
+sample_a=link_base["sample_id"]
+link_b=copy.deepcopy(link_base); link_b["sample_id"]=str(uuid.uuid4()); link_b["collected_at"]="2026-12-29T12:01:00Z"
+link_b["sections"]["smbios"]["serial_number"]="LINK-B-"+SUF
+up_link_b=expect(ap+"/snapshots",201,"POST",link_b,headers={**auth1,"Content-Type":"application/json"},opener=agentop)
+assert up_link_b["changed"] is True
+sample_b=link_b["sample_id"]
+# Request 1 references the older stored snapshot A while latest stored is B.
+rid_link1=link_inventory_request(agent1,auth1)
+finish_inventory_request(rid_link1,auth1,"succeeded",{"sample_id":sample_a,"snapshot_status":"accepted"})
+detail1=admin("/agents/"+agent1)
+assert detail1["latest_inventory_request"]["id"]==rid_link1
+assert detail1["latest_inventory_request"]["result_linked"] is True
+assert detail1["latest_inventory_request"]["result_sample_id"]==sample_a
+assert detail1["latest_inventory_request"]["snapshot_sample_id"]==sample_a
+assert detail1["latest_inventory_request"]["snapshot_sample_id"]!=sample_b
+assert detail1["latest_successful_inventory_request"]["id"]==rid_link1
+assert detail1["latest_snapshot"]["sample_id"]==sample_b
+# Direct navigation to the linked snapshot resolves the correct sample/receipt.
+linked_snapshot=admin("/agents/"+agent1+"/snapshots/"+detail1["latest_inventory_request"]["snapshot_sample_id"])
+assert linked_snapshot["sample_id"]==sample_a
+# A later stored delivery does not re-point the already completed request.
+link_c=copy.deepcopy(link_b); link_c["sample_id"]=str(uuid.uuid4()); link_c["collected_at"]="2026-12-29T12:02:00Z"
+link_c["sections"]["smbios"]["serial_number"]="LINK-C-"+SUF
+up_link_c=expect(ap+"/snapshots",201,"POST",link_c,headers={**auth1,"Content-Type":"application/json"},opener=agentop)
+assert up_link_c["changed"] is True
+sample_c=link_c["sample_id"]
+detail_after_c=admin("/agents/"+agent1)
+assert detail_after_c["latest_inventory_request"]["id"]==rid_link1
+assert detail_after_c["latest_inventory_request"]["snapshot_sample_id"]==sample_a
+assert detail_after_c["latest_snapshot"]["sample_id"]==sample_c
+# Unchanged content uses the existing dedup receipt and stored snapshot without a new snapshot row.
+before_unchanged=len(admin("/agents/"+agent1+"/snapshots"))
+link_unchanged=copy.deepcopy(link_c)
+link_unchanged["sample_id"]=str(uuid.uuid4()); link_unchanged["collected_at"]="2026-12-29T12:03:00Z"
+link_unchanged["sections"]["system"]["boot_time"]="2026-12-29T12:03:00Z"
+up_unchanged=expect(ap+"/snapshots",201,"POST",link_unchanged,headers={**auth1,"Content-Type":"application/json"},opener=agentop)
+assert up_unchanged["changed"] is False and up_unchanged["status"]=="accepted"
+assert len(admin("/agents/"+agent1+"/snapshots"))==before_unchanged
+rid_link2=link_inventory_request(agent1,auth1)
+finish_inventory_request(rid_link2,auth1,"succeeded",{"sample_id":link_unchanged["sample_id"],"snapshot_status":"accepted"})
+detail2=admin("/agents/"+agent1)
+assert detail2["latest_inventory_request"]["id"]==rid_link2
+assert detail2["latest_inventory_request"]["result_linked"] is True
+assert detail2["latest_inventory_request"]["result_sample_id"]==link_unchanged["sample_id"]
+assert detail2["latest_inventory_request"]["snapshot_sample_id"]==sample_c
+assert len(admin("/agents/"+agent1+"/snapshots"))==before_unchanged
+# Pending and failed requests expose no borrowed snapshot; last successful stays separate.
+pending_inv=admin("/agents/"+agent1+"/requests",200,"POST",{"kind":"inventory","reason":"manual","request_key":rkey("invpending")})
+pending_detail=admin("/agents/"+agent1)
+assert pending_detail["latest_inventory_request"]["id"]==pending_inv["request_id"]
+assert pending_detail["latest_inventory_request"]["state"]=="pending"
+assert pending_detail["latest_inventory_request"]["snapshot_id"] is None and pending_detail["latest_inventory_request"]["snapshot_sample_id"] is None
+assert pending_detail["latest_inventory_request"]["result_linked"] is False
+assert pending_detail["latest_successful_inventory_request"]["id"]==rid_link2
+assert pending_detail["latest_successful_inventory_request"]["snapshot_sample_id"]==sample_c
+expect(ap+"/config?since=1",200,headers=auth1,opener=agentop)
+finish_inventory_request(pending_inv["request_id"],auth1,"failed",error_code="collection_failed",error_message="collector failed on host")
+failed_detail=admin("/agents/"+agent1)
+assert failed_detail["latest_inventory_request"]["id"]==pending_inv["request_id"]
+assert failed_detail["latest_inventory_request"]["state"]=="failed"
+assert failed_detail["latest_inventory_request"]["error_code"]=="collection_failed"
+assert failed_detail["latest_inventory_request"]["snapshot_id"] is None and failed_detail["latest_inventory_request"]["snapshot_sample_id"] is None
+assert failed_detail["latest_inventory_request"]["result_linked"] is False
+assert failed_detail["latest_successful_inventory_request"]["id"]==rid_link2
+assert failed_detail["latest_successful_inventory_request"]["snapshot_sample_id"]==sample_c
+# A succeeded result with an unknown sample id is honestly reported as unlinked.
+rid_unlinked=link_inventory_request(agent1,auth1)
+unknown_sample=str(uuid.uuid4())
+finish_inventory_request(rid_unlinked,auth1,"succeeded",{"sample_id":unknown_sample,"snapshot_status":"accepted"})
+unlinked_detail=admin("/agents/"+agent1)
+assert unlinked_detail["latest_inventory_request"]["state"]=="succeeded"
+assert unlinked_detail["latest_inventory_request"]["result_linked"] is False
+assert unlinked_detail["latest_inventory_request"]["result_sample_id"]==unknown_sample
+assert unlinked_detail["latest_inventory_request"]["snapshot_id"] is None and unlinked_detail["latest_inventory_request"]["snapshot_sample_id"] is None
+# A snapshot from another agent (even in the same organization) is never linked.
+other_key=admin("/agents/registration-keys",200,"POST",{"scope":"org","org_id":orgA,"label":"link other","binding":{},"request_key":rkey("klk")})
+other_agent=expect(ap+"/enroll",201,"POST",enroll_payload(other_key["secret"],org=orgA,host="link-other-"+SUF),headers={"Content-Type":"application/json"},opener=agentop)
+other_auth={"Authorization":"Bearer "+other_agent["credential"]}
+other_snap=copy.deepcopy(link_c); other_snap["agent_id"]=other_agent["agent_id"]; other_snap["sample_id"]=str(uuid.uuid4())
+other_snap["collected_at"]="2026-12-29T12:04:00Z"; other_snap["sections"]["smbios"]["serial_number"]="OTHER-"+SUF
+expect(ap+"/snapshots",201,"POST",other_snap,headers={**other_auth,"Content-Type":"application/json"},opener=agentop)
+rid_cross=link_inventory_request(agent1,auth1)
+finish_inventory_request(rid_cross,auth1,"succeeded",{"sample_id":other_snap["sample_id"],"snapshot_status":"accepted"})
+cross_detail=admin("/agents/"+agent1)
+assert cross_detail["latest_inventory_request"]["result_linked"] is False
+assert cross_detail["latest_inventory_request"]["snapshot_id"] is None
+assert isinstance(cross_detail["latest_inventory_linked_assets"],list) and isinstance(cross_detail["latest_inventory_discovered"],list)
+assert admin("/agents/"+agent1+"/snapshots/"+sample_a)["sample_id"]==sample_a
+expect("/api/v1/agents/"+agent1,404,"GET",opener=oc,error="not_found")
+print("inventory result linking ok")
+
 # Repeated invalid keyless proofs are rate-limited per identity without creating entries.
 kl3=keyless_identity()
-for _ in range(30):
-    bad_spam=keyless_payload(kl3,"spam-"+SUF)
-    bad_spam["identity"]["signature"]="A"*86
-    expect(ap+"/enroll",401,"POST",bad_spam,headers={"Content-Type":"application/json"},opener=agentop,error="invalid_enrollment_signature")
-bad_spam=keyless_payload(kl3,"spam-"+SUF)
+spam_challenge=keyless_challenge(kl3)
+bad_spam=keyless_payload(kl3,"spam-"+SUF,spam_challenge)
 bad_spam["identity"]["signature"]="A"*86
+for _ in range(30):
+    expect(ap+"/enroll",401,"POST",bad_spam,headers={"Content-Type":"application/json"},opener=agentop,error="invalid_enrollment_signature")
 expect(ap+"/enroll",429,"POST",bad_spam,headers={"Content-Type":"application/json"},opener=agentop,error="rate_limited")
+assert not any(x["hostname"]=="spam-"+SUF for x in admin("/agents/enrollments?offset=0"))
+# Challenge creation is also rate-limited per new identity.
+kl4=keyless_identity()
+for _ in range(30):
+    keyless_challenge(kl4)
+expect(ap+"/enroll/challenge",429,"POST",{"schema_version":1,"identity":{"algorithm":"ed25519","public_key":kl4[3]}},headers={"Content-Type":"application/json"},opener=agentop,error="rate_limited")

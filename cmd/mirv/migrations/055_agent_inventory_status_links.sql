@@ -18,10 +18,47 @@ CREATE OR REPLACE FUNCTION mirv_agent.agent_list_json(p_agent uuid) RETURNS json
  END
 $$;
 
+CREATE FUNCTION mirv_agent.inventory_request_snapshot(p_org uuid,p_agent uuid,p_request uuid) RETURNS jsonb
+ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $$
+ DECLARE r mirv_agent.requests%ROWTYPE; s mirv_agent.snapshots%ROWTYPE; sample_text text; sample uuid;
+  empty jsonb:=jsonb_build_object('result_sample_id',null,'result_linked',false,'snapshot_id',null,
+   'snapshot_sample_id',null,'snapshot_received_at',null,'snapshot_collected_at',null);
+ BEGIN
+ SELECT * INTO r FROM mirv_agent.requests
+  WHERE id=p_request AND org_id=p_org AND agent_id=p_agent AND kind='inventory';
+ IF NOT FOUND OR r.state<>'succeeded' OR r.result IS NULL OR jsonb_typeof(r.result->'sample_id')<>'string' THEN
+  RETURN empty;
+ END IF;
+ sample_text:=r.result->>'sample_id';
+ IF sample_text !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
+  RETURN empty;
+ END IF;
+ sample:=sample_text::uuid;
+ SELECT * INTO s FROM mirv_agent.snapshots sn
+  WHERE sn.org_id=p_org AND sn.agent_id=p_agent AND sn.sample_id=sample;
+ IF NOT FOUND THEN
+  -- Unchanged deliveries are deduplicated to a compact receipt pointing at
+  -- the already stored snapshot for this exact agent and organization.
+  SELECT sn.* INTO s FROM mirv_agent.agent_requests ar
+   JOIN mirv_agent.snapshots sn ON sn.org_id=ar.org_id AND sn.agent_id=p_agent
+   WHERE ar.org_id=p_org AND ar.actor_type='agent' AND ar.actor_id=p_agent
+    AND ar.operation='agent.snapshot' AND ar.request_key=sample_text
+    AND ar.result->>'snapshot_id'=sn.id::text
+   ORDER BY ar.created_at LIMIT 1;
+ END IF;
+ IF NOT FOUND THEN
+  RETURN jsonb_set(empty,'{result_sample_id}',to_jsonb(sample_text),false);
+ END IF;
+ RETURN jsonb_build_object('result_sample_id',sample_text,'result_linked',true,
+  'snapshot_id',s.id,'snapshot_sample_id',s.sample_id,
+  'snapshot_received_at',s.received_at,'snapshot_collected_at',s.collected_at);
+ END
+$$;
+
 CREATE OR REPLACE FUNCTION mirv_agent.agent_detail(p_token bytea,p_id uuid)
  RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
  DECLARE actor uuid; a mirv_agent.agents%ROWTYPE; role_name text; result jsonb;
-  snap_id uuid; snap_sample text; latest_inv jsonb; linked jsonb; discovered jsonb;
+  snap_id uuid; snap_sample text; latest_inv jsonb; latest_success jsonb; linked jsonb; discovered jsonb;
  BEGIN
  SELECT id INTO actor FROM mirv_auth.session_user(p_token);
  IF actor IS NULL OR p_id IS NULL THEN RAISE EXCEPTION 'invalid input' USING ERRCODE='22023'; END IF;
@@ -32,11 +69,14 @@ CREATE OR REPLACE FUNCTION mirv_agent.agent_detail(p_token bytea,p_id uuid)
  SELECT s.id,s.sample_id::text INTO snap_id,snap_sample FROM mirv_agent.snapshots s
   WHERE s.org_id=a.org_id AND s.agent_id=a.id
   ORDER BY s.received_at DESC,s.id DESC LIMIT 1;
- latest_inv:=(SELECT mirv_agent.request_json(r.id)||jsonb_build_object(
-   'snapshot_id',snap_id,'snapshot_sample_id',snap_sample)
+ latest_inv:=(SELECT mirv_agent.request_json(r.id)||mirv_agent.inventory_request_snapshot(a.org_id,a.id,r.id)
   FROM mirv_agent.requests r
   WHERE r.org_id=a.org_id AND r.agent_id=a.id AND r.kind='inventory'
   ORDER BY r.created_at DESC,r.id DESC LIMIT 1);
+ latest_success:=(SELECT mirv_agent.request_json(r.id)||mirv_agent.inventory_request_snapshot(a.org_id,a.id,r.id)
+  FROM mirv_agent.requests r
+  WHERE r.org_id=a.org_id AND r.agent_id=a.id AND r.kind='inventory' AND r.state='succeeded'
+  ORDER BY r.updated_at DESC,r.created_at DESC,r.id DESC LIMIT 1);
  linked:=(SELECT coalesce(jsonb_agg(x ORDER BY x->>'name'),'[]'::jsonb) FROM (
   SELECT DISTINCT jsonb_build_object('id',asset.id,'name',asset.name) x
   FROM mirv_agent.observations o
@@ -59,6 +99,7 @@ CREATE OR REPLACE FUNCTION mirv_agent.agent_detail(p_token bytea,p_id uuid)
   'effective_schedule',mirv_agent.effective_schedule(a.id),
   'active_requests',(SELECT coalesce(jsonb_agg(mirv_agent.request_json(r.id) ORDER BY r.created_at,r.id),'[]'::jsonb) FROM mirv_agent.requests r WHERE r.org_id=a.org_id AND r.agent_id=a.id AND r.state IN ('pending','running')),
   'latest_inventory_request',latest_inv,
+  'latest_successful_inventory_request',latest_success,
   'latest_inventory_linked_assets',linked,
   'latest_inventory_discovered',discovered,
   'latest_snapshot',(SELECT jsonb_build_object('sample_id',s.sample_id,'snapshot_id',s.id,'collected_at',s.collected_at,'received_at',s.received_at,'summary',s.summary,'content_sha256',encode(s.content_sha256,'hex')) FROM mirv_agent.snapshots s WHERE s.org_id=a.org_id AND s.agent_id=a.id ORDER BY s.collected_at DESC,s.id DESC LIMIT 1),
@@ -92,6 +133,7 @@ CREATE OR REPLACE FUNCTION mirv_agent.agent_history(p_token bytea,p_id uuid,p_of
  END
 $$;
 
-REVOKE ALL ON FUNCTION mirv_agent.agent_detail(bytea,uuid),mirv_agent.agent_history(bytea,uuid,integer) FROM PUBLIC,mirv_runtime;
+REVOKE ALL ON FUNCTION mirv_agent.inventory_request_snapshot(uuid,uuid,uuid),
+ mirv_agent.agent_detail(bytea,uuid),mirv_agent.agent_history(bytea,uuid,integer) FROM PUBLIC,mirv_runtime;
 REVOKE ALL ON FUNCTION mirv_agent.agent_list_json(uuid) FROM PUBLIC,mirv_runtime;
 GRANT EXECUTE ON FUNCTION mirv_agent.agent_detail(bytea,uuid),mirv_agent.agent_history(bytea,uuid,integer) TO mirv_runtime;

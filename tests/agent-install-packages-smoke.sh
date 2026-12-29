@@ -83,7 +83,42 @@ for variant in sorted(expected):
     assert secret not in json.dumps(headers) and secret not in headers.get('Content-Disposition', '')
     open(os.path.join(work, 'packages', 'auto-' + variant + ext[variant.split('-')[1]]), 'wb').write(body)
 status, body, _ = req('/api/v1/agents/install-packages', 'POST', {'variant': 'linux-deb-amd64', 'key': 'mirvk_' + 'A' * 43, 'org_id': org['id']}, csrf=True)
-assert status in (400, 404), (status, body)
+assert status == 401 and json.loads(body)['error'] == 'invalid_registration_key', (status, body)
+status, org2, _ = req('/api/v1/organizations', 'POST', {'name': 'Package smoke B ' + uuid.uuid4().hex[:6], 'request_key': 'orgb-' + uuid.uuid4().hex[:10]}, csrf=True)
+assert status == 200
+status, body, _ = req('/api/v1/agents/install-packages', 'POST', {'variant': 'linux-deb-amd64', 'key': secret, 'org_id': org2['id']}, csrf=True)
+assert status == 400 and json.loads(body)['error'] == 'invalid_input', (status, body)
+status, body, headers = req('/api/v1/agents/install-packages', 'POST', {'variant': 'linux-deb-amd64', 'key': secret}, csrf=True, raw=True)
+assert status == 200 and headers.get('Cache-Control') == 'no-store' and secret not in json.dumps(headers) and secret not in headers.get('Content-Disposition', ''), (status, headers)
+status, inst, _ = req('/api/v1/agents/registration-keys', 'POST', {'scope': 'instance', 'label': 'instance package key', 'binding': {}, 'request_key': 'inst-' + uuid.uuid4().hex[:10]}, csrf=True)
+assert status == 200 and inst['secret'].startswith('mirvk_')
+status, body, _ = req('/api/v1/agents/install-packages', 'POST', {'variant': 'linux-deb-amd64', 'key': inst['secret']}, csrf=True)
+assert status == 400 and json.loads(body)['error'] == 'organization_required', (status, body)
+status, body, headers = req('/api/v1/agents/install-packages', 'POST', {'variant': 'linux-deb-amd64', 'key': inst['secret'], 'org_id': org['id']}, csrf=True, raw=True)
+assert status == 200 and headers.get('Cache-Control') == 'no-store' and inst['secret'] not in json.dumps(headers), (status, headers)
+status, revoked, _ = req('/api/v1/agents/registration-keys', 'POST', {'scope': 'org', 'org_id': org['id'], 'label': 'revoked package key', 'binding': {}, 'request_key': 'rev-' + uuid.uuid4().hex[:10]}, csrf=True)
+assert status == 200
+status, _, _ = req('/api/v1/agents/registration-keys/' + revoked['id'] + '/revoke', 'POST', {'request_key': 'revr-' + uuid.uuid4().hex[:10]}, csrf=True)
+assert status == 200
+status, body, _ = req('/api/v1/agents/install-packages', 'POST', {'variant': 'linux-deb-amd64', 'key': revoked['secret']}, csrf=True)
+assert status == 401 and json.loads(body)['error'] == 'invalid_registration_key', (status, body)
+status, expired, _ = req('/api/v1/agents/registration-keys', 'POST', {'scope': 'org', 'org_id': org['id'], 'label': 'expired package key', 'binding': {}, 'expires_at': '2020-01-01T00:00:00Z', 'request_key': 'exp-' + uuid.uuid4().hex[:12]}, csrf=True)
+assert status == 200
+status, body, _ = req('/api/v1/agents/install-packages', 'POST', {'variant': 'linux-deb-amd64', 'key': expired['secret']}, csrf=True)
+assert status == 401 and json.loads(body)['error'] == 'invalid_registration_key', (status, body)
+status, exhausted, _ = req('/api/v1/agents/registration-keys', 'POST', {'scope': 'org', 'org_id': org['id'], 'label': 'exhausted package key', 'binding': {}, 'max_uses': 1, 'request_key': 'exh-' + uuid.uuid4().hex[:12]}, csrf=True)
+assert status == 200
+enroll_body = json.dumps({'schema_version': 1, 'registration_key': exhausted['secret'],
+    'binding': {'org_id': org['id'], 'department_id': None, 'location_id': None},
+    'hostname': 'pkg-key-consumer-' + uuid.uuid4().hex[:8], 'os': 'linux', 'arch': 'amd64',
+    'agent_version': expected_version, 'capabilities': ['snapshot_v1', 'offline_collect', 'self_update_v1'],
+    'nonce': 'nonce' + uuid.uuid4().hex}).encode()
+enroll_req = urllib.request.Request(base + '/api/v1/mirv-agent/enroll', data=enroll_body,
+    headers={'Content-Type': 'application/json'}, method='POST')
+with urllib.request.build_opener().open(enroll_req, timeout=30) as response:
+    assert response.status == 201
+status, body, _ = req('/api/v1/agents/install-packages', 'POST', {'variant': 'linux-deb-amd64', 'key': exhausted['secret']}, csrf=True)
+assert status == 401 and json.loads(body)['error'] == 'invalid_registration_key', (status, body)
 import struct, zlib
 for exe_path in (os.path.join(work, 'packages', 'keyless-windows-exe.exe'), os.path.join(work, 'packages', 'auto-windows-exe.exe')):
     raw = open(exe_path, 'rb').read()

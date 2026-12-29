@@ -818,3 +818,82 @@ test "$(owner_sql -c "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oi
 test "$(owner_sql -c "SELECT (pg_get_functiondef('mirv_agent.agent_config(bytea,integer)'::regprocedure) NOT LIKE '%queue_bytes%' AND pg_get_functiondef('mirv_agent.agent_config(bytea,integer)'::regprocedure) NOT LIKE '%lease%' AND pg_get_functiondef('mirv_agent.agent_config(bytea,integer)'::regprocedure) NOT LIKE '%mirv_agent.commands%')")" = t
 test "$(owner_sql -c "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname IN ('mirv','mirv_auth','mirv_kb','mirv_dir','mirv_vault','mirv_inv','mirv_agent') AND p.prosecdef AND (p.prosrc ~ '\\mmirv_agent\\.commands\\M' OR p.prosrc ~ '\\mcommand_events\\M' OR p.prosrc ~ '\\mcommand_json\\M')")" = 0
 echo 'PASS: command queue and lease contracts removed from final schema'
+
+# Keyless challenge atomicity, pending TTL cleanup and queue cap checks.
+ENROLL_TEST_ORIGIN='https://enroll-test.invalid'
+owner_sql <<SQL
+DELETE FROM mirv_agent.enroll_challenges WHERE origin='$ENROLL_TEST_ORIGIN';
+DELETE FROM mirv_agent.enrollments WHERE hostname LIKE 'schema-enroll-%' OR hostname LIKE 'schema-cap-%';
+INSERT INTO mirv_agent.enroll_challenges(identity_digest,challenge_digest,origin,expires_at,created_at)
+VALUES (sha256(decode(repeat('11',32),'hex')),decode(repeat('21',32),'hex'),'$ENROLL_TEST_ORIGIN',clock_timestamp()-interval '1 second',clock_timestamp()-interval '2 minutes');
+SQL
+EXPIRED_CHALLENGE_SQL="SELECT mirv_agent.enroll_keyless(sha256(decode(repeat('11',32),'hex')),decode(repeat('11',32),'hex'),'schema-enroll-expired','linux','amd64','0.5.2','[\"snapshot_v1\"]'::jsonb,decode(repeat('31',32),'hex'),decode(repeat('21',32),'hex'),'$ENROLL_TEST_ORIGIN')"
+if runtime_sql -c "$EXPIRED_CHALLENGE_SQL" >/dev/null 2>&1; then echo 'Expired challenge accepted' >&2; exit 1; fi
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.enrollments WHERE hostname='schema-enroll-expired'")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.enroll_challenges WHERE challenge_digest=decode(repeat('21',32),'hex') AND used_at IS NULL")" = 1
+# A valid challenge is single-use even through direct SQL replay.
+owner_sql -c "INSERT INTO mirv_agent.enroll_challenges(identity_digest,challenge_digest,origin,expires_at) VALUES (sha256(decode(repeat('12',32),'hex')),decode(repeat('22',32),'hex'),'$ENROLL_TEST_ORIGIN',clock_timestamp()+interval '2 minutes')"
+VALID_CHALLENGE_SQL="SELECT mirv_agent.enroll_keyless(sha256(decode(repeat('12',32),'hex')),decode(repeat('12',32),'hex'),'schema-enroll-valid','linux','amd64','0.5.2','[\"snapshot_v1\"]'::jsonb,decode(repeat('32',32),'hex'),decode(repeat('22',32),'hex'),'$ENROLL_TEST_ORIGIN')"
+test "$(runtime_sql -c "$VALID_CHALLENGE_SQL" | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])')" = pending
+if runtime_sql -c "$VALID_CHALLENGE_SQL" >/dev/null 2>&1; then echo 'Replayed challenge accepted' >&2; exit 1; fi
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.enrollments WHERE hostname='schema-enroll-valid' AND status='pending'")" = 1
+# Stale pending entries expire after 24h; rejected and approved records are retained.
+owner_sql <<SQL
+INSERT INTO mirv_agent.enrollments(identity_digest,public_key,hostname,os,arch,agent_version,capabilities,status,org_id,agent_id,decided_by,decided_at,last_request_at,updated_at,created_at)
+VALUES
+ (sha256(decode(repeat('13',32),'hex')),decode(repeat('13',32),'hex'),'schema-enroll-stale','linux','amd64','0.5.2','["snapshot_v1"]'::jsonb,'pending',NULL,NULL,NULL,NULL,clock_timestamp()-interval '25 hours',clock_timestamp()-interval '25 hours',clock_timestamp()-interval '25 hours'),
+ (sha256(decode(repeat('14',32),'hex')),decode(repeat('14',32),'hex'),'schema-enroll-rejected','linux','amd64','0.5.2','["snapshot_v1"]'::jsonb,'rejected',NULL,NULL,'10000000-0000-4000-8000-000000000001',clock_timestamp()-interval '24 hours',clock_timestamp()-interval '25 hours',clock_timestamp()-interval '25 hours',clock_timestamp()-interval '25 hours'),
+ (sha256(decode(repeat('15',32),'hex')),decode(repeat('15',32),'hex'),'schema-enroll-approved','linux','amd64','0.5.2','["snapshot_v1"]'::jsonb,'approved','40000000-0000-4000-8000-000000000001','40000000-0000-4000-8000-000000000002','10000000-0000-4000-8000-000000000001',clock_timestamp()-interval '24 hours',clock_timestamp()-interval '25 hours',clock_timestamp()-interval '25 hours',clock_timestamp()-interval '25 hours');
+SQL
+test "$(owner_sql -c "SELECT (mirv_agent.enroll_cleanup()->>'pending_deleted')::int >= 1")" = t
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.enrollments WHERE hostname='schema-enroll-stale'")" = 0
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.enrollments WHERE hostname='schema-enroll-approved' AND status='approved'")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.enrollments WHERE hostname='schema-enroll-rejected' AND status='rejected'")" = 1
+test "$(runtime_sql -c "SELECT (mirv_agent.enroll_cleanup()->>'pending_deleted')::int")" = 0
+# Expired pending identity can reappear with a fresh challenge; rejected identity cannot.
+owner_sql -c "INSERT INTO mirv_agent.enroll_challenges(identity_digest,challenge_digest,origin,expires_at) VALUES (sha256(decode(repeat('13',32),'hex')),decode(repeat('23',32),'hex'),'$ENROLL_TEST_ORIGIN',clock_timestamp()+interval '2 minutes')"
+STALE_RETRY_SQL="SELECT mirv_agent.enroll_keyless(sha256(decode(repeat('13',32),'hex')),decode(repeat('13',32),'hex'),'schema-enroll-stale','linux','amd64','0.5.2','[\"snapshot_v1\"]'::jsonb,decode(repeat('33',32),'hex'),decode(repeat('23',32),'hex'),'$ENROLL_TEST_ORIGIN')"
+test "$(runtime_sql -c "$STALE_RETRY_SQL" | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])')" = pending
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.enrollments WHERE hostname='schema-enroll-stale' AND status='pending'")" = 1
+owner_sql -c "INSERT INTO mirv_agent.enroll_challenges(identity_digest,challenge_digest,origin,expires_at) VALUES (sha256(decode(repeat('14',32),'hex')),decode(repeat('24',32),'hex'),'$ENROLL_TEST_ORIGIN',clock_timestamp()+interval '2 minutes')"
+REJECTED_RETRY_SQL="SELECT mirv_agent.enroll_keyless(sha256(decode(repeat('14',32),'hex')),decode(repeat('14',32),'hex'),'schema-enroll-rejected','linux','amd64','0.5.2','[\"snapshot_v1\"]'::jsonb,decode(repeat('34',32),'hex'),decode(repeat('24',32),'hex'),'$ENROLL_TEST_ORIGIN')"
+test "$(runtime_sql -c "$REJECTED_RETRY_SQL" | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])')" = rejected
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.enrollments WHERE hostname='schema-enroll-rejected' AND status='rejected'")" = 1
+# Pending queue cap is enforced atomically under concurrent registration near 500.
+owner_sql -c "DELETE FROM mirv_agent.enrollments WHERE hostname LIKE 'schema-enroll-%' OR hostname LIKE 'schema-cap-%'"
+owner_sql <<SQL
+INSERT INTO mirv_agent.enrollments(identity_digest,public_key,hostname,os,arch,agent_version,capabilities,status,last_request_at,updated_at,created_at)
+SELECT sha256(decode(md5('schema-cap-pub-a'||i)||md5('schema-cap-pub-b'||i),'hex')),
+ decode(md5('schema-cap-pub-a'||i)||md5('schema-cap-pub-b'||i),'hex'),
+ 'schema-cap-'||lpad(i::text,3,'0'),'linux','amd64','0.5.2','["snapshot_v1"]'::jsonb,'pending',
+ clock_timestamp(),clock_timestamp(),clock_timestamp()
+FROM generate_series(1,GREATEST(0,499-(SELECT count(*) FROM mirv_agent.enrollments WHERE status='pending'))) i;
+INSERT INTO mirv_agent.enroll_challenges(identity_digest,challenge_digest,origin,expires_at)
+VALUES (sha256(decode(repeat('16',32),'hex')),decode(repeat('26',32),'hex'),'$ENROLL_TEST_ORIGIN',clock_timestamp()+interval '2 minutes'),
+ (sha256(decode(repeat('17',32),'hex')),decode(repeat('27',32),'hex'),'$ENROLL_TEST_ORIGIN',clock_timestamp()+interval '2 minutes');
+SQL
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.enrollments WHERE status='pending'")" = 499
+CAP1_SQL="SELECT mirv_agent.enroll_keyless(sha256(decode(repeat('16',32),'hex')),decode(repeat('16',32),'hex'),'schema-enroll-cap-1','linux','amd64','0.5.2','[\"snapshot_v1\"]'::jsonb,decode(repeat('36',32),'hex'),decode(repeat('26',32),'hex'),'$ENROLL_TEST_ORIGIN')"
+CAP2_SQL="SELECT mirv_agent.enroll_keyless(sha256(decode(repeat('17',32),'hex')),decode(repeat('17',32),'hex'),'schema-enroll-cap-2','linux','amd64','0.5.2','[\"snapshot_v1\"]'::jsonb,decode(repeat('37',32),'hex'),decode(repeat('27',32),'hex'),'$ENROLL_TEST_ORIGIN')"
+cap_out1=$(mktemp); cap_out2=$(mktemp)
+runtime_sql -c "$CAP1_SQL" >"$cap_out1" 2>&1 &
+cap_pid1=$!
+runtime_sql -c "$CAP2_SQL" >"$cap_out2" 2>&1 &
+cap_pid2=$!
+cap_rc1=0; wait "$cap_pid1" || cap_rc1=$?
+cap_rc2=0; wait "$cap_pid2" || cap_rc2=$?
+if ! { { [ "$cap_rc1" -eq 0 ] && [ "$cap_rc2" -ne 0 ]; } || { [ "$cap_rc1" -ne 0 ] && [ "$cap_rc2" -eq 0 ]; }; }; then
+ echo "Concurrent queue cap result invalid: $cap_rc1/$cap_rc2" >&2; cat "$cap_out1" "$cap_out2" >&2; rm -f "$cap_out1" "$cap_out2"; exit 1
+fi
+if [ "$cap_rc1" -eq 0 ]; then
+ grep -q '"status": "pending"' "$cap_out1" || { cat "$cap_out1" >&2; rm -f "$cap_out1" "$cap_out2"; exit 1; }
+ grep -q 'rate limited' "$cap_out2" || { cat "$cap_out2" >&2; rm -f "$cap_out1" "$cap_out2"; exit 1; }
+else
+ grep -q '"status": "pending"' "$cap_out2" || { cat "$cap_out2" >&2; rm -f "$cap_out1" "$cap_out2"; exit 1; }
+ grep -q 'rate limited' "$cap_out1" || { cat "$cap_out1" >&2; rm -f "$cap_out1" "$cap_out2"; exit 1; }
+fi
+rm -f "$cap_out1" "$cap_out2"
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.enrollments WHERE status='pending'")" = 500
+owner_sql -c "DELETE FROM mirv_agent.enrollments WHERE hostname LIKE 'schema-enroll-%' OR hostname LIKE 'schema-cap-%'"
+owner_sql -c "DELETE FROM mirv_agent.enroll_challenges WHERE origin='$ENROLL_TEST_ORIGIN'"
+echo 'PASS: keyless challenge single-use/expiry, pending TTL cleanup and atomic queue cap'

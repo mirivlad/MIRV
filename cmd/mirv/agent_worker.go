@@ -35,6 +35,7 @@ func runAgentWorker(ctx context.Context, pool *pgxpool.Pool) {
 			agentWorkerTick(ctx, pool, "SELECT to_jsonb(mirv_agent.scheduler_tick())")
 		case <-retention.C:
 			agentWorkerTick(ctx, pool, "SELECT mirv_agent.retention_cleanup()")
+			agentWorkerTick(ctx, pool, "SELECT mirv_agent.enroll_cleanup()")
 		}
 	}
 }

@@ -306,18 +306,25 @@ try{
  // Pending queue pagination is independent from the registered agents list.
  await p.waitForFunction(()=>{const b=document.querySelector('#agent-pending-next');return !b||!b.disabled||document.querySelectorAll('#agent-pending tbody tr').length===0});
  if(await p.locator('#agent-pending-next').count()&&await p.locator('#agent-pending-next').isEnabled()){
+  const page2=await req('/agents/enrollments?offset=100');
+  const page2Paged=page2.filter(e=>e.hostname?.startsWith('paged-pending-'));
+  assert.ok(page2Paged.length>0,'page 2 contains seeded pending rows');
   await p.locator('#agent-pending-next').click();
-  await p.waitForFunction(()=>Array.from(document.querySelectorAll('#agent-pending tbody tr')).some(r=>r.textContent?.includes('paged-pending-')));
-  const pagedRow=p.locator('#agent-pending tbody tr').filter({hasText:'paged-pending-'}).first();
-  const pagedId=await pagedRow.getAttribute('data-pending-id');
-  assert.ok(pagedId,'page 2 pending row id');
+  const page2Ids=new Set(page2.map(e=>e.id));
+  await p.waitForFunction(ids=>{
+   const rows=Array.from(document.querySelectorAll('#agent-pending tbody tr'));
+   return rows.length>0&&rows.length<=ids.length&&rows.every(r=>ids.includes(r.getAttribute('data-pending-id')));
+  },[...page2Ids]);
+  const pagedId=page2Paged[0].id;
+  const pagedRow=p.locator(`#agent-pending tbody tr[data-pending-id="${pagedId}"]`);
   await pagedRow.locator('select').selectOption(orgC);
   await pagedRow.locator(`[data-approve-enrollment="${pagedId}"]`).click();
   await p.locator('#agent-pending .notice').filter({hasText:'Агент одобрен'}).waitFor();
   await p.waitForFunction(id=>!document.querySelector(`[data-pending-id="${id}"]`),pagedId);
-  const pagedReject=p.locator('#agent-pending tbody tr').filter({hasText:'paged-pending-'}).first();
-  if(await pagedReject.count()){
-   const rejectId=await pagedReject.getAttribute('data-pending-id');
+  const rejectEntry=page2Paged.find(e=>e.id!==pagedId);
+  if(rejectEntry){
+   const rejectId=rejectEntry.id;
+   const pagedReject=p.locator(`#agent-pending tbody tr[data-pending-id="${rejectId}"]`);
    await pagedReject.locator('[data-reject-enrollment]').click();
    await p.locator('dialog[open]').waitFor();
    await p.locator('dialog[open] button[type=submit]').click();

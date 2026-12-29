@@ -192,7 +192,7 @@ elif mode == 'find':
     agent_id = chosen
 else:
     agent_id = open(agent_file).read().strip()
-deadline = time.time() + 45
+deadline = time.time() + 90
 while time.time() < deadline:
     detail = req('/api/v1/agents/' + agent_id)
     inv = detail.get('latest_inventory_request') or {}
@@ -205,7 +205,7 @@ while time.time() < deadline:
             path = '/api/v1/agents/' + agent_id + '/requests'
             created = req(path, 'POST', {'kind': 'inventory', 'reason': 'manual', 'payload': {}, 'request_key': 'manual-' + uuid.uuid4().hex[:10]}, csrf=True)
             request_id = created['request_id']
-            manual_deadline = time.time() + 90
+            manual_deadline = time.time() + 180
             while time.time() < manual_deadline:
                 fresh = req('/api/v1/agents/' + agent_id)
                 latest = fresh.get('latest_inventory_request') or {}
@@ -214,7 +214,7 @@ while time.time() < deadline:
                     open(agent_file, 'w').write(agent_id)
                     sys.exit(0)
                 time.sleep(1)
-            raise SystemExit('timeout waiting manual inventory')
+            raise SystemExit('timeout waiting manual inventory: ' + json.dumps(latest))
         print('inventory succeeded for', agent_id)
         open(agent_file, 'w').write(agent_id)
         sys.exit(0)

@@ -305,6 +305,14 @@ func configureRunner(configuration config.Config, configPath string) (*runner.Ru
 	})
 }
 
+func enrollmentRetryDelay(err error) time.Duration {
+	var retryErr *enroll.RetryAfterError
+	if errors.As(err, &retryErr) && retryErr.RetryAfter > 0 {
+		return retryErr.RetryAfter
+	}
+	return 10 * time.Second
+}
+
 func waitPendingConfig(ctx context.Context, configPath string, stderr io.Writer) (config.Config, bool, error) {
 	logged := false
 	for {
@@ -328,7 +336,7 @@ func waitPendingConfig(ctx context.Context, configPath string, stderr io.Writer)
 			}
 			logged = true
 		}
-		timer := time.NewTimer(10 * time.Second)
+		timer := time.NewTimer(enrollmentRetryDelay(err))
 		select {
 		case <-ctx.Done():
 			timer.Stop()

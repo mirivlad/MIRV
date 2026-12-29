@@ -22,6 +22,9 @@ export MIRV_PUBLIC_ORIGIN="http://127.0.0.1:$MIRV_PORT"
 export MIRV_BIND=127.0.0.1
 export MIRV_ADMIN_PW="$(openssl rand -hex 24)"
 dc=(docker compose -p "$project" -f compose.yaml)
+owner_sql() {
+  "${dc[@]}" exec -T -e PGPASSWORD="$MIRV_DB_OWNER_PASSWORD" db psql -X -h 127.0.0.1 -U mirv_owner -d mirv -v ON_ERROR_STOP=1 -At "$@"
+}
 containers=("$helper_build")
 cleanup() {
   for name in "${containers[@]}"; do docker rm -f "$name" >/dev/null 2>&1 || true; done
@@ -254,7 +257,7 @@ while time.time() < deadline:
         open(agent_file, 'w').write(agent_id)
         sys.exit(0)
     time.sleep(1)
-raise SystemExit('timeout waiting inventory')
+raise SystemExit('timeout waiting inventory: ' + json.dumps(detail))
 PY
 }
 
@@ -272,7 +275,7 @@ helper="mirv-pkg-deb-auto-$$"; containers+=("$helper")
 docker run -d --name "$helper" --network host -v "$repo:/work:ro" -w /work "$helper_base" sleep 900 >/dev/null
 wait_inventory auto "$work/auto-before.txt" no-manual
 docker exec "$helper" sh -ec 'apt-get install -y /work/'"$work"'/packages/auto-linux-deb-amd64.deb >/tmp/i.log 2>&1 || { cat /tmp/i.log; exit 1; }; test -f /etc/mirv-agent/config.json; test ! -e /etc/mirv-agent/embedded-bootstrap.json; test ! -e /etc/mirv-agent/bootstrap.json; test ! -e /etc/mirv-agent/pending-enrollment.json; test "$(stat -c %a /etc/mirv-agent/config.json)" = 600; ! grep -R "mirvk_" /etc/mirv-agent >/dev/null; pgrep -f "^/opt/mirv-agent/mirv-agent run" >/dev/null' || fail "auto-key DEB installation state invalid"
-wait_inventory find "$work/auto-before.txt" no-manual || fail "auto-key DEB enrollment/inventory failed"
+wait_inventory find "$work/auto-before.txt" no-manual || { docker exec "$helper" sh -ec 'cat /var/lib/mirv-agent/health.json 2>/dev/null || true; ls -l /etc/mirv-agent /var/lib/mirv-agent 2>/dev/null || true' || true; fail "auto-key DEB enrollment/inventory failed"; }
 docker exec "$helper" sh -ec 'pgrep -af "^/opt/mirv-agent/mirv-agent run" | grep -q "mirvk_" && exit 1 || exit 0' || fail "registration key present in process arguments"
 docker rm -f "$helper" >/dev/null 2>&1 || true
 pass "auto-key DEB install: registration succeeds immediately, key not retained and inventory succeeds"
@@ -285,5 +288,72 @@ wait_inventory approve "$work/rpm-agent.txt" no-manual || fail "keyless RPM appr
 docker exec "$helper" sh -ec 'test -f /etc/mirv-agent/config.json; test ! -e /etc/mirv-agent/pending-enrollment.json; test "$(stat -c %a /etc/mirv-agent/config.json)" = 600; test "$(stat -c %U /etc/mirv-agent/config.json)" = mirv-agent; pgrep -f "^/opt/mirv-agent/mirv-agent run" >/dev/null' || fail "keyless RPM post-approval state invalid"
 docker rm -f "$helper" >/dev/null 2>&1 || true
 pass "keyless RPM install: service starts pending, approval enrolls, inventory and manual run succeed"
+
+# 4. A transient 429 during the first keyless enrollment preserves protected
+# pending state and service, survives a restart, and retries automatically.
+helper="mirv-pkg-deb-retry-$$"; containers+=("$helper")
+owner_sql <<'SQL'
+DELETE FROM mirv_agent.enrollments WHERE hostname LIKE 'retry-cap-%';
+INSERT INTO mirv_agent.enrollments(identity_digest,public_key,hostname,os,arch,agent_version,capabilities,status,last_request_at,updated_at,created_at)
+SELECT sha256(decode(md5('retry-cap-a'||i)||md5('retry-cap-b'||i),'hex')),
+ decode(md5('retry-cap-a'||i)||md5('retry-cap-b'||i),'hex'),
+ 'retry-cap-'||lpad(i::text,3,'0'),'linux','amd64','0.5.2','["snapshot_v1"]'::jsonb,'pending',
+ clock_timestamp(),clock_timestamp(),clock_timestamp()
+FROM generate_series(1,GREATEST(0,500-(SELECT count(*) FROM mirv_agent.enrollments WHERE status='pending'))) i;
+SQL
+retry_pending=$(owner_sql -c "SELECT count(*) FROM mirv_agent.enrollments WHERE status='pending'")
+test "$retry_pending" = 500 || fail "retry fixture pending count is $retry_pending, want 500"
+docker run -d --init --name "$helper" --hostname "retry-agent-$$" --network host -v "$repo:/work:ro" -w /work "$helper_base" sleep 900 >/dev/null || fail "retry helper container failed"
+docker exec "$helper" sh -ec 'apt-get install -y /work/'"$work"'/packages/keyless-linux-deb-amd64.deb >/tmp/i.log 2>&1 || { cat /tmp/i.log; exit 1; }; test -f /etc/mirv-agent/pending-enrollment.json; test -f /etc/mirv-agent/identity.json; test ! -e /etc/mirv-agent/config.json; test ! -e /etc/mirv-agent/embedded-bootstrap.json; pgrep -f "^/opt/mirv-agent/mirv-agent run" >/dev/null; test "$(stat -c %a /etc/mirv-agent/pending-enrollment.json)" = 600; test "$(stat -c %U /etc/mirv-agent/pending-enrollment.json)" = mirv-agent; test "$(stat -c %a /etc/mirv-agent/identity.json)" = 600' || fail "keyless 429 DEB installation did not preserve pending service state"
+agent_host=$(docker exec "$helper" hostname)
+identity_hash=$(docker exec "$helper" sha256sum /etc/mirv-agent/identity.json | awk '{print $1}')
+pending_before=$(docker exec "$helper" cat /etc/mirv-agent/pending-enrollment.json)
+retry_rows=$(owner_sql -c "SELECT count(*) FROM mirv_agent.enrollments WHERE hostname='$agent_host'")
+test "$retry_rows" = 0 || fail "unexpected enrollment row before retry: host=$agent_host count=$retry_rows"
+challenges_before=$(owner_sql -c "SELECT count(*) FROM mirv_agent.enroll_challenges") || fail "challenge count query failed"
+python3 - "$pending_before" <<'PY'
+import json, sys, time
+from datetime import datetime
+state = json.loads(sys.argv[1])
+assert state.get("schema_version") == 1, state
+retry_at = datetime.fromisoformat(state["retry_at"].replace("Z", "+00:00"))
+assert retry_at.timestamp() > time.time() - 1, state
+PY
+docker exec "$helper" /etc/init.d/mirv-agent restart >/dev/null || { docker exec "$helper" cat /etc/mirv-agent/pending-enrollment.json 2>/dev/null || true; fail "keyless 429 service restart failed"; }
+sleep 1
+docker exec "$helper" sh -ec 'pgrep -f "^/opt/mirv-agent/mirv-agent run" >/dev/null' || fail "keyless 429 service not running after restart"
+test "$(docker exec "$helper" sha256sum /etc/mirv-agent/identity.json | awk '{print $1}')" = "$identity_hash" || fail "identity changed across restart"
+test "$(docker exec "$helper" cat /etc/mirv-agent/pending-enrollment.json)" = "$pending_before" || fail "pending state changed before retry_at"
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.enroll_challenges")" = "$challenges_before" || fail "service retried before retry_at"
+python3 - "$pending_before" <<'PY'
+import json, sys, time
+from datetime import datetime
+state = json.loads(sys.argv[1])
+retry_at = datetime.fromisoformat(state["retry_at"].replace("Z", "+00:00"))
+delay = retry_at.timestamp() - time.time() - 2
+if delay > 0:
+    time.sleep(delay)
+PY
+owner_sql -c "DELETE FROM mirv_agent.enrollments WHERE hostname LIKE 'retry-cap-%'"
+pending_created=0
+for i in $(seq 1 30); do
+  if [ "$(owner_sql -c "SELECT count(*) FROM mirv_agent.enrollments WHERE hostname='$agent_host' AND status='pending'")" = 1 ]; then pending_created=1; break; fi
+  sleep 1
+done
+test "$pending_created" = 1 || { docker exec "$helper" cat /etc/mirv-agent/pending-enrollment.json 2>/dev/null || true; fail "keyless retry did not register pending identity after Retry-After"; }
+test "$(docker exec "$helper" sha256sum /etc/mirv-agent/identity.json | awk '{print $1}')" = "$identity_hash" || fail "identity changed across retry"
+retry_after_rows=$(owner_sql -c "SELECT count(*) FROM mirv_agent.enrollments WHERE hostname='$agent_host'")
+test "$retry_after_rows" = 1 || fail "retry pending row count=$retry_after_rows host=$agent_host"
+wait_inventory approve "$work/retry-agent.txt" no-manual || fail "keyless 429 retry approval/inventory failed"
+docker exec "$helper" sh -ec 'test -f /etc/mirv-agent/config.json; test ! -e /etc/mirv-agent/pending-enrollment.json; test "$(stat -c %a /etc/mirv-agent/config.json)" = 600; test "$(stat -c %U /etc/mirv-agent/config.json)" = mirv-agent; pgrep -f "^/opt/mirv-agent/mirv-agent run" >/dev/null' || fail "keyless 429 post-approval state invalid"
+test "$(docker exec "$helper" sha256sum /etc/mirv-agent/identity.json | awk '{print $1}')" = "$identity_hash" || fail "identity changed across approval"
+retry_final_enrollments=$(owner_sql -c "SELECT count(*) FROM mirv_agent.enrollments WHERE hostname='$agent_host'")
+test "$retry_final_enrollments" = 1 || fail "final enrollment row count=$retry_final_enrollments host=$agent_host"
+retry_final_approved=$(owner_sql -c "SELECT count(*) FROM mirv_agent.enrollments WHERE hostname='$agent_host' AND status='approved'")
+test "$retry_final_approved" = 1 || fail "final approved enrollment count=$retry_final_approved host=$agent_host"
+retry_final_agents=$(owner_sql -c "SELECT count(*) FROM mirv_agent.agents WHERE hostname='$agent_host'")
+test "$retry_final_agents" = 1 || fail "final agent count=$retry_final_agents host=$agent_host"
+docker rm -f "$helper" >/dev/null 2>&1 || true
+pass "keyless retry DEB install: initial 429 saved pending state, survived restart and auto-enrolled after Retry-After"
 
 echo "PASS: MIRV Agent configured package e2e smoke"

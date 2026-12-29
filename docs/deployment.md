@@ -61,16 +61,54 @@ The embedded React web application includes the authenticated MIRV Agent workspa
 
 Stage 10 adds the verification matrix and results in [agent-verification.md](agent-verification.md), the operator installation/operations/backup/restore/upgrade/update manual in [agent-operations.md](agent-operations.md), validated configuration/bootstrap examples in [`agent/examples/`](../agent/examples/README.md), and updated architecture/ADR/README status. Automated CI covers agent unit/race/vet tests on Go 1.26.12 and Go 1.20.14 legacy, `go mod verify` and vulnerability scan with Go 1.26.12, all four artifact cross-builds, Windows-tagged test compilation for both toolchains, installer package/unsigned-catalog/Linux container e2e incl. unsigned update, release build/exact-image/serve/install negative smoke (TMS #300), generated v0.5.2 manifests with `min_version=0.5.0`, configured package e2e, and Compose/DB/restore/upgrade/browser smoke including populated v0.5.1 (schema 53) upgrade to schema 55 and v0.5.0 (schema 51) upgrade to schema 55 with repeated migration, restart and MCP reads. Real target-OS tests unavailable on tomas (legacy/modern Windows runtime, arm64 host runtime) were not a blocker for the v0.5.0 release decision and remain declared, not confirmed post-release owner practical tests. `v0.5.0` was published on 27.12.2026; future release publication requires explicit owner approval. The manual release workflow builds and verifies the unsigned artifact catalog/image without publisher keys or GitHub secrets, requires an explicit validated `min_version`, and branch pushes never publish releases. Compatibility limits with earlier signed-build agents/bootstrap files are documented in docs/agent-operations.md.
 
-## Reverse proxy and agent enrollment rate limits
+## Reverse proxy, trusted client IPs and agent enrollment rate limits
 
-Agent keyless challenge/enrollment rate limits use the direct TCP peer address
-(`RemoteAddr`); `X-Forwarded-For`, `X-Real-IP` and `Forwarded` are not trusted.
-When the app is behind a TLS reverse proxy, all agent enrollment traffic
-appears from the proxy address, so the shared bursts are sized to allow
-several agents behind one NAT/proxy (including pending agents polling) while
-still bounding unauthenticated floods. If per-client rate limiting is needed
-at scale, enforce it at the trusted reverse proxy without exposing the app
-port directly.
+Agent keyless challenge/enrollment rate limits use the direct TCP peer
+(`RemoteAddr`) by default and ignore forwarding headers. Behind a TLS reverse
+proxy, configure an explicit comma-separated IP/CIDR allowlist in
+`MIRV_TRUSTED_PROXIES` (empty by default = trust no proxy). The value is
+validated strictly at startup; host names, zone IDs, unspecified/multicast
+addresses and `/0` are rejected and invalid configuration fails startup.
+
+Only requests whose TCP peer matches `MIRV_TRUSTED_PROXIES` may supply
+`X-Forwarded-For`. MIRV walks that header from right to left through trusted
+proxy hops and uses the first untrusted valid IP; client-supplied values
+further left are ignored. Malformed, empty or all-trusted chains safely fall
+back to the TCP peer, and `X-Real-IP`/`Forwarded` are always ignored.
+Trusting a proxy does not allow an unlisted direct peer to spoof headers, so
+keep the app port blocked from direct external access: Compose binds
+`${MIRV_BIND:-127.0.0.1}:${MIRV_PORT:-8080}` by default; keep loopback or
+firewall the port and expose only Nginx.
+
+Compose passes `MIRV_TRUSTED_PROXIES` to the app service; set it in `.env` or
+Portainer stack environment to the exact source address/CIDR the app sees
+from the proxy. For local Docker Compose Nginx on the host this is commonly
+the network gateway (for example `172.18.0.1/32`); verify with
+`docker network inspect <project>_frontend` or use the Nginx container's fixed
+address/subnet. Portainer example: add `MIRV_TRUSTED_PROXIES` with value
+`172.18.0.1/32`. A narrow CIDR covering only the proxy network is preferable
+to a broad private range.
+
+At the trusted edge Nginx should overwrite/clear incoming forwarding headers
+for a single-proxy deployment:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Real-IP "";
+    proxy_set_header Forwarded "";
+}
+```
+
+For multiple trusted proxies, each proxy must append its peer
+(`$proxy_add_x_forwarded_for`), all proxy addresses/CIDRs must be listed in
+`MIRV_TRUSTED_PROXIES`, and MIRV selects the rightmost untrusted client.
+Clients sharing one NAT still share the NAT address unless the trusted proxy
+supplies distinct client addresses. Apply per-client edge rate limiting at
+Nginx if needed; the in-app limits remain bounded and preserve identity
+quotas.
 
 ## Reverse proxy for Runbooks and MCP
 

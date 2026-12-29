@@ -263,12 +263,21 @@ test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$base/ready
 test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$base/healthz")" = 200
 echo 'PASS: isolated database outage'
 "${dc[@]}" start db
+recovered=0
 for i in $(seq 1 30); do
   if curl --fail --silent "$base/readyz" >/dev/null; then
-    echo 'PASS: database recovery'
-    exit 0
+    recovered=1
+    break
   fi
   sleep 1
 done
-echo 'FAIL: database did not recover' >&2
-exit 1
+test "$recovered" = 1 || { echo 'FAIL: database did not recover' >&2; exit 1; }
+echo 'PASS: database recovery'
+owner_sql -c "DELETE FROM mirv_agent.agent_rate_limits"
+MIRV_TRUSTED_PROXIES='127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,::1/128,fc00::/7' \
+  "${dc[@]}" up -d --no-deps --force-recreate --wait --wait-timeout 60 app >/dev/null
+base="http://$("${dc[@]}" port app 8080)"
+export MIRV_TEST_BASE="$base"
+python3 tests/trusted-proxy-smoke.py
+owner_sql -c "DELETE FROM mirv_agent.agent_rate_limits"
+exit 0

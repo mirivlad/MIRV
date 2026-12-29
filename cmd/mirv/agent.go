@@ -14,6 +14,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
@@ -78,21 +79,132 @@ func agentTokenDigest(token, prefix string) ([]byte, bool) {
 	return digest[:], true
 }
 
-// agentRemoteIP returns the TCP peer address. Client-supplied forwarding
-// headers are intentionally ignored because the direct peer is the only IP
-// source the server can authenticate without trusting an external proxy.
-func agentRemoteIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
+type trustedProxySet []netip.Prefix
+
+func parseTrustedProxies(raw string) (trustedProxySet, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	if len(parts) > 64 {
+		return nil, errors.New("too many trusted proxies")
+	}
+	trusted := make(trustedProxySet, 0, len(parts))
+	for _, part := range parts {
+		token := strings.TrimSpace(part)
+		if token == "" || len(token) > 64 {
+			return nil, errors.New("invalid trusted proxy")
+		}
+		var prefix netip.Prefix
+		if strings.Contains(token, "/") {
+			p, err := netip.ParsePrefix(token)
+			if err != nil || p.Addr().Zone() != "" {
+				return nil, errors.New("invalid trusted proxy")
+			}
+			bits := p.Bits()
+			addr := p.Addr()
+			if addr.Is4In6() {
+				if bits < 96 {
+					return nil, errors.New("invalid trusted proxy")
+				}
+				addr = addr.Unmap()
+				bits -= 96
+			}
+			prefix = netip.PrefixFrom(addr, bits)
+		} else {
+			addr, err := netip.ParseAddr(token)
+			if err != nil || addr.Zone() != "" {
+				return nil, errors.New("invalid trusted proxy")
+			}
+			if addr.Is4In6() {
+				addr = addr.Unmap()
+			}
+			prefix = netip.PrefixFrom(addr, addr.BitLen())
+		}
+		if !prefix.IsValid() || prefix.Bits() == 0 || prefix.Addr().Zone() != "" ||
+			prefix.Addr().IsUnspecified() || prefix.Addr().IsMulticast() {
+			return nil, errors.New("invalid trusted proxy")
+		}
+		trusted = append(trusted, prefix.Masked())
+	}
+	return trusted, nil
+}
+
+func agentAddrTrusted(addr netip.Addr, trusted trustedProxySet) bool {
+	for _, prefix := range trusted {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseAgentPeer(remoteAddr string) (netip.Addr, bool) {
+	host, _, err := net.SplitHostPort(remoteAddr)
 	if err != nil {
-		host = r.RemoteAddr
+		host = remoteAddr
 	}
-	if host == "" {
-		host = "unknown"
+	host = strings.TrimSpace(host)
+	if host == "" || len(host) > 128 {
+		return netip.Addr{}, false
 	}
-	if len(host) > 128 {
-		host = host[:128]
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return netip.Addr{}, false
 	}
-	return host
+	return addr.WithZone("").Unmap(), true
+}
+
+func forwardedAgentClientIP(values []string, trusted trustedProxySet) (netip.Addr, bool) {
+	seen := 0
+	for index := len(values) - 1; index >= 0; index-- {
+		value := values[index]
+		end := len(value)
+		for {
+			comma := strings.LastIndexByte(value[:end], ',')
+			token := strings.TrimSpace(value[comma+1 : end])
+			end = comma
+			if token == "" || len(token) > 64 {
+				return netip.Addr{}, false
+			}
+			addr, err := netip.ParseAddr(token)
+			if err != nil || addr.Zone() != "" || addr.IsUnspecified() || addr.IsMulticast() {
+				return netip.Addr{}, false
+			}
+			addr = addr.Unmap()
+			seen++
+			if seen > 32 {
+				return netip.Addr{}, false
+			}
+			if !agentAddrTrusted(addr, trusted) {
+				return addr, true
+			}
+			if comma < 0 {
+				break
+			}
+		}
+	}
+	return netip.Addr{}, false
+}
+
+// agentRemoteIP returns the registration/rate-limit client address. It uses
+// the direct TCP peer by default. Only when that peer is explicitly listed in
+// MIRV_TRUSTED_PROXIES is the rightmost untrusted address in X-Forwarded-For
+// used; malformed or missing chains safely fall back to the peer. Other
+// forwarding headers are always ignored.
+func (s *identity) agentRemoteIP(r *http.Request) string {
+	peer, ok := parseAgentPeer(r.RemoteAddr)
+	if !ok {
+		return "unknown"
+	}
+	if len(s.trustedProxies) == 0 || !agentAddrTrusted(peer, s.trustedProxies) {
+		return peer.String()
+	}
+	if client, ok := forwardedAgentClientIP(r.Header.Values("X-Forwarded-For"), s.trustedProxies); ok {
+		return client.String()
+	}
+	return peer.String()
 }
 
 func agentHasHeader(r *http.Request, name string) bool {
@@ -234,7 +346,7 @@ func (s *identity) agentEnroll(w http.ResponseWriter, r *http.Request) {
 		limitKey = keyDigest
 	}
 	allowed := false
-	err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.enroll_limit($1,$2)", agentRemoteIP(r), limitKey).Scan(&allowed)
+	err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.enroll_limit($1,$2)", s.agentRemoteIP(r), limitKey).Scan(&allowed)
 	if err != nil {
 		kbError(w, err)
 		return
@@ -321,7 +433,7 @@ func (s *identity) agentKeylessChallenge(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var allowed bool
-	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.enroll_challenge_limit($1)", agentRemoteIP(r)).Scan(&allowed); err != nil {
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.enroll_challenge_limit($1)", s.agentRemoteIP(r)).Scan(&allowed); err != nil {
 		kbError(w, err)
 		return
 	}
@@ -381,7 +493,7 @@ func decodeAgentIdentityToken(value string, size int) ([]byte, bool) {
 
 func (s *identity) keylessFailure(w http.ResponseWriter, r *http.Request, status int, code string) {
 	var allowed bool
-	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.enroll_keyless_failure_limit($1)", agentRemoteIP(r)).Scan(&allowed); err != nil {
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.enroll_keyless_failure_limit($1)", s.agentRemoteIP(r)).Scan(&allowed); err != nil {
 		kbError(w, err)
 		return
 	}

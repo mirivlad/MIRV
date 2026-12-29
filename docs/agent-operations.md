@@ -89,14 +89,23 @@ or manual configuration parameters are required.
   identity reuse the pending entry (no duplicates); a rejected identity is
   terminal and is never revived. Pending entries expire after 24 hours without
   activity (`last_request_at`); the 500-entry queue cap is enforced atomically
-  and the queue has its own pagination in the UI. Unauthenticated challenge
-  creation (240 per 60 s) and invalid keyless attempts (60 per 15 min) are
-  limited by the TCP peer IP; `X-Forwarded-For`/`X-Real-IP`/`Forwarded` are
-  ignored, so behind a reverse proxy or NAT the peer address is shared and
-  several agents still fit the burst budget. The per-identity enrollment
-  limit (240 valid signed attempts per 15 min) is charged only after a valid
-  Ed25519 signature and a fresh unused one-time challenge; replay/expired/
-  foreign attempts consume no identity quota. On approval the server
+  and the queue has its own pagination in the UI. A temporary `429
+  rate_limited` during first enrollment or later polling writes protected
+  `pending-enrollment.json` with the same persistent identity and a bounded
+  `retry_at` (Retry-After clamped to 1 s–5 min, malformed/missing defaults to
+  30 s), consumes the bootstrap, starts the normal service and retries after
+  the delay (also after a service restart). A rejected identity or invalid
+  configuration remains terminal and is never reported as a successful
+  inventory. Unauthenticated challenge creation (240 per 60 s) and invalid
+  keyless attempts (60 per 15 min) are limited by the client IP; by default
+  that is the TCP peer and all forwarding headers are ignored. Only an
+  explicit `MIRV_TRUSTED_PROXIES` list lets a matching proxy supply
+  `X-Forwarded-For` (right-to-left trusted chain, safe peer fallback), so
+  several independent clients behind Nginx/NAT keep separate buckets. The
+  per-identity enrollment limit (240 valid signed attempts per 15 min) is
+  charged only after a valid Ed25519 signature and a fresh unused one-time
+  challenge; replay/expired/foreign attempts consume no identity quota. On
+  approval the server
   issues an individual credential and queues the first inventory request; the
   service completes enrollment and inventory automatically. The agent stores
   protected local state (`identity.json`, `pending-enrollment.json`, then
@@ -264,8 +273,11 @@ update. `update-request.json`, `update-handoff`, `update-staged` and
 `update-helper` are used by the privileged update path. Keyless enrollment
 keeps `identity.json` (protected persistent private key) and, while waiting
 for approval, `pending-enrollment.json` beside the config; both are mode `0600`
-(Windows SYSTEM/Administrators ACL) and contain no server credential. They are
-preserved on upgrades; uninstall with revoke removes them, preserve keeps them.
+(Windows SYSTEM/Administrators ACL) and contain no server credential.
+`pending-enrollment.json` may include `retry_at` after a temporary 429 so the
+existing service resumes after the bounded Retry-After delay even across
+restart. They are preserved on upgrades; uninstall with revoke removes them,
+preserve keeps them.
 
 ## Daily operations
 
@@ -312,12 +324,15 @@ awaiting_restart → succeeded|failed|rolled_back`).
   in that organization; the persistent identity receives an individual
   credential without duplicate agents. Rejection is terminal for that
   identity. Unauthenticated challenge creation and invalid/replayed keyless
-  attempts are rate-limited by the TCP peer IP (forwarded headers are not
-  trusted); the identity enrollment quota is applied only after a valid
-  signature and fresh challenge, so a foreign public key cannot exhaust a
-  legitimate agent's quota. Pending entries are capped/coalesced to limit
-  spam, and limits are sized for several agents behind one NAT/reverse proxy.
-  `identity.json` is protected host state
+  attempts are rate-limited by the client IP. The TCP peer is used by
+  default and forwarding headers are ignored; only peers explicitly listed in
+  `MIRV_TRUSTED_PROXIES` may supply a validated `X-Forwarded-For` chain
+  (other headers and malformed chains fall back to the peer). The identity
+  enrollment quota is applied only after a valid signature and fresh
+  challenge, so a foreign public key cannot exhaust a legitimate agent's
+  quota. Pending entries are capped/coalesced to limit spam, and limits are
+  sized for several agents behind one NAT/reverse proxy. `identity.json` is
+  protected host state
   and must not be copied between hosts; removing it creates a new identity.
 - `instance` keys are created by an instance administrator and must carry or
   resolve an explicit active organization at enrollment. `org` keys are bound

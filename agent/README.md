@@ -255,9 +255,12 @@ Keyless enrollment uses a short-lived single-use server challenge bound to
 the persistent Ed25519 identity and server origin; challenge + signed fields
 (including capabilities) are verified/consumed atomically with registration
 or credential issuance, unauthenticated challenges and invalid keyless proofs
-are limited by the TCP peer IP (forwarded headers ignored), the identity
-quota applies only after a valid signature and fresh challenge check, and
-pending queue cleanup uses a 24h activity TTL.
+are limited by client IP (TCP peer by default; forwarding headers honored
+only from an explicit trusted proxy allowlist with strict validation and safe
+peer fallback), the identity quota applies only after a valid signature and
+fresh challenge check, temporary 429 responses preserve pending state and
+retry after bounded Retry-After, and pending queue cleanup uses a 24h
+activity TTL.
 The configured package smoke test `tests/agent-install-packages-smoke.sh`
 verifies direct keyless/auto package downloads, embedded server URL/key,
 `no-store` headers, package key validation errors (invalid/revoked/expired/

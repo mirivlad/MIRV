@@ -25,7 +25,10 @@ inventory status links 055) and is prepared for `v0.5.2`.
   arm64 DEB/RPM metadata/bootstrap, keyless DEB service pending → admin
   approval → inventory → manual inventory, automatic-key DEB immediate
   enrollment with no retained key/config/arg leakage, and keyless RPM
-  pending/approval/inventory. The installer smoke checks MSI hidden
+  pending/approval/inventory; a full-pending-queue initial 429 scenario
+  verifies protected pending state/`retry_at`, service start/restart without
+  early retry, automatic Retry-After retry, approval, first inventory and no
+  duplicate identity/agent. The installer smoke checks MSI hidden
   properties/custom actions, package embedded-bootstrap placeholders, existing
   binary/DEB/RPM preseed, upgrade, `0.5.1 -> 0.5.2` update preserving
   config/credentials/`.previous`, and update negative checks. Its package API
@@ -39,7 +42,11 @@ inventory status links 055) and is prepared for `v0.5.2`.
   revoked/rejected refusal, active credential preservation, foreign-public-key
   challenge/invalid-signature/replay floods not consuming victim quota with
   legitimate registration afterwards, TCP-peer IP rate limits with spoofed
-  forwarding headers, pending queue coalescing/approve/reject and org
+  forwarding headers ignored for untrusted peers, trusted reverse-proxy
+  client IP selection (explicit `MIRV_TRUSTED_PROXIES`, right-to-left chain,
+  malformed fallback, IPv4/IPv6), bounded Retry-After/`retry_at` persistence
+  for first challenge/enroll and repeated polling 429 with the same identity
+  and terminal rejection, pending queue coalescing/approve/reject and org
   authorization, same-agent credential reissue, no duplicate agents, key-mode
   preservation and request-specific inventory result links.
   `tests/schema-smoke.sh` covers expired challenge rejection in SQL, 24h
@@ -48,7 +55,15 @@ inventory status links 055) and is prepared for `v0.5.2`.
   enforcement near 500, and valid identity quota/replay/concurrency behavior
   (`enroll_keyless` allows 240 then rejects, replay leaves attempts unchanged,
   concurrent near-limit calls accept exactly one and consume one challenge).
-  The hourly agent worker reuses `enroll_cleanup`.
+  `tests/compose-smoke.sh` runs `tests/trusted-proxy-smoke.py` after
+  recreating only the app with an explicit trusted proxy allowlist, verifying
+  different client IPs behind one proxy, one-client exhaustion not blocking
+  another, IPv4/IPv6, rightmost chain and malformed-header peer fallback, and
+  enroll failure buckets. `tests/agent-install-packages-smoke.sh` verifies a
+  real Linux keyless DEB initial enroll 429 preserves protected pending state
+  and service across restart, retries automatically after Retry-After, then
+  approves and completes the first inventory with one identity/agent and no
+  duplicates. The hourly agent worker reuses `enroll_cleanup`.
 - Pending queue pagination and existing-key UI: `tests/compose-smoke.sh`
   seeds >100 pending entries; `web/agents-smoke.mjs` processes entries beyond
   the first page in Chromium and Firefox, and verifies reusing an active key

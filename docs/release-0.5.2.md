@@ -38,13 +38,23 @@ release, not a production-readiness guarantee.
   inventory mutation capability until an administrator chooses an
   organization and approves it; rejected identities remain terminal.
   Registration is rate-limited: unauthenticated challenge creation (240 per
-  60 s per TCP peer) and invalid keyless attempts (60 per 15 min per peer) are
-  limited by the direct peer IP without trusting forwarded headers or
-  consuming a foreign identity's quota; the per-identity enrollment limit
-  (240 valid signed attempts per 15 min) is applied only after a valid Ed25519
-  signature and a fresh unused challenge, and replay consumes no identity
-  quota. Limits are sized so several agents behind one NAT/reverse proxy,
-  including pending-polling agents, continue to work. Pending entries coalesce
+  60 s per client) and invalid keyless attempts (60 per 15 min per client) are
+  limited by the client IP without consuming a foreign identity's quota. The
+  TCP peer is used by default and forwarding headers are ignored; only peers
+  explicitly listed in `MIRV_TRUSTED_PROXIES` may supply a validated
+  `X-Forwarded-For` chain, with strict IP/CIDR parsing, right-to-left trusted
+  hop handling, and safe peer fallback (other headers always ignored). The
+  per-identity enrollment limit (240 valid signed attempts per 15 min) is
+  applied only after a valid Ed25519 signature and a fresh unused challenge,
+  and replay consumes no identity quota. Limits support several agents behind
+  one NAT/trusted proxy, including pending-polling agents, while direct access
+  remains loopback/firewalled. A temporary `429 rate_limited` during first
+  keyless challenge/enrollment (or later polling) preserves protected
+  `pending-enrollment.json` with the same persistent identity and bounded
+  `retry_at` from Retry-After (1 s–5 min; invalid/missing defaults to 30 s),
+  consumes the bootstrap, starts the normal service and retries automatically
+  (including after restart); rejected/invalid configuration stays terminal.
+  Pending entries coalesce
   by identity, the 500-entry queue cap/insert is atomic under the existing
   advisory lock, and pending entries expire after 24 hours without activity
   (`last_request_at`) while approved/rejected records are retained. On
@@ -119,7 +129,8 @@ release, not a production-readiness guarantee.
   challenge preserving agent_id, revoked/rejected refusal, active credential
   preservation on replay, foreign-public-key challenge/invalid-signature
   attacks and replay flood with legitimate registration still succeeding
-  afterwards, IP rate limits with spoofed forwarding headers, pending
+  afterwards, IP rate limits with spoofed forwarding headers ignored for an
+  untrusted peer, pending
   queue/result linking tests (older snapshot, later delivery, unchanged
   content, pending/failed isolation, unlinked/other-agent samples, ACL and
   direct snapshot access), preservation of registration-key mode.
@@ -129,6 +140,19 @@ release, not a production-readiness guarantee.
   enforcement near 500 pending entries, valid identity quota enforcement
   (240 allowed, 241st rejected) with replay not consuming attempts and two
   concurrent over-limit calls accepting exactly one.
+- Trusted-proxy and retry regressions: Go tests cover strict
+  `MIRV_TRUSTED_PROXIES` parsing, peer-only default, IPv4/IPv6, trusted
+  chains, malformed headers, spoofed XFF/unused headers, first challenge/enroll
+  429 persistence, bounded Retry-After parsing, repeated polling 429,
+  restart-safe `retry_at` guard, same identity/one pending and terminal
+  rejection. `tests/compose-smoke.sh` recreates the app behind an explicit
+  trusted proxy and runs `tests/trusted-proxy-smoke.py` (client exhaustion
+  isolation, IPv4/IPv6, chain/malformed fallback, enroll failure buckets).
+  `tests/agent-install-packages-smoke.sh` adds a real Linux keyless DEB
+  scenario where a full pending queue returns 429: pending state/service and
+  retry_at survive restart, then automatic retry after Retry-After enrolls
+  one pending identity, approval and first inventory succeed without
+  duplicates.
 - `web/agents-smoke.mjs`: pending-queue paging and processing beyond the
   first 100 entries when seeded by compose smoke, existing-key reuse after
   reload with split valid/invalid/revoked/exhausted/mismatch/unbound-instance

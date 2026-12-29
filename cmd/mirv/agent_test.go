@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -388,24 +389,108 @@ func TestAgentSnapshotRejectsInvalidInput(t *testing.T) {
 	}
 }
 
-func TestAgentRemoteIPUsesTCPPeerOnly(t *testing.T) {
-	longHost := strings.Repeat("a", 200)
-	cases := []struct{ remote, want string }{
-		{"203.0.113.7:54321", "203.0.113.7"},
-		{"[2001:db8::1]:443", "2001:db8::1"},
-		{"", "unknown"},
-		{longHost + ":1", longHost[:128]},
+func TestTrustedProxyConfiguration(t *testing.T) {
+	valid, err := parseTrustedProxies(" 192.0.2.10 , 10.0.0.0/8, 2001:db8:1::/48, ::ffff:198.51.100.0/120 ")
+	if err != nil || len(valid) != 4 {
+		t.Fatalf("valid trusted proxies rejected: %v %v", valid, err)
+	}
+	if !agentAddrTrusted(mustAddr(t, "192.0.2.10"), valid) ||
+		!agentAddrTrusted(mustAddr(t, "10.255.1.2"), valid) ||
+		!agentAddrTrusted(mustAddr(t, "2001:db8:1::99"), valid) ||
+		!agentAddrTrusted(mustAddr(t, "198.51.100.7"), valid) ||
+		agentAddrTrusted(mustAddr(t, "192.0.2.11"), valid) {
+		t.Fatalf("unexpected trusted proxy membership: %v", valid)
+	}
+	if empty, err := parseTrustedProxies("  "); err != nil || len(empty) != 0 {
+		t.Fatalf("empty trusted proxy config = %v, %v", empty, err)
+	}
+	for _, raw := range []string{
+		"192.0.2.10,", ",192.0.2.10", "192.0.2.10,,10.0.0.1", "10.0.0.0/0", "::/0",
+		"0.0.0.0", "::", "224.0.0.1", "ff02::1", "fe80::1%eth0", "localhost",
+		"10.0.0.0/33", "2001:db8::/129", "10.0.0.1/abc", strings.Repeat("1", 65),
+		strings.TrimSuffix(strings.Repeat("10.0.0.1,", 65), ","),
+	} {
+		if _, err := parseTrustedProxies(raw); err == nil {
+			t.Fatalf("invalid trusted proxy config accepted: %q", raw)
+		}
+	}
+}
+
+func mustAddr(t *testing.T, value string) netip.Addr {
+	t.Helper()
+	addr, err := netip.ParseAddr(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return addr
+}
+
+func TestAgentRemoteIPTrustSelection(t *testing.T) {
+	trusted := mustTrustedProxies(t, "10.0.0.0/8, 192.0.2.10, 2001:db8:1::/48")
+	manyTrusted := "10.0.0.1"
+	for i := 0; i < 33; i++ {
+		manyTrusted += ", 10.0.0.1"
+	}
+	cases := []struct {
+		name    string
+		remote  string
+		headers map[string][]string
+		want    string
+	}{
+		{"direct IPv4", "203.0.113.7:54321", nil, "203.0.113.7"},
+		{"direct IPv6", "[2001:db8:2::7]:443", nil, "2001:db8:2::7"},
+		{"invalid peer", "", nil, "unknown"},
+		{"long invalid peer", strings.Repeat("a", 200) + ":1", nil, "unknown"},
+		{"trusted IPv4 single", "10.1.2.3:44321", map[string][]string{"X-Forwarded-For": {"203.0.113.7"}}, "203.0.113.7"},
+		{"trusted exact single", "192.0.2.10:1234", map[string][]string{"X-Forwarded-For": {"203.0.113.8"}}, "203.0.113.8"},
+		{"trusted chain", "10.1.2.3:44321", map[string][]string{"X-Forwarded-For": {"203.0.113.7, 10.0.0.2"}}, "203.0.113.7"},
+		{"spoofed left ignored", "10.1.2.3:44321", map[string][]string{"X-Forwarded-For": {"198.51.100.99, 203.0.113.7"}}, "203.0.113.7"},
+		{"multiple lines", "10.1.2.3:44321", map[string][]string{"X-Forwarded-For": {"203.0.113.7, 10.0.0.2", "10.0.0.3"}}, "203.0.113.7"},
+		{"IPv6 trusted peer", "[2001:db8:1::5]:1234", map[string][]string{"X-Forwarded-For": {"2001:db8:2::7"}}, "2001:db8:2::7"},
+		{"IPv6 chain", "[2001:db8:1::5]:1234", map[string][]string{"X-Forwarded-For": {"2001:db8:2::7, 2001:db8:1::9"}}, "2001:db8:2::7"},
+		{"mapped peer unmapped", "[::ffff:10.1.2.3]:1234", map[string][]string{"X-Forwarded-For": {"::ffff:203.0.113.7"}}, "203.0.113.7"},
+		{"malformed fallback", "10.1.2.3:44321", map[string][]string{"X-Forwarded-For": {"garbage"}}, "10.1.2.3"},
+		{"malformed right fallback", "10.1.2.3:44321", map[string][]string{"X-Forwarded-For": {"203.0.113.7, garbage"}}, "10.1.2.3"},
+		{"malformed left ignored", "10.1.2.3:44321", map[string][]string{"X-Forwarded-For": {"garbage, 203.0.113.7"}}, "203.0.113.7"},
+		{"empty token fallback", "10.1.2.3:44321", map[string][]string{"X-Forwarded-For": {"203.0.113.7,"}}, "10.1.2.3"},
+		{"port in header fallback", "10.1.2.3:44321", map[string][]string{"X-Forwarded-For": {"203.0.113.7:80"}}, "10.1.2.3"},
+		{"bracketed IPv6 fallback", "10.1.2.3:44321", map[string][]string{"X-Forwarded-For": {"[2001:db8:2::7]"}}, "10.1.2.3"},
+		{"oversized token fallback", "10.1.2.3:44321", map[string][]string{"X-Forwarded-For": {strings.Repeat("1", 65)}}, "10.1.2.3"},
+		{"all trusted fallback", "10.1.2.3:44321", map[string][]string{"X-Forwarded-For": {"10.0.0.2, 10.0.0.3"}}, "10.1.2.3"},
+		{"too many tokens fallback", "10.1.2.3:44321", map[string][]string{"X-Forwarded-For": {manyTrusted}}, "10.1.2.3"},
+		{"x-real-ip ignored", "10.1.2.3:44321", map[string][]string{"X-Real-IP": {"203.0.113.7"}, "Forwarded": {"for=203.0.113.8"}}, "10.1.2.3"},
+		{"untrusted peer ignores headers", "198.51.100.5:44321", map[string][]string{"X-Forwarded-For": {"203.0.113.7"}, "X-Real-IP": {"203.0.113.8"}}, "198.51.100.5"},
+		{"untrusted peer cannot spoof trusted", "198.51.100.5:44321", map[string][]string{"X-Forwarded-For": {"10.0.0.2"}}, "198.51.100.5"},
 	}
 	for _, c := range cases {
 		req := httptest.NewRequest("POST", "https://mirv.example/api/v1/mirv-agent/enroll/challenge", nil)
 		req.RemoteAddr = c.remote
-		req.Header.Set("X-Forwarded-For", "198.51.100.9")
-		req.Header.Set("X-Real-IP", "198.51.100.10")
-		req.Header.Set("Forwarded", "for=198.51.100.11")
-		if got := agentRemoteIP(req); got != c.want {
-			t.Fatalf("agentRemoteIP(%q)=%q want %q", c.remote, got, c.want)
+		for name, values := range c.headers {
+			for _, value := range values {
+				req.Header.Add(name, value)
+			}
+		}
+		s := &identity{trustedProxies: trusted}
+		if got := s.agentRemoteIP(req); got != c.want {
+			t.Fatalf("%s: agentRemoteIP(%q)=%q want %q", c.name, c.remote, got, c.want)
 		}
 	}
+	// Default configuration never trusts forwarding headers.
+	req := httptest.NewRequest("POST", "https://mirv.example/api/v1/mirv-agent/enroll/challenge", nil)
+	req.RemoteAddr = "10.1.2.3:44321"
+	req.Header.Set("X-Forwarded-For", "203.0.113.7")
+	if got := (&identity{}).agentRemoteIP(req); got != "10.1.2.3" {
+		t.Fatalf("default peer trust failed: %q", got)
+	}
+}
+
+func mustTrustedProxies(t *testing.T, raw string) trustedProxySet {
+	t.Helper()
+	trusted, err := parseTrustedProxies(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return trusted
 }
 
 func TestAgentHTTPGuards(t *testing.T) {

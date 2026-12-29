@@ -76,6 +76,7 @@ type PendingState struct {
 	SchemaVersion int    `json:"schema_version"`
 	ServerURL     string `json:"server_url"`
 	QueuePath     string `json:"queue_path"`
+	RetryAt       string `json:"retry_at,omitempty"`
 }
 
 // Activate consumes one enrollment bootstrap, posts the strict enrollment

@@ -134,6 +134,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	identity.trustedProxies, err = parseTrustedProxies(os.Getenv("MIRV_TRUSTED_PROXIES"))
+	if err != nil {
+		return errors.New("invalid MIRV_TRUSTED_PROXIES")
+	}
 	if err = identity.syncEmbeddedArtifacts(ctx); err != nil {
 		return errors.New("could not synchronize embedded agent artifacts")
 	}

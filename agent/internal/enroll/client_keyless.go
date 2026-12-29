@@ -13,6 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/mirivlad/MIRV/agent/internal/atomicfile"
@@ -24,6 +26,45 @@ import (
 type pendingResponse struct {
 	Status     string `json:"status"`
 	RetryAfter *int   `json:"retry_after,omitempty"`
+}
+
+const (
+	defaultRetryAfter = 30 * time.Second
+	minRetryAfter     = time.Second
+	maxRetryAfter     = 5 * time.Minute
+)
+
+// RetryAfterError marks a temporary enrollment failure (HTTP 429) that keeps
+// the protected pending state and is retried by the normal pending loop.
+type RetryAfterError struct {
+	RetryAfter time.Duration
+}
+
+func (e *RetryAfterError) Error() string { return "enrollment rate limited" }
+func (e *RetryAfterError) Unwrap() error { return ErrPendingApproval }
+
+func parseRetryAfter(value string) time.Duration {
+	value = strings.TrimSpace(value)
+	if value == "" || len(value) > 10 {
+		return defaultRetryAfter
+	}
+	for _, char := range value {
+		if char < '0' || char > '9' {
+			return defaultRetryAfter
+		}
+	}
+	seconds, err := strconv.ParseUint(value, 10, 64)
+	if err != nil {
+		return defaultRetryAfter
+	}
+	if seconds > uint64(maxRetryAfter/time.Second) {
+		return maxRetryAfter
+	}
+	delay := time.Duration(seconds) * time.Second
+	if delay < minRetryAfter {
+		delay = minRetryAfter
+	}
+	return delay
 }
 
 // ResumeRequest continues a keyless enrollment that is waiting for approval.
@@ -92,8 +133,11 @@ func fetchKeylessChallenge(ctx context.Context, provided *http.Client, baseURL, 
 		return "", errors.New("enrollment challenge failed")
 	}
 	defer response.Body.Close()
-	responseBody, err := readLimited(response.Body, maxResponseBytes)
-	if err != nil || response.StatusCode != http.StatusOK {
+	responseBody, readErr := readLimited(response.Body, maxResponseBytes)
+	if response.StatusCode == http.StatusTooManyRequests {
+		return "", &RetryAfterError{RetryAfter: parseRetryAfter(response.Header.Get("Retry-After"))}
+	}
+	if readErr != nil || response.StatusCode != http.StatusOK {
 		return "", errors.New("enrollment challenge rejected")
 	}
 	var result struct {
@@ -109,32 +153,36 @@ func fetchKeylessChallenge(ctx context.Context, provided *http.Client, baseURL, 
 	return result.Challenge, nil
 }
 
-func postEnrollment(ctx context.Context, provided *http.Client, baseURL string, request protocol.EnrollRequest) (int, []byte, error) {
+func postEnrollment(ctx context.Context, provided *http.Client, baseURL string, request protocol.EnrollRequest) (int, []byte, time.Duration, error) {
 	body, err := json.Marshal(request)
 	if err != nil {
-		return 0, nil, errors.New("enrollment request failed")
+		return 0, nil, 0, errors.New("enrollment request failed")
 	}
 	httpClient, err := enrollmentClient(provided)
 	if err != nil {
-		return 0, nil, errors.New("enrollment request failed")
+		return 0, nil, 0, errors.New("enrollment request failed")
 	}
 	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/v1/mirv-agent/enroll", bytes.NewReader(body))
 	if err != nil {
-		return 0, nil, errors.New("enrollment request failed")
+		return 0, nil, 0, errors.New("enrollment request failed")
 	}
 	httpRequest.Header.Set("Accept", "application/json")
 	httpRequest.Header.Set("Content-Type", "application/json")
 	httpRequest.Header.Set("User-Agent", "mirv-agent/"+safeVersion(request.AgentVersion))
 	response, err := httpClient.Do(httpRequest)
 	if err != nil {
-		return 0, nil, errors.New("enrollment request failed")
+		return 0, nil, 0, errors.New("enrollment request failed")
 	}
 	defer response.Body.Close()
 	responseBody, err := readLimited(response.Body, maxResponseBytes)
 	if err != nil {
-		return 0, nil, errors.New("enrollment response rejected")
+		return 0, nil, 0, errors.New("enrollment response rejected")
 	}
-	return response.StatusCode, responseBody, nil
+	var retryAfter time.Duration
+	if response.StatusCode == http.StatusTooManyRequests {
+		retryAfter = parseRetryAfter(response.Header.Get("Retry-After"))
+	}
+	return response.StatusCode, responseBody, retryAfter, nil
 }
 
 func enrollmentRejected(body []byte) bool {
@@ -202,6 +250,13 @@ func readPendingState(configPath string) (PendingState, error) {
 	if decodeStrict(contents, &state) != nil || state.SchemaVersion != 1 {
 		return PendingState{}, errors.New("pending enrollment unavailable")
 	}
+	if state.RetryAt != "" {
+		retryAt, err := time.Parse(time.RFC3339Nano, state.RetryAt)
+		if err != nil {
+			return PendingState{}, errors.New("pending enrollment unavailable")
+		}
+		state.RetryAt = retryAt.UTC().Format(time.RFC3339Nano)
+	}
 	normalized, err := config.NormalizeServerURL(state.ServerURL)
 	if err != nil {
 		return PendingState{}, errors.New("pending enrollment unavailable")
@@ -211,6 +266,45 @@ func readPendingState(configPath string) (PendingState, error) {
 		state.QueuePath = paths.DefaultQueuePath()
 	}
 	return state, nil
+}
+
+func savePendingEnrollment(outputConfig, queuePath, baseURL, bootstrapPath string, retryAfter time.Duration) error {
+	state := PendingState{SchemaVersion: 1, ServerURL: baseURL, QueuePath: queuePath}
+	if retryAfter > 0 {
+		state.RetryAt = time.Now().Add(retryAfter).UTC().Format(time.RFC3339Nano)
+	}
+	if err := writePendingState(outputConfig, state); err != nil {
+		return err
+	}
+	if bootstrapPath != "" {
+		if err := os.Remove(bootstrapPath); err != nil && !os.IsNotExist(err) {
+			return errors.New("enrollment bootstrap removal failed")
+		}
+	}
+	return nil
+}
+
+func savePendingRetryAt(configPath string, pending PendingState, retryAfter time.Duration) error {
+	pending.RetryAt = time.Now().Add(retryAfter).UTC().Format(time.RFC3339Nano)
+	return writePendingState(configPath, pending)
+}
+
+func pendingRetryWait(pending PendingState) (time.Duration, bool) {
+	if pending.RetryAt == "" {
+		return 0, false
+	}
+	retryAt, err := time.Parse(time.RFC3339Nano, pending.RetryAt)
+	if err != nil {
+		return 0, false
+	}
+	remaining := time.Until(retryAt)
+	if remaining > maxRetryAfter {
+		remaining = maxRetryAfter
+	}
+	if remaining > 0 {
+		return remaining, true
+	}
+	return 0, false
 }
 
 func activateKeyless(ctx context.Context, request Request, baseURL string, bootstrap Bootstrap, outputConfig, hostname, version string) error {
@@ -224,13 +318,20 @@ func activateKeyless(ctx context.Context, request Request, baseURL string, boots
 	}
 	challenge, err := fetchKeylessChallenge(ctx, request.HTTPClient, baseURL, publicText, version)
 	if err != nil {
+		var retryErr *RetryAfterError
+		if errors.As(err, &retryErr) {
+			if saveErr := savePendingEnrollment(outputConfig, queuePath, baseURL, request.BootstrapPath, retryErr.RetryAfter); saveErr != nil {
+				return saveErr
+			}
+			return retryErr
+		}
 		return err
 	}
 	enrollmentRequest, err := signedKeylessRequest(privateKey, publicText, baseURL, challenge, hostname, bootstrap.OS, bootstrap.Arch, version)
 	if err != nil {
 		return err
 	}
-	status, body, err := postEnrollment(ctx, request.HTTPClient, baseURL, enrollmentRequest)
+	status, body, retryAfter, err := postEnrollment(ctx, request.HTTPClient, baseURL, enrollmentRequest)
 	if err != nil {
 		return err
 	}
@@ -254,13 +355,15 @@ func activateKeyless(ctx context.Context, request Request, baseURL string, boots
 			(pending.RetryAfter != nil && (*pending.RetryAfter < 1 || *pending.RetryAfter > 3600)) {
 			return errors.New("enrollment configuration rejected")
 		}
-		if err := writePendingState(outputConfig, PendingState{SchemaVersion: 1, ServerURL: baseURL, QueuePath: queuePath}); err != nil {
+		if err := savePendingEnrollment(outputConfig, queuePath, baseURL, request.BootstrapPath, 0); err != nil {
 			return err
 		}
-		if err := os.Remove(request.BootstrapPath); err != nil && !os.IsNotExist(err) {
-			return errors.New("enrollment bootstrap removal failed")
-		}
 		return ErrPendingApproval
+	case http.StatusTooManyRequests:
+		if err := savePendingEnrollment(outputConfig, queuePath, baseURL, request.BootstrapPath, retryAfter); err != nil {
+			return err
+		}
+		return &RetryAfterError{RetryAfter: retryAfter}
 	case http.StatusForbidden:
 		if enrollmentRejected(body) {
 			return ErrEnrollmentRejected
@@ -293,15 +396,25 @@ func Resume(ctx context.Context, request ResumeRequest) error {
 	if version == "" {
 		version = "dev"
 	}
+	if delay, wait := pendingRetryWait(pending); wait {
+		return &RetryAfterError{RetryAfter: delay}
+	}
 	challenge, err := fetchKeylessChallenge(ctx, request.HTTPClient, pending.ServerURL, publicText, version)
 	if err != nil {
+		var retryErr *RetryAfterError
+		if errors.As(err, &retryErr) {
+			if saveErr := savePendingRetryAt(request.ConfigPath, pending, retryErr.RetryAfter); saveErr != nil {
+				return saveErr
+			}
+			return retryErr
+		}
 		return err
 	}
 	enrollmentRequest, err := signedKeylessRequest(privateKey, publicText, pending.ServerURL, challenge, hostname, runtime.GOOS, runtime.GOARCH, version)
 	if err != nil {
 		return err
 	}
-	status, body, err := postEnrollment(ctx, request.HTTPClient, pending.ServerURL, enrollmentRequest)
+	status, body, retryAfter, err := postEnrollment(ctx, request.HTTPClient, pending.ServerURL, enrollmentRequest)
 	if err != nil {
 		return err
 	}
@@ -329,6 +442,11 @@ func Resume(ctx context.Context, request ResumeRequest) error {
 			return errors.New("enrollment configuration rejected")
 		}
 		return ErrPendingApproval
+	case http.StatusTooManyRequests:
+		if err := savePendingRetryAt(request.ConfigPath, pending, retryAfter); err != nil {
+			return err
+		}
+		return &RetryAfterError{RetryAfter: retryAfter}
 	case http.StatusForbidden:
 		if enrollmentRejected(body) {
 			return ErrEnrollmentRejected

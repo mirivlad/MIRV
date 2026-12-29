@@ -154,7 +154,7 @@ func resetAgentArtifactsForTest(root fs.FS) {
 }
 
 func (s *identity) agentPublicRateLimit(w http.ResponseWriter, r *http.Request, kind string) bool {
-	bucket := agentRemoteIP(r) + ":" + kind
+	bucket := s.agentRemoteIP(r) + ":" + kind
 	if len(bucket) > 200 {
 		bucket = bucket[:200]
 	}

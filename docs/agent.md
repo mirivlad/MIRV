@@ -207,14 +207,17 @@ Content-Type: application/json
 ```
 Response `200` `{"challenge":"base64url raw 32-byte random","expires_at":"RFC3339"}`.
 The challenge is stored only as a hash with its identity digest, origin and
-expiry. Challenge creation is rate-limited by the TCP peer IP address only
-(240 challenges per 60 seconds per peer), never by the supplied public key;
-client-supplied forwarding headers such as `X-Forwarded-For`, `X-Real-IP` and
-`Forwarded` are ignored, so a third party cannot exhaust another identity's
-quota. Because the peer address may be a shared NAT or reverse-proxy address,
-the burst limit supports several agents behind one NAT (including pending
-agents polling every 10 seconds), while still bounding unauthenticated
-challenge floods. The agent then sends:
+expiry. Challenge creation is rate-limited by client IP (240 challenges per
+60 seconds per client), never by the supplied public key. The client IP is
+the direct TCP peer (`RemoteAddr`) by default and forwarding headers are
+ignored. When `MIRV_TRUSTED_PROXIES` explicitly lists trusted reverse-proxy
+IPs/CIDRs, only a TCP peer in that list may supply `X-Forwarded-For`; the
+server walks it right-to-left through trusted hops and accepts the first
+untrusted valid address. Missing, malformed or fully trusted chains safely
+fall back to the TCP peer, and `X-Real-IP`/`Forwarded` are always ignored.
+Several agents behind one NAT or trusted proxy therefore keep independent
+client buckets, while unauthenticated challenge floods stay bounded. The
+agent then sends:
 ```json
 {
   "schema_version": 1,
@@ -254,18 +257,27 @@ revoked), without creating duplicate agents or rows. Response `202`
 `{"status":"pending","retry_after":30}` means the registration is waiting;
 the agent stores protected `pending-enrollment.json`, runs the pending
 enrollment loop with the same identity (no config/credential/data access
-until approval) and coalesces repeated polls. Approved/rejected decisions are
-permanent; rejected identities return `403 enrollment_rejected` on every new
-challenge and are never revived. Pending entries without activity for 24
+until approval) and coalesces repeated polls. A temporary `429 rate_limited`
+on challenge or enrollment (including later polls) is also preserved as
+pending state with `retry_at` derived from `Retry-After` (1 s to 5 min
+bounds; malformed/missing values default to 30 s); the bootstrap is consumed,
+the existing service starts/enables and retries after that delay, and the
+stored delay survives service restart. Terminal `403 enrollment_rejected`
+and invalid configuration responses remain immediate errors, not deferred
+retries. Approved/rejected decisions are permanent; rejected identities
+return `403 enrollment_rejected` on every new challenge and are never
+revived. Pending entries without activity for 24
 hours (`last_request_at`) are cleaned in bounded batches by the hourly worker
 and on queue/registration access, freeing the atomic 500-entry pending queue
 cap; an expired identity can register again as a new pending entry.
-Rate-limit IP keys come from the direct TCP peer (`RemoteAddr`). Where the
-app is published behind a TLS reverse proxy, all agent requests share the
-proxy address; the limits above accommodate multiple agents behind one NAT or
-proxy, and deployments that need per-client edge enforcement should apply it
-at the trusted proxy. Never trust client-supplied forwarding headers for these
-buckets.
+Rate-limit IP keys use the direct TCP peer (`RemoteAddr`) unless that peer is
+explicitly listed in `MIRV_TRUSTED_PROXIES` (comma-separated IPs/CIDRs,
+strictly validated at startup; empty by default). Only then is
+`X-Forwarded-For` parsed right-to-left through trusted hops; malformed or
+missing chains fall back to the peer, and other forwarding headers are always
+ignored. Keep the app port blocked from direct access (Compose defaults to
+loopback) and configure the exact proxy address/CIDR; see
+`docs/deployment.md` for Nginx, Compose and Portainer examples.
 
 Administrators list `/api/v1/agents/enrollments` with offset pagination (100
 per page), choose an organization and approve or reject; approval creates the

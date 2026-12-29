@@ -342,3 +342,24 @@ func TestEnrollCommittedWarningIsSafeAndNonZero(t *testing.T) {
 		t.Fatalf("pre-commit enroll code=%d stderr=%q", code, stderr)
 	}
 }
+
+func TestEnrollmentRetryDelayAndDeferredCLI(t *testing.T) {
+	if got := enrollmentRetryDelay(&enroll.RetryAfterError{RetryAfter: 42 * time.Second}); got != 42*time.Second {
+		t.Fatalf("retry delay = %v", got)
+	}
+	if got := enrollmentRetryDelay(enroll.ErrPendingApproval); got != 10*time.Second {
+		t.Fatalf("pending delay = %v", got)
+	}
+	if got := enrollmentRetryDelay(errors.New("other")); got != 10*time.Second {
+		t.Fatalf("fallback delay = %v", got)
+	}
+	original := activateEnrollment
+	defer func() { activateEnrollment = original }()
+	activateEnrollment = func(context.Context, enroll.Request) error {
+		return &enroll.RetryAfterError{RetryAfter: time.Second}
+	}
+	code, _, stderr := runCLI("enroll", "--config", "/tmp/enroll.json", "--output-config", "/tmp/config.json")
+	if code != exitPending || !strings.Contains(stderr, "pending administrator approval") || strings.Contains(stderr, "failed") {
+		t.Fatalf("deferred enroll code=%d stderr=%q", code, stderr)
+	}
+}

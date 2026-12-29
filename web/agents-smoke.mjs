@@ -135,6 +135,7 @@ try{
  // Install screen shows ready package download links and extra shell/PowerShell commands.
  await p.locator('#agent-key-goto-install').click();
  await p.locator('main h1').filter({hasText:'Установка'}).waitFor();
+ await p.locator('#agent-install-extra').waitFor();
  assert.equal(await p.locator('main').getByText('manifest.json').count(),0);
  assert.equal(await p.locator('main').getByText('SHA-256').count(),0);
  assert.equal(await p.locator('#agent-install-extra').count(),1);

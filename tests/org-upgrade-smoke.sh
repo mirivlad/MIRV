@@ -10,6 +10,7 @@ if [[ "$old" == *:v0.3.0-rc.1 ]]; then old_schema=19; fi
 if [[ "$old" == *:v0.3.0 ]]; then old_schema=24; fi
 if [[ "$old" == *:v0.4.0-rc.2 ]]; then old_schema=34; fi
 if [[ "$old" == *:v0.5.0 ]]; then old_schema=51; fi
+if [[ "$old" == *:v0.5.1 ]]; then old_schema=53; fi
 if [[ "$old" == *:v0.1.0-alpha.2 ]]; then old_schema=3; fi
 new="${MIRV_TEST_IMAGE:-mirv:foundation-smoke}"
 export MIRV_IMAGE="$old"
@@ -104,7 +105,7 @@ fi
 export MIRV_IMAGE="$new"
 # Changing the image recreates app and migrate, while preserving the database.
 "${dc[@]}" up --no-build --pull never -d --wait --wait-timeout 120
-test "$(sql -c 'SELECT max(version) FROM public.mirv_schema_migrations')" = 53
+test "$(sql -c 'SELECT max(version) FROM public.mirv_schema_migrations')" = 55
 test "$(sql -c "SELECT count(*) FROM mirv.organizations WHERE name='Duplicate' AND archived_at IS NULL")" = 2
 test "$(sql -c 'SELECT count(*) FROM mirv.memberships')" = 2
 test "$(sql -c 'SELECT count(*) FROM mirv.audit_events')" = 2
@@ -149,7 +150,7 @@ curl -fsS "$MIRV_PUBLIC_ORIGIN/readyz" >/dev/null
 echo "PASS: actual $old upgrade preserves legacy duplicates, identifiers, memberships and audit"
 if [[ "$old_schema" -ge 51 ]]; then
   "${dc[@]}" run --rm --no-deps migrate >/dev/null
-  test "$(sql -c 'SELECT max(version) FROM public.mirv_schema_migrations')" = 53
+  test "$(sql -c 'SELECT max(version) FROM public.mirv_schema_migrations')" = 55
   test "$(sql -c 'SELECT count(*) FROM mirv_inv.assets')" = 2
   "${dc[@]}" restart app >/dev/null
   for _ in $(seq 1 30); do
@@ -195,7 +196,7 @@ assert attrs[0]['filename'] == 'upgrade.txt', attrs
 attachment = call('get_attachment', {'id': attrs[0]['id']})
 assert base64.b64decode(attachment['content_base64']) == b'upgrade attachment bytes', attachment
 PY
-  echo 'PASS: v0.5.0 upgrade preserves Inventory/stock/Runbooks attachments/agent data, repeated migration and MCP reads'
+  echo "PASS: $old upgrade preserves Inventory/stock/Runbooks attachments/agent data, repeated migration and MCP reads"
 fi
 if [[ "$old" == *:v0.4.0-rc.2 ]]; then
   # Forward-only schema: the supported rollback is restoring the pre-upgrade

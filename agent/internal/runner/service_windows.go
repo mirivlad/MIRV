@@ -12,28 +12,34 @@ import (
 	"github.com/mirivlad/MIRV/agent/internal/update"
 )
 
+// RunServiceFunc enters SCM hosting when invoked as a Windows service; a
+// command-line invocation runs the supplied loop in the foreground.
+func RunServiceFunc(ctx context.Context, run func(context.Context) error) error {
+	isService, err := svc.IsWindowsService()
+	if err != nil || !isService {
+		return run(ctx)
+	}
+	return svc.Run(paths.WindowsService, serviceFuncHandler{parent: ctx, run: run})
+}
+
 // RunService enters SCM hosting when invoked as a Windows service; command-line
 // use remains foreground to keep installer checks deterministic.
 func RunService(ctx context.Context, runner *Runner) error {
-	isService, err := svc.IsWindowsService()
-	if err != nil || !isService {
-		return runner.Run(ctx)
-	}
-	return svc.Run(paths.WindowsService, serviceHandler{parent: ctx, runner: runner})
+	return RunServiceFunc(ctx, runner.Run)
 }
 
-type serviceHandler struct {
+type serviceFuncHandler struct {
 	parent context.Context
-	runner *Runner
+	run    func(context.Context) error
 }
 
-func (handler serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, statuses chan<- svc.Status) (bool, uint32) {
+func (handler serviceFuncHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, statuses chan<- svc.Status) (bool, uint32) {
 	statuses <- svc.Status{State: svc.StartPending}
 	ctx, cancel := context.WithCancel(handler.parent)
 	defer cancel()
 	statuses <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
 	done := make(chan error, 1)
-	go func() { done <- handler.runner.Run(ctx) }()
+	go func() { done <- handler.run(ctx) }()
 	for {
 		select {
 		case request := <-requests:

@@ -9,11 +9,11 @@ export type AssetKind=typeof assetKinds[number];
 export type AssetAllocation=typeof assetAllocations[number];
 export type InventoryRoute={asset:string;kind:AssetKind|'';allocation:AssetAllocation|'';query:string;offset:number;history:boolean;historyOffset:number;materials?:boolean;material?:string;materialView?:'lots'|'history';low?:boolean};
 export const emptyInventory=():InventoryRoute=>({asset:'',kind:'',allocation:'',query:'',offset:0,history:false,historyOffset:0});
-export type Route={page:Page;scope:string;archive:boolean;kind:DirectoryKind;runbook:RunbookRoute;inventory:InventoryRoute;agentId:string};
+export type Route={page:Page;scope:string;archive:boolean;kind:DirectoryKind;runbook:RunbookRoute;inventory:InventoryRoute;agentId:string;discoveredId:string};
 const pages:Page[]=['overview','organizations','settings','runbooks','accounts','directory','vault','inventory','stock','agents','agent','agent-keys','agent-install','agent-schedules','agent-requests','agent-import','agent-discovered'];
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 export const emptyRunbook=():RunbookRoute=>({screen:'catalog',collection:'',document:'',archive:false,query:'',collectionOffset:0,offset:0});
-export const pageRoute=(page:Page,scope='all',agentId=''):Route=>({page,scope,archive:false,kind:'staff',runbook:emptyRunbook(),inventory:emptyInventory(),agentId});
+export const pageRoute=(page:Page,scope='all',agentId=''):Route=>({page,scope,archive:false,kind:'staff',runbook:emptyRunbook(),inventory:emptyInventory(),agentId,discoveredId:''});
 function id(value:string|null){return value&&uuid.test(value)?value:''}
 function offset(value:string|null){const n=Number(value);return Number.isSafeInteger(n)&&n>=0&&n<=100000&&n%100===0?n:0}
 export function parseRoute(hash:string):Route{
@@ -28,6 +28,7 @@ export function parseRoute(hash:string):Route{
   if(agentId)result.agentId=agentId;
   else{page='agents';return pageRoute('agents','all')}
  }
+ if(page==='agent-discovered')result.discoveredId=id(p.get('id'));
  if(page==='organizations'||page==='directory'){result.archive=p.get('archive')==='1';const kind=p.get('kind');if(kind==='department'||kind==='location')result.kind=kind}
  if(page==='inventory'||page==='stock'){
   const asset=id(p.get('asset')),k=p.get('type') as AssetKind,a=p.get('allocation') as AssetAllocation;
@@ -45,6 +46,7 @@ export function routeHash(route:Route){
  const params=new URLSearchParams();
  if(['organizations','directory','runbooks','vault','inventory','stock'].includes(route.page)&&route.scope!=='all')params.set('scope',route.scope);
  if(route.page==='agent'&&route.agentId)params.set('id',route.agentId);
+ if(route.page==='agent-discovered'&&route.discoveredId)params.set('id',route.discoveredId);
  if(['organizations','directory','inventory','stock'].includes(route.page)&&route.archive)params.set('archive','1');
  if(route.page==='directory'&&route.kind!=='staff')params.set('kind',route.kind);
  if(route.page==='inventory'||route.page==='stock'){

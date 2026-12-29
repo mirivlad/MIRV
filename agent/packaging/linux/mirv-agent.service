@@ -3,7 +3,6 @@ Description=MIRV Agent
 Documentation=https://github.com/mirivlad/MIRV
 After=network-online.target
 Wants=network-online.target
-ConditionPathExists=/etc/mirv-agent/config.json
 
 [Service]
 Type=simple

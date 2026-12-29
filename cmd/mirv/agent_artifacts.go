@@ -195,6 +195,8 @@ func (s *identity) registerAgentArtifacts(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/mirv-agent/artifacts/install.sh", s.agentArtifactInstallScript("install.sh", "text/x-shellscript; charset=utf-8"))
 	mux.HandleFunc("GET /api/v1/mirv-agent/artifacts/install.ps1", s.agentArtifactInstallScript("install.ps1", "text/plain; charset=utf-8"))
 	mux.HandleFunc("GET /api/v1/mirv-agent/artifacts/{version}/{artifact}", s.agentPublicArtifact)
+	mux.HandleFunc("GET /api/v1/mirv-agent/install-options", s.agentInstallOptions)
+	mux.HandleFunc("GET /api/v1/mirv-agent/install-packages/{variant}", s.agentPublicInstallPackage)
 }
 
 func (s *identity) agentArtifactManifest(w http.ResponseWriter, r *http.Request) {

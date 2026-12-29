@@ -1,10 +1,11 @@
-import json, os, sys, urllib.request, urllib.error, http.cookiejar, copy, uuid, base64, gzip, time
+import json, os, sys, urllib.request, urllib.error, http.cookiejar, copy, uuid, base64, gzip, time, subprocess, tempfile, hashlib
 from datetime import datetime
 
 BASE=os.environ["MIRV_TEST_BASE"]
 ORIGIN=os.environ["MIRV_PUBLIC_ORIGIN"]
 ADMIN_PW=os.environ["MIRV_TEST_ADMIN_PASSWORD"]
 SUF=uuid.uuid4().hex[:8]
+ap="/api/v1/mirv-agent"
 
 def new_client():
     jar=http.cookiejar.CookieJar()
@@ -148,8 +149,82 @@ kexp=admin("/agents/registration-keys",200,"POST",{"scope":"org","org_id":orgA,"
 expect("/api/v1/mirv-agent/enroll",401,"POST",enroll_payload(kexp["secret"],org=orgA),headers={"Content-Type":"application/json"},opener=agentop,error="invalid_registration_key")
 print("keys ok")
 
+# Keyless registration: pending approval queue, persistent identity and no duplicates.
+def keyless_identity():
+    directory=tempfile.mkdtemp(prefix="mirv-keyless-")
+    key=os.path.join(directory,"key.pem")
+    subprocess.run(["openssl","genpkey","-algorithm","ED25519","-out",key],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    der=subprocess.check_output(["openssl","pkey","-in",key,"-pubout","-outform","DER"],stderr=subprocess.DEVNULL)
+    pub=der[-32:]
+    return directory,key,pub,base64.urlsafe_b64encode(pub).decode().rstrip("=")
+def keyless_payload(identity, host, org=None, nonce=None):
+    directory,key,pub,pub_text=identity
+    nonce=nonce or ("nonce"+uuid.uuid4().hex)
+    msg=("mirv-agent-enroll-v1\n"+ORIGIN+"\n"+nonce+"\n"+host+"\nlinux\namd64\n1.0.0\n"+pub_text).encode()
+    mpath=os.path.join(directory,"msg")
+    spath=os.path.join(directory,"sig")
+    open(mpath,"wb").write(msg)
+    subprocess.run(["openssl","pkeyutl","-sign","-inkey",key,"-rawin","-in",mpath,"-out",spath],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    sig=base64.urlsafe_b64encode(open(spath,"rb").read()).decode().rstrip("=")
+    return {"schema_version":1,"binding":{"org_id":org,"department_id":None,"location_id":None},
+      "hostname":host,"os":"linux","arch":"amd64","agent_version":"1.0.0",
+      "capabilities":["snapshot_v1","offline_collect","self_update_v1"],"nonce":nonce,
+      "identity":{"algorithm":"ed25519","public_key":pub_text,"signature":sig}}
+kl1=keyless_identity(); host_kl1="keyless-"+SUF
+p1=expect(ap+"/enroll",202,"POST",keyless_payload(kl1,host_kl1),headers={"Content-Type":"application/json"},opener=agentop)
+assert p1.get("status")=="pending" and "credential" not in p1
+# Repeated polling with the same identity does not create a second pending row.
+expect(ap+"/enroll",202,"POST",keyless_payload(kl1,host_kl1),headers={"Content-Type":"application/json"},opener=agentop)
+# Invalid proof of possession and keyless bindings are rejected.
+bad=keyless_payload(kl1,host_kl1); bad["identity"]["signature"]="A"*86
+expect(ap+"/enroll",401,"POST",bad,headers={"Content-Type":"application/json"},opener=agentop,error="invalid_enrollment_signature")
+expect(ap+"/enroll",400,"POST",keyless_payload(kl1,host_kl1,org=orgA),headers={"Content-Type":"application/json"},opener=agentop,error="invalid_input")
+plist=admin("/agents/enrollments?offset=0")
+assert isinstance(plist,list) and sum(1 for x in plist if x["hostname"]==host_kl1)==1
+pend1=[x for x in plist if x["hostname"]==host_kl1][0]
+assert pend1["status"]=="pending" and pend1["identity_fingerprint"]==hashlib.sha256(kl1[2]).hexdigest()
+# Org owner cannot approve into an unrelated organization.
+appbody={"org_id":orgA,"request_key":rkey("klapp")}
+expect("/api/v1/agents/enrollments/"+pend1["id"]+"/approve",403,"POST",{"org_id":orgB,"request_key":rkey("klwrong")},opener=oc,csrf=True,error="forbidden")
+approved=admin("/agents/enrollments/"+pend1["id"]+"/approve",200,"POST",appbody)
+assert approved["status"]=="approved" and approved["org_id"]==orgA and approved["agent_id"]
+assert admin("/agents/enrollments/"+pend1["id"]+"/approve",200,"POST",appbody)["agent_id"]==approved["agent_id"]
+expect("/api/v1/agents/enrollments/"+pend1["id"]+"/approve",409,"POST",{"org_id":orgA,"request_key":rkey("klagain")},csrf=True,error="lifecycle_conflict")
+# After approval the same identity claims its individual credential without a duplicate agent.
+kl_enroll=expect(ap+"/enroll",201,"POST",keyless_payload(kl1,host_kl1),headers={"Content-Type":"application/json"},opener=agentop)
+assert kl_enroll["agent_id"]==approved["agent_id"] and kl_enroll["org_id"]==orgA and kl_enroll["credential"].startswith("mirva_")
+authKL={"Authorization":"Bearer "+kl_enroll["credential"]}
+cfgKL=expect(ap+"/config?since=1",200,headers=authKL,opener=agentop)
+assert any(x["kind"]=="inventory" and x["reason"]=="enroll" for x in cfgKL["requests"])
+# Reconnect: same identity again reuses the same agent and invalidates the previous credential.
+kl_again=expect(ap+"/enroll",201,"POST",keyless_payload(kl1,host_kl1),headers={"Content-Type":"application/json"},opener=agentop)
+assert kl_again["agent_id"]==approved["agent_id"] and kl_again["credential"]!=kl_enroll["credential"]
+expect(ap+"/config",401,"GET",headers=authKL,opener=agentop,error="invalid_credential")
+authKL={"Authorization":"Bearer "+kl_again["credential"]}
+# Approved agent inventory result exposes snapshot and related discovered device in one detail call.
+kl_snap=json.load(open("tests/fixtures/mirv-agent/snapshot-linux-agent.json"))
+kl_snap["agent_id"]=approved["agent_id"]; kl_snap["sample_id"]=str(uuid.uuid4()); kl_snap["collected_at"]="2026-12-29T10:00:00Z"
+expect(ap+"/snapshots",201,"POST",kl_snap,headers={**authKL,"Content-Type":"application/json"},opener=agentop)
+inv_req=[x for x in cfgKL["requests"] if x["kind"]=="inventory"][0]
+expect(ap+"/requests/"+inv_req["request_id"]+"/result",200,"POST",{"state":"succeeded","result":{"sample_id":kl_snap["sample_id"],"snapshot_status":"accepted"}},headers={**authKL,"Content-Type":"application/json"},opener=agentop)
+kl_detail=admin("/agents/"+approved["agent_id"])
+assert kl_detail["latest_inventory_request"]["state"]=="succeeded"
+assert kl_detail["latest_inventory_request"]["snapshot_sample_id"]==kl_snap["sample_id"]
+assert isinstance(kl_detail["latest_inventory_linked_assets"],list) and isinstance(kl_detail["latest_inventory_discovered"],list)
+# Rejected registration is terminal and does not create an agent.
+kl2=keyless_identity(); host_kl2="reject-"+SUF
+expect(ap+"/enroll",202,"POST",keyless_payload(kl2,host_kl2),headers={"Content-Type":"application/json"},opener=agentop)
+pend2=[x for x in admin("/agents/enrollments?offset=0") if x["hostname"]==host_kl2][0]
+rej=admin("/agents/enrollments/"+pend2["id"]+"/reject",200,"POST",{"request_key":rkey("klrej")})
+assert rej["status"]=="rejected"
+assert not any(x["id"]==pend2["id"] for x in admin("/agents/enrollments?offset=0"))
+expect(ap+"/enroll",403,"POST",keyless_payload(kl2,host_kl2),headers={"Content-Type":"application/json"},opener=agentop,error="enrollment_rejected")
+assert not any(a["hostname"]==host_kl2 for a in admin("/agents?org_id="+orgA))
+# Cleanup pending/rejected fixture rate limits for later tests.
+admin("/agents/"+approved["agent_id"]+"/revoke",200,"POST",{"request_key":rkey("klrevoke")})
+print("keyless approval queue ok")
+
 # Agent auth negatives
-ap="/api/v1/mirv-agent"
 expect(ap+"/config",401,"GET",opener=agentop,error="invalid_credential")
 expect(ap+"/config",401,"GET",headers={"Authorization":"Bearer mirva_"+base64.urlsafe_b64encode(b"x"*32).decode().rstrip("=")},opener=agentop,error="invalid_credential")
 expect(ap+"/config",401,"GET",headers={"Authorization":"Bearer notagent"},opener=agentop,error="invalid_credential")
@@ -728,3 +803,12 @@ if state_file:
     os.chmod(state_file,0o600)
 print("snapshot history fixture ok")
 
+# Repeated invalid keyless proofs are rate-limited per identity without creating entries.
+kl3=keyless_identity()
+for _ in range(30):
+    bad_spam=keyless_payload(kl3,"spam-"+SUF)
+    bad_spam["identity"]["signature"]="A"*86
+    expect(ap+"/enroll",401,"POST",bad_spam,headers={"Content-Type":"application/json"},opener=agentop,error="invalid_enrollment_signature")
+bad_spam=keyless_payload(kl3,"spam-"+SUF)
+bad_spam["identity"]["signature"]="A"*86
+expect(ap+"/enroll",429,"POST",bad_spam,headers={"Content-Type":"application/json"},opener=agentop,error="rate_limited")

@@ -86,6 +86,7 @@ func executeInstall(arguments []string, stderr io.Writer) int {
 	flags := flag.NewFlagSet("install", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	bootstrapPath := flags.String("bootstrap", "", "protected enrollment bootstrap file")
+	bootstrapBase64 := flags.String("bootstrap-base64", "", "protected base64 enrollment bootstrap")
 	serverURL := flags.String("url", "", "server origin URL")
 	registrationKey := flags.String("key", "", "one-time registration key")
 	orgID := flags.String("org", "", "organization UUID binding")
@@ -99,15 +100,16 @@ func executeInstall(arguments []string, stderr io.Writer) int {
 		return exitInvalid
 	}
 	if err := install.Install(context.Background(), install.Options{
-		BootstrapPath: *bootstrapPath,
-		ServerURL:     *serverURL,
-		Key:           *registrationKey,
-		OrgID:         *orgID,
-		DepartmentID:  *departmentID,
-		LocationID:    *locationID,
-		ConfigPath:    *configPath,
-		QueuePath:     *queuePath,
-		NoStart:       *noStart,
+		BootstrapPath:   *bootstrapPath,
+		BootstrapBase64: *bootstrapBase64,
+		ServerURL:       *serverURL,
+		Key:             *registrationKey,
+		OrgID:           *orgID,
+		DepartmentID:    *departmentID,
+		LocationID:      *locationID,
+		ConfigPath:      *configPath,
+		QueuePath:       *queuePath,
+		NoStart:         *noStart,
 	}); err != nil {
 		fmt.Fprintln(stderr, "agent installation failed")
 		return exitRuntime
@@ -169,6 +171,14 @@ func executeEnroll(arguments []string, stderr io.Writer) int {
 		QueuePath:     *queuePath,
 		Version:       buildinfo.Version,
 	}); err != nil {
+		if errors.Is(err, enroll.ErrPendingApproval) {
+			fmt.Fprintln(stderr, "agent enrollment pending administrator approval")
+			return exitPending
+		}
+		if errors.Is(err, enroll.ErrEnrollmentRejected) {
+			fmt.Fprintln(stderr, "agent enrollment rejected by administrator")
+			return exitRuntime
+		}
 		if atomicfile.Committed(err) {
 			fmt.Fprintln(stderr, "agent enrollment committed with warning (durability not confirmed)")
 		} else {
@@ -247,37 +257,10 @@ func executeApplyUpdate(arguments []string, stderr io.Writer) int {
 	return exitSuccess
 }
 
-func executeConfigured(arguments []string, stderr io.Writer) int {
-	command := arguments[0]
-	flags := flag.NewFlagSet(command, flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	configPath := flags.String("config", "", "configuration file")
-	requireDelivery := flags.Bool("require-delivery", false, "require accepted delivery")
-	checkServer := flags.Bool("server", false, "check authenticated server configuration")
-	if err := flags.Parse(arguments[1:]); err != nil || *configPath == "" || flags.NArg() != 0 ||
-		(command != "once" && *requireDelivery) || (command != "check" && *checkServer) {
-		fmt.Fprintln(stderr, "invalid command arguments")
-		return exitInvalid
-	}
-	configuration, err := config.Load(*configPath)
-	if err != nil {
-		fmt.Fprintln(stderr, "invalid configuration")
-		return exitInvalid
-	}
-	if command == "check" {
-		if *checkServer {
-			api := transport.New(configuration, buildinfo.Version)
-			if _, _, err := api.PullConfig(context.Background(), configuration.ConfigRevision); err != nil {
-				fmt.Fprintf(stderr, "server check failed (%s): %s\n", diagnostic.Classify(err), diagnostic.SafeMessage(err))
-				return exitPending
-			}
-		}
-		return exitSuccess
-	}
+func configureRunner(configuration config.Config, configPath string) (*runner.Runner, error) {
 	persistentSnapshot, err := snapshot.Open(configuration.QueuePath)
 	if err != nil {
-		fmt.Fprintln(stderr, "snapshot store unavailable")
-		return exitRuntime
+		return nil, errors.New("snapshot store unavailable")
 	}
 	api := transport.New(configuration, buildinfo.Version)
 	stateDirectory := filepath.Dir(configuration.QueuePath)
@@ -294,7 +277,7 @@ func executeConfigured(arguments []string, stderr io.Writer) int {
 			if err := update.WriteHandoff(updateRequestPath, update.Handoff{RequestID: requestID, Manifest: manifest}); err != nil {
 				return err
 			}
-			if err := update.PlatformHandoff(updateRequestPath, *configPath); err != nil {
+			if err := update.PlatformHandoff(updateRequestPath, configPath); err != nil {
 				if errors.Is(err, update.ErrRestartRequired) {
 					return err
 				}
@@ -307,31 +290,72 @@ func executeConfigured(arguments []string, stderr io.Writer) int {
 	// Confirm or diagnose persisted awaiting_restart state against the actual
 	// running version/artifact before serving requests.
 	if err := manager.Reconcile(time.Now()); err != nil {
-		fmt.Fprintln(stderr, "update state reconciliation failed")
-		return exitRuntime
+		return nil, errors.New("update state reconciliation failed")
 	}
-	agentRunner, err := runner.New(runner.Dependencies{
+	return runner.New(runner.Dependencies{
 		Snapshot:   persistentSnapshot,
 		API:        api,
 		Collector:  collector.New(buildinfo.Version, buildinfo.CollectorVersion),
 		Config:     configuration,
-		ConfigPath: *configPath,
+		ConfigPath: configPath,
 		Version:    buildinfo.Version,
 		Commit:     buildinfo.Commit,
 		Artifact:   buildinfo.Artifact,
 		Updater:    manager,
 	})
-	if err != nil {
-		fmt.Fprintln(stderr, "agent initialization failed")
-		return exitRuntime
+}
+
+func waitPendingConfig(ctx context.Context, configPath string, stderr io.Writer) (config.Config, bool, error) {
+	logged := false
+	for {
+		err := enroll.Resume(ctx, enroll.ResumeRequest{ConfigPath: configPath, Version: buildinfo.Version})
+		if err == nil {
+			configuration, loadErr := config.Load(configPath)
+			if loadErr != nil {
+				return config.Config{}, false, errors.New("invalid configuration")
+			}
+			return configuration, true, nil
+		}
+		if errors.Is(err, enroll.ErrEnrollmentRejected) {
+			fmt.Fprintln(stderr, "agent enrollment rejected by administrator")
+			return config.Config{}, false, nil
+		}
+		if !logged {
+			if errors.Is(err, enroll.ErrPendingApproval) || diagnostic.IsDeliveryPending(err) {
+				fmt.Fprintln(stderr, "agent enrollment pending administrator approval")
+			} else {
+				fmt.Fprintf(stderr, "agent enrollment pending (%s)\n", diagnostic.Classify(err))
+			}
+			logged = true
+		}
+		timer := time.NewTimer(10 * time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return config.Config{}, false, ctx.Err()
+		case <-timer.C:
+		}
 	}
-	if command == "once" {
-		err = agentRunner.Once(context.Background(), *requireDelivery)
-	} else {
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		err = runner.RunService(ctx, agentRunner)
+}
+
+func pendingExit(stderr io.Writer, err error) int {
+	if errors.Is(err, enroll.ErrEnrollmentRejected) {
+		fmt.Fprintln(stderr, "agent enrollment rejected by administrator")
+		return exitPending
 	}
+	if errors.Is(err, enroll.ErrPendingApproval) {
+		fmt.Fprintln(stderr, "agent enrollment pending administrator approval")
+		return exitPending
+	}
+	if diagnostic.IsDeliveryPending(err) {
+		fmt.Fprintf(stderr, "enrollment pending (%s): %s\n", diagnostic.Classify(err), diagnostic.SafeMessage(err))
+		return exitPending
+	}
+	fmt.Fprintln(stderr, "agent enrollment failed")
+	return exitPending
+}
+
+func agentRuntimeExit(err error, stderr io.Writer) int {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, update.ErrRestartRequired) {
 		return exitSuccess
 	}
@@ -353,4 +377,84 @@ func executeConfigured(arguments []string, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stderr, "agent runtime failed (%s): %s\n", diagnostic.Classify(err), diagnostic.SafeMessage(err))
 	return exitRuntime
+}
+
+func executeConfigured(arguments []string, stderr io.Writer) int {
+	command := arguments[0]
+	flags := flag.NewFlagSet(command, flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	configPath := flags.String("config", "", "configuration file")
+	requireDelivery := flags.Bool("require-delivery", false, "require accepted delivery")
+	checkServer := flags.Bool("server", false, "check authenticated server configuration")
+	if err := flags.Parse(arguments[1:]); err != nil || *configPath == "" || flags.NArg() != 0 ||
+		(command != "once" && *requireDelivery) || (command != "check" && *checkServer) {
+		fmt.Fprintln(stderr, "invalid command arguments")
+		return exitInvalid
+	}
+	configuration, err := config.Load(*configPath)
+	if err != nil {
+		if !enroll.PendingAvailable(*configPath) {
+			fmt.Fprintln(stderr, "invalid configuration")
+			return exitInvalid
+		}
+		if command == "check" {
+			if !*checkServer {
+				fmt.Fprintln(stderr, "agent enrollment pending administrator approval")
+				return exitPending
+			}
+			if resumeErr := enroll.Resume(context.Background(), enroll.ResumeRequest{ConfigPath: *configPath, Version: buildinfo.Version}); resumeErr != nil {
+				return pendingExit(stderr, resumeErr)
+			}
+			return exitSuccess
+		}
+		if command == "once" {
+			if resumeErr := enroll.Resume(context.Background(), enroll.ResumeRequest{ConfigPath: *configPath, Version: buildinfo.Version}); resumeErr != nil {
+				return pendingExit(stderr, resumeErr)
+			}
+			configuration, err = config.Load(*configPath)
+			if err != nil {
+				fmt.Fprintln(stderr, "invalid configuration")
+				return exitInvalid
+			}
+		} else {
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			err = runner.RunServiceFunc(ctx, func(ctx context.Context) error {
+				cfg, ok, waitErr := waitPendingConfig(ctx, *configPath, stderr)
+				if waitErr != nil || !ok {
+					return waitErr
+				}
+				agentRunner, initErr := configureRunner(cfg, *configPath)
+				if initErr != nil {
+					fmt.Fprintln(stderr, "agent initialization failed")
+					return initErr
+				}
+				return agentRunner.Run(ctx)
+			})
+			return agentRuntimeExit(err, stderr)
+		}
+	}
+	if command == "check" {
+		if *checkServer {
+			api := transport.New(configuration, buildinfo.Version)
+			if _, _, err := api.PullConfig(context.Background(), configuration.ConfigRevision); err != nil {
+				fmt.Fprintf(stderr, "server check failed (%s): %s\n", diagnostic.Classify(err), diagnostic.SafeMessage(err))
+				return exitPending
+			}
+		}
+		return exitSuccess
+	}
+	agentRunner, err := configureRunner(configuration, *configPath)
+	if err != nil {
+		fmt.Fprintln(stderr, "agent initialization failed")
+		return exitRuntime
+	}
+	if command == "once" {
+		err = agentRunner.Once(context.Background(), *requireDelivery)
+	} else {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		err = runner.RunServiceFunc(ctx, agentRunner.Run)
+	}
+	return agentRuntimeExit(err, stderr)
 }

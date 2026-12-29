@@ -1,7 +1,7 @@
 import {chromium,firefox} from 'playwright';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {randomUUID} from 'node:crypto';
+import {generateKeyPairSync,randomUUID,sign} from 'node:crypto';
 import {resolve} from 'node:path';
 
 const engine=process.env.MIRV_AGENT_ENGINE||'chromium';
@@ -61,6 +61,7 @@ try{
  // Create two isolated organizations for local filter and role checks.
  const orgA=(await req('/organizations',{name:orgAName,request_key:randomUUID()})).id;
  const orgB=(await req('/organizations',{name:orgBName,request_key:randomUUID()})).id;
+ const orgC=(await req('/organizations',{name:'UI Agent C '+slug,request_key:randomUUID()})).id;
  const viewerAccount=await req('/accounts',{username:viewerName,display_name:'UI Viewer '+suffix,password,request_key:randomUUID()});
  await req('/organizations/'+orgA+'/members',{username:viewerName,role:'viewer',expected:'none'});
  await p.reload();await p.locator('#logout').waitFor();
@@ -131,10 +132,30 @@ try{
  assert.equal(up2.status,'accepted');assert.equal(up2.changed,true);
  assert.equal(up3.status,'accepted');assert.equal(up3.changed,false,'unchanged snapshot not stored');
 
- // Install screen reuses the one-time key in generated commands and tabs.
+ // Install screen shows ready package download links and extra shell/PowerShell commands.
  await p.locator('#agent-key-goto-install').click();
  await p.locator('main h1').filter({hasText:'Установка'}).waitFor();
- for(const tab of ['shell','deb','rpm','exe','msi','powershell']){
+ assert.equal(await p.locator('main').getByText('manifest.json').count(),0);
+ assert.equal(await p.locator('main').getByText('SHA-256').count(),0);
+ assert.equal(await p.locator('#agent-install-extra').count(),1);
+ const pendingDownloads=p.locator('#agent-install-pending [data-install-download]');
+ const downloadCount=await pendingDownloads.count();
+ if(downloadCount){
+  assert.equal(downloadCount,7,'keyless package links for all platforms');
+  assert.equal(await p.locator('#agent-install-auto button[data-install-download]').count(),7);
+  for(const link of await pendingDownloads.all()){
+   const href=await link.getAttribute('href');
+   assert.ok(href&&href.includes('/api/v1/mirv-agent/install-packages/')&&!href.includes(keySecret)&&!href.includes('?'));
+  }
+  const dlPromise=p.waitForEvent('download');
+  await p.locator('#agent-install-auto [data-install-download="linux-deb-amd64"]').click();
+  const dl=await dlPromise;
+  assert.ok(dl.suggestedFilename().includes('linux-deb-amd64-auto.deb'));
+  assert.ok(!dl.suggestedFilename().includes(keySecret));
+ } else {
+  assert.ok((await p.locator('main').innerText()).includes('Пакеты ещё не опубликованы'));
+ }
+ for(const tab of ['shell','powershell']){
   await p.locator('#agent-install-tab-'+tab).click();
   assert.equal(await p.locator('#agent-install-tab-'+tab).getAttribute('aria-selected'),'true');
   const cmd=await p.locator('#agent-install-command').innerText();
@@ -162,10 +183,39 @@ try{
  await p.locator('#agent-key-notice').filter({hasText:'Ключ отозван'}).waitFor();
  await keyRow.filter({hasText:'Отозван'}).waitFor();
 
+ // Keyless enrollments appear in the pending approval queue and are approved/rejected from UI.
+ const origin=process.env.MIRV_PUBLIC_ORIGIN||new URL(base).origin;
+ const makeKeyless=host=>{
+  const {publicKey,privateKey}=generateKeyPairSync('ed25519');
+  const pub=publicKey.export({type:'spki',format:'der'}).subarray(-32);
+  const publicText=pub.toString('base64url');
+  const nonce='nonce'+randomUUID().replaceAll('-','');
+  const message=Buffer.from('mirv-agent-enroll-v1\n'+origin+'\n'+nonce+'\n'+host+'\nlinux\namd64\n1.0.0\n'+publicText);
+  const signatureText=sign(null,message,privateKey).toString('base64url');
+  return {schema_version:1,binding:{org_id:null,department_id:null,location_id:null},hostname:host,os:'linux',arch:'amd64',agent_version:'1.0.0',
+   capabilities:['snapshot_v1','offline_collect','self_update_v1'],nonce,identity:{algorithm:'ed25519',public_key:publicText,signature:signatureText}};
+ };
+ const keylessHost='keyless-'+slug,rejectHost='reject-'+slug;
+ await nodeAgent('/enroll','POST',null,makeKeyless(keylessHost),202);
+ await nodeAgent('/enroll','POST',null,makeKeyless(rejectHost),202);
+ const enrollments=await req('/agents/enrollments?offset=0');
+ const keylessPending=enrollments.find(e=>e.hostname===keylessHost);
+ const rejectPending=enrollments.find(e=>e.hostname===rejectHost);
+ assert.ok(keylessPending&&rejectPending,'keyless pending registrations visible');
  // Agents list: local org filter defaults to all accessible orgs, search/status filters, no global selector.
  await nav(p,'nav-agents');
  await p.locator('main h1').filter({hasText:'Агенты'}).waitFor();
  await p.locator('#agent-f-status').waitFor();
+ await p.locator('#agent-pending').waitFor();
+ await p.locator(`[data-pending-id="${keylessPending.id}"] select`).selectOption(orgC);
+ await p.locator(`[data-approve-enrollment="${keylessPending.id}"]`).click();
+ await p.locator('#agent-pending .notice').filter({hasText:'Агент одобрен'}).waitFor();
+ await p.locator(`[data-pending-id="${keylessPending.id}"]`).waitFor({state:'detached'});
+ await p.locator(`[data-pending-id="${rejectPending.id}"] [data-reject-enrollment]`).click();
+ await p.locator('dialog[open]').waitFor();
+ await p.locator('dialog[open] button[type=submit]').click();
+ await p.locator('#agent-pending .notice').filter({hasText:'Регистрация отклонена'}).waitFor();
+ await p.locator(`[data-pending-id="${rejectPending.id}"]`).waitFor({state:'detached'});
  assert.equal(await p.locator('header select').count(),0,'no global organization selector');
  assert.equal(await p.locator('#agent-f-org').inputValue(),'');
  const firstOrgOption=await p.locator('#agent-f-org option').first().textContent();
@@ -196,6 +246,15 @@ try{
  assert.equal(await p.locator('main h1').count(),1,'one page heading on agent card');
  assert.equal(await p.locator('main .agent-back').count(),1,'at most one back control');
  assert.equal(await p.locator('main .kb-crumb').count(),0,'no duplicate breadcrumbs');
+ const cfgNow=await nodeAgent('/config?since=1','GET',cred1,undefined,200);
+ const invReq=(cfgNow.requests||[]).find(r=>r.kind==='inventory');
+ if(invReq){
+  await nodeAgent('/requests/'+invReq.request_id+'/result','POST',cred1,{state:'failed',error_code:'collection_failed',error_message:'collection failed on device'},200);
+ }
+ await p.locator('#agent-inventory-status').waitFor();
+ await p.locator('#agent-inventory-status button').first().click();
+ await p.locator('#agent-inventory-status').filter({hasText:'Не удалось собрать данные'}).waitFor();
+ assert.ok(!(await p.locator('#agent-inventory-status').innerText()).includes('collection_failed'),'readable error reason');
  await p.locator('#agent-snapshots').waitFor();
  await p.locator('#agent-snapshots tbody tr').first().waitFor();
  assert.equal(await p.locator('#agent-snapshots tbody tr').count(),2);
@@ -220,6 +279,13 @@ try{
  await p.locator('#agent-snapshot-close').click();
  await p.locator('#agent-run-inventory').click();
  await p.locator('#agent-notice').filter({hasText:'Запрос поставлен'}).waitFor();
+ const retryCfg=await nodeAgent('/config?since=1','GET',cred1,undefined,200);
+ const retryReq=(retryCfg.requests||[]).find(r=>r.kind==='inventory'&&r.reason==='manual');
+ assert.ok(retryReq,'manual inventory request delivered after failure');
+ await nodeAgent('/requests/'+retryReq.request_id+'/result','POST',cred1,{state:'succeeded',result:{sample_id:sample2,snapshot_status:'accepted'}},200);
+ await p.locator('#agent-inventory-status .agent-section-head button').click();
+ await p.locator('#agent-inventory-status [data-inventory-state="succeeded"]').waitFor();
+ await p.locator('#agent-inventory-status [data-open-snapshot="'+sample2+'"]').waitFor();
  await p.locator('#agent-run-diagnostics').click();
  await p.locator('#agent-notice').filter({hasText:'Запрос диагностики поставлен'}).waitFor();
  await p.locator('#agent-rotate').click();
@@ -239,6 +305,8 @@ try{
  await p.locator('dialog[open] button[type=submit]').click();
  await p.locator('#agent-notice').filter({hasText:'Агент восстановлен'}).waitFor();
  await p.locator('#agent-history .agent-list-item').first().waitFor();
+ const historyText=await p.locator('#agent-history').innerText();
+ assert.ok(!/request\.result\.|agent\.enrolled|snapshot\.received/.test(historyText),'history uses readable localized labels');
 
  // History/versions/latest views stay loaded; status filters reflect active list.
  console.log('PASS '+engine+' agent keys/install, agents list/filter, history UI, card actions and raw snapshot view/download');

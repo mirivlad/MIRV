@@ -376,23 +376,43 @@ type EnrollBinding struct {
 	LocationID   *string `json:"location_id"`
 }
 
+// EnrollIdentity carries proof of possession for keyless pending enrollment.
+type EnrollIdentity struct {
+	Algorithm string `json:"algorithm"`
+	PublicKey string `json:"public_key"`
+	Signature string `json:"signature"`
+}
+
 // EnrollRequest is the strict POST /api/v1/mirv-agent/enroll request.
 type EnrollRequest struct {
-	SchemaVersion   int           `json:"schema_version"`
-	RegistrationKey string        `json:"registration_key"`
-	Binding         EnrollBinding `json:"binding"`
-	Hostname        string        `json:"hostname"`
-	OS              string        `json:"os"`
-	Arch            string        `json:"arch"`
-	AgentVersion    string        `json:"agent_version"`
-	Capabilities    []string      `json:"capabilities"`
-	Nonce           string        `json:"nonce"`
+	SchemaVersion   int             `json:"schema_version"`
+	RegistrationKey string          `json:"registration_key,omitempty"`
+	Identity        *EnrollIdentity `json:"identity,omitempty"`
+	Binding         EnrollBinding   `json:"binding"`
+	Hostname        string          `json:"hostname"`
+	OS              string          `json:"os"`
+	Arch            string          `json:"arch"`
+	AgentVersion    string          `json:"agent_version"`
+	Capabilities    []string        `json:"capabilities"`
+	Nonce           string          `json:"nonce"`
 }
 
 // Validate checks enrollment request fields before sending.
 func (request EnrollRequest) Validate() error {
-	if request.SchemaVersion != SchemaVersion || !ValidRegistrationKey(request.RegistrationKey) {
+	keyMode := request.RegistrationKey != ""
+	if request.SchemaVersion != SchemaVersion {
 		return ErrInvalidEnroll
+	}
+	if keyMode {
+		if !ValidRegistrationKey(request.RegistrationKey) || request.Identity != nil {
+			return ErrInvalidEnroll
+		}
+	} else {
+		if request.Identity == nil || request.Identity.Algorithm != "ed25519" ||
+			!validEnrollToken(request.Identity.PublicKey, 32) || !validEnrollToken(request.Identity.Signature, 64) ||
+			request.Binding.OrgID != nil || request.Binding.DepartmentID != nil || request.Binding.LocationID != nil {
+			return ErrInvalidEnroll
+		}
 	}
 	if !validText(request.Hostname, 255) || strings.ContainsAny(request.Hostname, "\x00\r\n\t") ||
 		!validText(request.OS, 128) || strings.ContainsAny(request.OS, "\x00\r\n\t") ||
@@ -411,6 +431,16 @@ func (request EnrollRequest) Validate() error {
 		}
 	}
 	return nil
+}
+
+func validEnrollToken(value string, size int) bool {
+	raw, err := decodeRawURL(value)
+	return err == nil && len(raw) == size && encodeRawURL(raw) == value
+}
+
+// EnrollSignatureMessage returns the canonical keyless enrollment proof input.
+func EnrollSignatureMessage(origin, nonce, hostname, osName, arch, version, publicKey string) []byte {
+	return []byte("mirv-agent-enroll-v1\n" + origin + "\n" + nonce + "\n" + hostname + "\n" + osName + "\n" + arch + "\n" + version + "\n" + publicKey)
 }
 
 // EnrollResponse is the strict POST /api/v1/mirv-agent/enroll 201 response.

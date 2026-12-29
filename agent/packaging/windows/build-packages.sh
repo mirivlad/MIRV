@@ -35,6 +35,14 @@ mkdir -p "$output"
 work=$(mktemp -d "${TMPDIR:-/tmp}/mirv-agent-windows-packages.XXXXXX")
 trap 'rm -rf "$work"' EXIT HUP INT TERM
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+placeholder="$work/bootstrap-placeholder.json"
+marker='MIRV-BOOTSTRAP-PLACEHOLDER-V1'
+{ printf '%s' "$marker"; dd if=/dev/zero bs=1 count=$((768-${#marker})) 2>/dev/null | tr '\0' ' '; } > "$placeholder"
+[ "$(wc -c < "$placeholder" | tr -d ' ')" = 768 ] || { echo "invalid bootstrap placeholder size" >&2; exit 1; }
+msi_marker='MIRV-BOOTSTRAP-BASE64-PLACEHOLDER-V1'
+msi_pad=$((1024 - ${#msi_marker}))
+msi_placeholder=$(printf '%s%*s' "$msi_marker" "$msi_pad" '' | tr ' ' 'A')
+[ "${#msi_placeholder}" = 1024 ] || { echo "invalid MSI bootstrap placeholder size" >&2; exit 1; }
 
 modern_sha=$(sha256sum "$modern" | awk '{print $1}')
 legacy_sha=$(sha256sum "$legacy" | awk '{print $1}')
@@ -56,6 +64,7 @@ case ",$formats," in
       "-DPAYLOAD_DIR=$payload" \
       "-DOUTPUT_FILE=$out" \
       "-DEXPECTED_VERSION=$version" \
+      "-DPLACEHOLDER_FILE=$placeholder" \
       "-DMODERN_SHA256=$modern_sha" "-DMODERN_SIZE=$modern_size" \
       "-DLEGACY_SHA256=$legacy_sha" "-DLEGACY_SIZE=$legacy_size" \
       "$script_dir/installer.nsi"
@@ -90,6 +99,7 @@ case ",$formats," in
       wixl -a x64 -v \
         -D "MsiVersion=$msi_version" \
         -D "AgentBinary=mirv-agent.exe" \
+        -D "EmbeddedBootstrap=$msi_placeholder" \
         -o "$out" \
         "$msi_dir/installer.wxs"
       # wixl emits only the automatic WIX_* secure properties. Add the
@@ -99,13 +109,13 @@ case ",$formats," in
       tr -d '\r' < "$msi_dir/Property.idt" |
         awk -F '\t' 'BEGIN { OFS = "\t" }
           $1 == "SecureCustomProperties" {
-            $2 = "WIX_DOWNGRADE_DETECTED;WIX_UPGRADE_DETECTED;URL;KEY;ORG;DEPARTMENT;LOCATION;BOOTSTRAP;REVOKE;CREDENTIALS"
+            $2 = "WIX_DOWNGRADE_DETECTED;WIX_UPGRADE_DETECTED;URL;KEY;ORG;DEPARTMENT;LOCATION;BOOTSTRAP;EMBEDDED_BOOTSTRAP;REVOKE;CREDENTIALS"
           }
           { print }' |
         sed 's/$/\r/' > "$msi_dir/Property.fixed.idt"
       mv "$msi_dir/Property.fixed.idt" "$msi_dir/Property.idt"
       msibuild "$out" -i "$msi_dir/Property.idt"
-      msiinfo export "$out" Property | tr -d '\r' | grep -q '^SecureCustomProperties	WIX_DOWNGRADE_DETECTED;WIX_UPGRADE_DETECTED;URL;KEY;ORG;DEPARTMENT;LOCATION;BOOTSTRAP;REVOKE;CREDENTIALS$' ||
+      msiinfo export "$out" Property | tr -d '\r' | grep -q '^SecureCustomProperties	WIX_DOWNGRADE_DETECTED;WIX_UPGRADE_DETECTED;URL;KEY;ORG;DEPARTMENT;LOCATION;BOOTSTRAP;EMBEDDED_BOOTSTRAP;REVOKE;CREDENTIALS$' ||
         { echo "failed to secure MSI installer properties" >&2; exit 1; }
       echo "$out"
     done

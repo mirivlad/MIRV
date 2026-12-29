@@ -156,7 +156,7 @@ func buildSnapshotObservations(data map[string]any) ([]snapshotObservation, []sn
 	}
 	factCopy(facts, osInfo, "version", "build", "arch", "installation_id", "machine_id")
 	factCopy(facts, virt, "hypervisor", "virtualization_type", "instance_id", "provider")
-	var ids []snapshotIdentifier
+	ids := []snapshotIdentifier{}
 	if serial := snapshotString(smbios["serial_number"]); serial != "" {
 		ids = appendIdentifier(ids, "serial", serial, "strong", "sections.smbios.serial_number")
 	}
@@ -190,7 +190,7 @@ func buildSnapshotObservations(data map[string]any) ([]snapshotObservation, []sn
 		}
 	}
 	obs := []snapshotObservation{{Kind: "system", Facts: facts, Identifiers: ids}}
-	var strong []snapshotIdentifier
+	strong := []snapshotIdentifier{}
 	addStrong := func(kind, value string) {
 		if value = cleanIdentifier(value); value != "" && kind != "" && len(strong) < 256 {
 			for _, old := range strong {
@@ -212,7 +212,7 @@ func buildSnapshotObservations(data map[string]any) ([]snapshotObservation, []sn
 		}
 		f := map[string]any{"component": name}
 		factCopy(f, src, factKeys...)
-		var cids []snapshotIdentifier
+		cids := []snapshotIdentifier{}
 		for _, d := range idDefs {
 			val := snapshotString(src[d[0]])
 			if val != "" {

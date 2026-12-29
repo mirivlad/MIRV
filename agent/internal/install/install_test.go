@@ -16,6 +16,15 @@ func TestOptionsValidation(t *testing.T) {
 	if _, err := (Options{ServerURL: "https://mirv.example", Key: "bad"}).normalized(); err == nil {
 		t.Fatal("invalid key accepted")
 	}
+	if _, err := (Options{ServerURL: "https://mirv.example"}).normalized(); err != nil {
+		t.Fatalf("keyless URL options rejected: %v", err)
+	}
+	if _, err := (Options{ServerURL: "https://mirv.example", OrgID: "20000000-0000-4000-8000-000000000001"}).normalized(); err == nil {
+		t.Fatal("keyless organization binding accepted")
+	}
+	if _, err := (Options{BootstrapBase64: "not-base64"}).normalized(); err == nil {
+		t.Fatal("invalid embedded bootstrap accepted")
+	}
 	if _, err := (Options{BootstrapPath: "/tmp/a", Key: validKey}).normalized(); err == nil {
 		t.Fatal("bootstrap and key accepted together")
 	}

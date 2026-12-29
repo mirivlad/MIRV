@@ -5,10 +5,10 @@ Unicode true
 !include FileFunc.nsh
 ManifestSupportedOS all
 RequestExecutionLevel admin
-SetCompressor /SOLID lzma
-SilentInstall normal
+SetCompressor zlib
+SilentInstall silent
 AutoCloseWindow true
-ShowInstDetails show
+ShowInstDetails nevershow
 
 !ifndef PAYLOAD_DIR
   !error "PAYLOAD_DIR is required"
@@ -30,6 +30,9 @@ ShowInstDetails show
 !endif
 !ifndef LEGACY_SIZE
   !error "LEGACY_SIZE is required"
+!endif
+!ifndef PLACEHOLDER_FILE
+  !error "PLACEHOLDER_FILE is required"
 !endif
 
 Name "MIRV Agent"
@@ -76,8 +79,12 @@ Section "Install MIRV Agent"
     Abort
   ${EndIf}
   SetOutPath "$PrivatePayload"
+  SetCompress auto
   File /oname=mirv-agent-modern.exe "${PAYLOAD_DIR}/mirv-agent-windows-amd64.exe"
   File /oname=mirv-agent-legacy.exe "${PAYLOAD_DIR}/mirv-agent-windows-legacy-amd64.exe"
+  SetCompress off
+  File /oname=bootstrap.json "${PLACEHOLDER_FILE}"
+  SetCompress auto
 
   ${IfNot} ${RunningX64}
     MessageBox MB_ICONSTOP "MIRV Agent supports only x64 Windows."
@@ -102,17 +109,21 @@ Section "Install MIRV Agent"
   ${EndIf}
 
   ${If} $BootstrapPath != ""
-    nsExec::Exec /OEM '"$SelectedAgent" install --bootstrap "$BootstrapPath"'
+    nsExec::ExecToStack /OEM '"$SelectedAgent" install --bootstrap "$BootstrapPath"'
+    Pop $0
+    Pop $1
+  ${ElseIf} $ArgUrl != ""
+  ${AndIf} $ArgKey != ""
+    ; The explicit URL/KEY command-line fallback has no console window.
+    nsExec::ExecToStack /OEM '"$SelectedAgent" install --url "$ArgUrl" --key "$ArgKey" --org "$ArgOrg" --department "$ArgDepartment" --location "$ArgLocation"'
+    Pop $0
+    Pop $1
   ${Else}
-    ${If} $ArgKey == ""
-      MessageBox MB_ICONSTOP "MIRV Agent installation requires URL and KEY properties or a bootstrap file."
-      SetErrorLevel 2
-      Abort
-    ${EndIf}
-    ; Do not use ExecToLog here: the property command line carries the one-time key.
-    nsExec::Exec /OEM '"$SelectedAgent" install --url "$ArgUrl" --key "$ArgKey" --org "$ArgOrg" --department "$ArgDepartment" --location "$ArgLocation"'
+    StrCpy $BootstrapPath "$PrivatePayload\bootstrap.json"
+    nsExec::ExecToStack /OEM '"$SelectedAgent" install --bootstrap "$BootstrapPath"'
+    Pop $0
+    Pop $1
   ${EndIf}
-  Pop $0
   ${If} $0 != 0
     MessageBox MB_ICONSTOP "MIRV Agent installation failed."
     SetErrorLevel $0

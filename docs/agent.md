@@ -14,17 +14,21 @@ operator installation/operations/recovery is in
 [agent-operations.md](agent-operations.md) and configuration examples are in
 [`agent/examples/`](../agent/examples/README.md). The configured MIRV
 server is the trust source; no publisher signing keys or GitHub signing
-secrets are used. `v0.5.0` was published on 27.12.2026 (tag `v0.5.0`, schema
-51); the current `main` branch (schema 53, including MCP parity migrations
-052–053) is prepared for patch release `v0.5.1` and is not published yet.
-Future release publication remains an explicit owner gate; the manual release
-workflow builds, embeds and verifies the unsigned artifact catalog, and
-branch pushes never publish releases. Real target-OS
-runtime checks that are
-unavailable on tomas (legacy Windows and other real-host scenarios) are
-declared, not confirmed, and become post-release owner tests per TMS #225. The
-decision record is [ADR 0021](adr/0021-mirv-agent.md); TMS #213 is the parent
-task and #215 is the technical project.
+secrets are used. `v0.5.1` was published on 29.12.2026 (tag `v0.5.1`, schema
+53; see [release-0.5.1.md](release-0.5.1.md)). The current `main` branch
+(schema 55, including keyless approval migration 054 and inventory result/
+history migration 055) is prepared for patch release `v0.5.2`
+([release-0.5.2.md](release-0.5.2.md)) and is not published yet. Keyless
+registration with administrator approval is the default; optional
+registration keys remain as bootstrap-only automatic registration, and the
+server serves preconfigured packages with embedded server URL (and key only
+for automatic mode). Future release publication remains an explicit owner
+gate; the manual release workflow builds, embeds and verifies the unsigned
+artifact catalog, and branch pushes never publish releases. Real target-OS
+runtime checks that are unavailable on tomas (Windows and arm64 runtime
+hosts) are declared, not confirmed, and become post-release owner tests per
+TMS #225. The decision record is [ADR 0021](adr/0021-mirv-agent.md); TMS #213
+is the parent task, #215 the technical project and #352 the 0.5.2 task.
 
 This document is the single implementation contract for namespace, HTTP API,
 database schema, keys/credentials/ACL, schedules, requests, snapshots,
@@ -43,7 +47,7 @@ polls and executes supported requests sequentially, and reports one result.
 | Linux | amd64 and arm64; DEB, RPM and universal shell installer. |
 | Discovery | Newly detected devices are candidates by default; auto-create is optional per organization and off by default. |
 | Scheduling | Simple schedule (interval or time of day) plus CRON; snapshot history is kept for the lifetime of the PC agent record with no time-based snapshot retention (owner decision 25.12; other data retention unchanged). |
-| Keys | Registration keys at instance scope and organization scope; individual credentials per agent. |
+| Keys | Keyless registration with administrator approval is the default (persistent host identity, pending queue, individual credentials after approval); optional bootstrap-only registration keys at instance/organization scope remain for automatic registration. |
 | MCP | Agent management is in v1 with ACL and audit; no secret values or credentials through MCP. |
 | Updates | Server-trusted updates from the configured MIRV server only; TLS, source, size, SHA-256, platform and version checks, atomic install and rollback; no publisher PKI/keys (owner revision 27.12.2026). |
 | MirvMon | Remote activation through MirvMon and every MirvMon integration are excluded. MirvMon is only a source-code donor; its runtime, server, agent and APIs are not used. |
@@ -188,6 +192,43 @@ registration/history and audit, and queues an immediate primary `inventory`
 request with reason `enroll`. Repeating enroll with the same key creates a
 new agent and is controlled by key limits/rate limit/audit; an agent cannot
 enroll a second credential without rotation.
+
+**Keyless mode (default on 0.5.2).** An install package or bootstrap without
+`registration_key` contains only `server_url`, `os` and `arch` (no binding).
+The agent generates a persistent Ed25519 identity stored in protected local
+`identity.json` (seed/private key, mode `0600`/Windows secret ACL) and sends:
+```json
+{
+  "schema_version": 1,
+  "binding": {"org_id": null, "department_id": null, "location_id": null},
+  "hostname": "backup-01", "os": "linux", "arch": "amd64",
+  "agent_version": "0.5.2",
+  "capabilities": ["snapshot_v1", "offline_collect", "self_update_v1"],
+  "nonce": "base64url 128-bit random",
+  "identity": {
+    "algorithm": "ed25519",
+    "public_key": "base64url raw 32-byte public key",
+    "signature": "base64url raw 64-byte signature"
+  }
+}
+```
+The signature covers
+`mirv-agent-enroll-v1\n<origin>\n<nonce>\n<hostname>\n<os>\n<arch>\n<agent_version>\n<public_key>`.
+The server verifies proof of possession, rate-limits by IP/identity and
+coalesces by identity digest. Response `202` `{"status":"pending","retry_after":30}`
+means the registration is in the pending queue; the agent stores protected
+`pending-enrollment.json`, serves the pending enrollment loop with the same
+identity (no config/credential/data access until approval) and does not
+create duplicate rows on repeated polls. A rejected identity returns `403
+enrollment_rejected` and stays terminal. Administrators list `/api/v1/agents/enrollments`,
+choose an organization and approve or reject; approval creates the agent and
+the immediate `enroll` inventory request in that organization. The next
+signed poll returns `201` with an individual credential (same response shape
+as key mode) and `config.json`; repeated approved polls reuse the same agent
+and replace the previous credential, so reconnect/reinstall with the same
+identity never creates duplicate agents. Key enrollment behavior above is
+unchanged for optional automatic mode; keys are bootstrap-only and never
+needed after the first config is written.
 
 ### 4.2 Configuration and request poll
 
@@ -830,15 +871,22 @@ endpoints in `web/src/Agents.tsx`, `AgentKeys.tsx`, `AgentSchedules.tsx`,
   for the agent lifetime).
 - Registration keys (org/instance scopes, optional directory bindings,
   expiry/use limits), one-time secret + server-generated Linux/Windows install
-  commands, copy/dismiss and confirmed revocation; installation screen with
-  shell/DEB/RPM/EXE/MSI/PowerShell tabs and unsigned artifact catalog status.
-- Agent card with status, effective schedule, active requests, version
-  history, audit/request history and confirmed server-side actions (manual
-  inventory/config/diagnostics request, credential rotation with one-time
-  secret, revocation, archive/restore). Raw v1 snapshots are listed as the
-  permanent history of changed states, viewed by section or JSON and
-  downloaded without requiring Inventory matching, candidate selection or
-  asset binding.
+  commands, copy/dismiss and confirmed revocation; pending keyless
+  registration queue with organization selection and approve/reject; install
+  screen with direct configured package downloads (Linux DEB/RPM amd64/arm64,
+  Windows EXE modern+legacy and modern/legacy MSI), pending-approval default
+  and optional automatic-key mode, version/platform/mode/instructions, no
+  raw artifact/manifest/SHA/bytes table or retry button, and Shell/PowerShell
+  as extra variants.
+- Agent card with connection status separately from latest inventory request
+  state/time/readable error reason, snapshot link, linked Inventory asset(s)
+  and discovered device(s), effective schedule, localized active requests and
+  history (no raw event/error codes), version history and confirmed
+  server-side actions (manual inventory/config/diagnostics request,
+  credential rotation with one-time secret, revocation, archive/restore).
+  Raw v1 snapshots are listed as the permanent history of changed states,
+  viewed by section or JSON and downloaded without requiring Inventory
+  matching, candidate selection or asset binding.
 - Schedules (global/org/group/agent; interval/time/CRON; timezone, jitter,
   enabled override) with role-gated create/edit/delete, effective-schedule
   preview and standard pagination of agent/group targets beyond the first
@@ -870,6 +918,36 @@ actions are hidden for viewers and instance administration grants no implicit
 organization access. Browser coverage lives in `web/agents-smoke.mjs` and
 runs in `tests/compose-smoke.sh` (Chromium and, when enabled, Firefox).
 
+### 5.9 Keyless enrollment queue and configured package downloads (0.5.2)
+
+- `GET /api/v1/agents/enrollments?offset=` lists pending keyless
+  registrations (hostname, OS, arch, agent version, capabilities, identity
+  fingerprint, timestamps) for instance administrators and organization
+  owner/admin users; it returns no credentials/secrets. `POST
+  /api/v1/agents/enrollments/{id}/approve` with `org_id` and `request_key`
+  requires instance admin or owner/admin of a chosen active organization and
+  creates the agent plus `enroll` inventory request idempotently. `POST
+  /api/v1/agents/enrollments/{id}/reject` with `request_key` records a
+  terminal rejection. Both use audit and request-key replay/conflict rules.
+- `GET /api/v1/mirv-agent/install-options` returns the serving origin,
+  released version and download metadata; `GET
+  /api/v1/mirv-agent/install-packages/{variant}` serves public keyless
+  configured packages (`linux-deb-amd64`, `linux-deb-arm64`,
+  `linux-rpm-amd64`, `linux-rpm-arm64`, `windows-exe`,
+  `windows-msi-modern`, `windows-msi-legacy`) with `Cache-Control: no-store`.
+  `POST /api/v1/agents/install-packages` (authenticated session + CSRF,
+  JSON `variant`, `key`, optional `org_id` for instance keys) validates an
+  active registration key via `mirv_agent.registration_key_package`, embeds
+  the key and organization/bindings only into the returned package, and
+  never puts the key into a URL, filename, response header, log or shared
+  cache. Packaged artifacts embed a fixed placeholder bootstrap; the server
+  patches the exact server origin (and optional key) in memory while keeping
+  artifact updates and SHA-256 verification unchanged. Linux packages contain
+  `/etc/mirv-agent/embedded-bootstrap.json` consumed and removed by postinst,
+  Windows EXE extracts a protected embedded bootstrap, and MSI passes a
+  hidden base64 property to `install --bootstrap-base64`; Shell/PowerShell
+  remain optional extra variants with keyless or key mode.
+
 ## 6. Artifacts and server-trusted updates
 
 - The configured MIRV server is the trust source for installers and updates
@@ -889,9 +967,10 @@ runs in `tests/compose-smoke.sh` (Chromium and, when enabled, Firefox).
   validated `min_version` (`--min-version` in `build-release.sh`, and the
   `min_version` workflow input for `publish`, validated as semver not newer
   than the release tag); for `v0.5.1` the minimum compatible installed version
-  is `0.5.0`. The image serves
-  `/api/v1/mirv-agent/artifacts/manifest.json`, `install.sh`, `install.ps1`
-  and `/{version}/{artifact}` from the exact verified build.
+  is `0.5.0` (recommended for `v0.5.2` as well). The image serves
+  `/api/v1/mirv-agent/artifacts/manifest.json`, `install.sh`, `install.ps1`,
+  `/{version}/{artifact}`, `install-options` and configured download packages
+  from the exact verified build.
 - Update request payload contains only manifest fields
   (`version`, `artifact`, `os`, `arch`, `sha256`, `size`, `min_version`).
   The agent downloads only from its configured server over verified TLS with
@@ -929,8 +1008,10 @@ runs in `tests/compose-smoke.sh` (Chromium and, when enabled, Firefox).
   platform/version/min_version errors, unsafe staged file, replaced/corrupted
   install, service restart/health failure and `.previous` rollback for Linux
   amd64/arm64 and Windows modern/legacy builds, plus full unsigned catalog
-  build/serve/install/update e2e, generated `v0.5.1` manifests with
-  `min_version=0.5.0`, and the isolated `0.5.0 -> 0.5.1` update scenario.
+  build/serve/install/update e2e, generated `v0.5.2` manifests with
+  `min_version=0.5.0`, configured keyless/auto package installs and the
+  isolated `0.5.0 -> 0.5.1` update scenario plus `0.5.1 -> 0.5.2` upgrade
+  coverage (server schema and agent update path).
   Compatibility with earlier signed-build
   agents/bootstrap files and migration 051 are described in
   [agent-operations.md](agent-operations.md).
@@ -1201,6 +1282,23 @@ Core tables and invariants:
   multiplicity matching, manual-link precedence/conflict and remove-confirm
   completeness/ignored presence checks. Replaces `primary_inventory` to honor
   `no_reuse` for acceptance of additional serial-less components.
+- **054 `agent_keyless_enrollment`**: TMS #352. Adds private
+  `enrollments(id, identity_digest UNIQUE, public_key, hostname, os, arch,
+  agent_version, capabilities, status pending|approved|rejected, org_id,
+  agent_id, decided_by/at, timestamps)` with forced RLS/deny policy;
+  `enroll_keyless_limit`, `enroll_keyless` (pending coalescing/rate limits,
+  approved credential issue reusing the same agent), `enrollments_list`,
+  `enrollment_approve` (creates agent + enroll inventory request, audit and
+  idempotency), `enrollment_reject`, `registration_key_package` (active key
+  metadata for package download with permission/org validation), and
+  defensive `process_observations` normalization of non-array identifiers
+  before the base matcher.
+- **055 `agent_inventory_status_links`**: TMS #352. Replaces
+  `agent_list_json` with `latest_inventory_state/error_code/request_at`,
+  `agent_detail` with `latest_inventory_request` (state/time/error/result,
+  snapshot id/sample), `latest_inventory_linked_assets` and
+  `latest_inventory_discovered`, and `agent_history` with request kind/state/
+  reason/error context. API-only; no tables or stored data rewritten.
 - **051 `agent_unsigned_artifacts`**: TMS #300 revised 27.12.2026. Removes
   publisher signing columns/functions from `artifact_releases`,
   `artifact_release_json`, `artifact_sync` and `request_payload_valid`,
@@ -1265,6 +1363,13 @@ Core tables and invariants:
 - `artifact_releases(version, artifact, os, arch, sha256, size_bytes,
   min_version, manifest_sha256, published_at, PRIMARY KEY (version, artifact))`
   loaded from the embedded unsigned manifest (migration 051); no publisher key.
+- `enrollments(id, identity_digest bytea UNIQUE, public_key bytea, hostname,
+  os, arch, agent_version, capabilities jsonb, status pending|approved|rejected,
+  org_id, agent_id, decided_by, decided_at, created_at, updated_at,
+  last_request_at)` (migration 054): pending/approved/rejected state check
+  invariants, forced RLS deny policy, no plaintext credentials; keyless
+  identity digest is SHA-256 of the Ed25519 public key and all operations go
+  through SECURITY DEFINER functions.
 
 Roles, RLS and SECURITY DEFINER:
 
@@ -1508,6 +1613,6 @@ release decision). The list below is the verification coverage map.
   builds all 11 artifacts, embeds the unsigned manifest/catalog and installers
   in the image, verifies the exact published image and publishes without
   publisher keys or GitHub signing secrets; branch pushes and ordinary CI
-  runs never publish a release. `v0.5.0` was published on 27.12.2026; `v0.5.1`
-  remains unpublished and requires the same owner approval and green CI on the
-  exact commit.
+  runs never publish a release. `v0.5.1` was published on 29.12.2026; `v0.5.2`
+  is prepared on `main` and requires the same owner approval, independent
+  review and green CI on the exact commit.

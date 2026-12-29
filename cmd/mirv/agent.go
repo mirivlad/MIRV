@@ -4,6 +4,7 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -177,6 +178,11 @@ func (s *identity) agentEnroll(w http.ResponseWriter, r *http.Request) {
 			DepartmentID *string `json:"department_id"`
 			LocationID   *string `json:"location_id"`
 		} `json:"binding"`
+		Identity *struct {
+			Algorithm string `json:"algorithm"`
+			PublicKey string `json:"public_key"`
+			Signature string `json:"signature"`
+		} `json:"identity"`
 		Hostname     string   `json:"hostname"`
 		OS           string   `json:"os"`
 		Arch         string   `json:"arch"`
@@ -205,7 +211,18 @@ func (s *identity) agentEnroll(w http.ResponseWriter, r *http.Request) {
 	if len([]rune(in.RegistrationKey)) > 256 {
 		validBinding = false
 	}
+	keyProvided := in.RegistrationKey != ""
 	keyDigest, keyOK := agentTokenDigest(in.RegistrationKey, "mirvk_")
+	if !keyProvided {
+		if in.Identity == nil {
+			failure(w, 401, "invalid_registration_key")
+			return
+		}
+		s.agentKeylessEnroll(w, r, in.Identity.Algorithm, in.Identity.PublicKey, in.Identity.Signature,
+			hostname, osName, in.Arch, in.AgentVersion, in.Capabilities, in.Nonce,
+			in.SchemaVersion, validBinding, org != nil || dept != nil || loc != nil)
+		return
+	}
 	var limitKey any
 	if keyOK {
 		limitKey = keyDigest
@@ -268,6 +285,94 @@ func (s *identity) agentEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 	obj["credential"] = credential
 	jsonResponse(w, http.StatusCreated, obj)
+}
+
+func agentIdentitySignatureMessage(origin, nonce, hostname, osName, arch, version, publicKey string) []byte {
+	return []byte("mirv-agent-enroll-v1\n" + origin + "\n" + nonce + "\n" + hostname + "\n" + osName + "\n" + arch + "\n" + version + "\n" + publicKey)
+}
+
+func decodeAgentIdentityToken(value string, size int) ([]byte, bool) {
+	raw, err := base64.RawURLEncoding.DecodeString(value)
+	if err != nil || len(raw) != size || base64.RawURLEncoding.EncodeToString(raw) != value {
+		return nil, false
+	}
+	return raw, true
+}
+
+func (s *identity) agentKeylessEnroll(w http.ResponseWriter, r *http.Request, algorithm, publicKeyText, signatureText,
+	hostname, osName, arch, agentVersion string, capabilities []string, nonce string,
+	schemaVersion int, validBinding bool, bindingProvided bool) {
+	if !validBinding || schemaVersion != 1 || bindingProvided || algorithm != "ed25519" ||
+		hostname == "" || len([]rune(hostname)) > 255 || strings.ContainsAny(hostname, "\x00\r\n\t") ||
+		osName == "" || len([]rune(osName)) > 128 || strings.ContainsAny(osName, "\x00\r\n\t") ||
+		!agentArchPattern.MatchString(arch) || agentVersion == "" || len([]rune(agentVersion)) > 64 || strings.ContainsRune(agentVersion, 0) ||
+		len([]rune(nonce)) < 16 || len([]rune(nonce)) > 256 || !agentNoncePattern.MatchString(nonce) ||
+		capabilities == nil || len(capabilities) > 32 {
+		failure(w, 400, "invalid_input")
+		return
+	}
+	for _, c := range capabilities {
+		if len(c) < 1 || len([]rune(c)) > 64 || strings.ContainsRune(c, 0) {
+			failure(w, 400, "invalid_input")
+			return
+		}
+	}
+	publicKey, ok := decodeAgentIdentityToken(publicKeyText, ed25519.PublicKeySize)
+	if !ok {
+		failure(w, 400, "invalid_input")
+		return
+	}
+	signature, ok := decodeAgentIdentityToken(signatureText, ed25519.SignatureSize)
+	if !ok {
+		failure(w, 400, "invalid_input")
+		return
+	}
+	digest := sha256.Sum256(publicKey)
+	allowed := false
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.enroll_keyless_limit($1,$2)", agentRemoteIP(r), digest[:]).Scan(&allowed); err != nil {
+		kbError(w, err)
+		return
+	}
+	if !allowed {
+		w.Header().Set("Retry-After", "60")
+		failure(w, 429, "rate_limited")
+		return
+	}
+	message := agentIdentitySignatureMessage(s.origin, nonce, hostname, osName, arch, agentVersion, publicKeyText)
+	if !ed25519.Verify(ed25519.PublicKey(publicKey), message, signature) {
+		failure(w, 401, "invalid_enrollment_signature")
+		return
+	}
+	credential, credDigest, err := randomAgentSecret("mirva_")
+	if err != nil {
+		failure(w, 503, "unavailable")
+		return
+	}
+	capJSON, _ := json.Marshal(capabilities)
+	var out json.RawMessage
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.enroll_keyless($1,$2,$3,$4,$5,$6,$7::jsonb,$8)",
+		digest[:], publicKey, hostname, osName, arch, agentVersion, capJSON, credDigest).Scan(&out); err != nil {
+		kbError(w, err)
+		return
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(out, &obj); err != nil {
+		failure(w, 503, "unavailable")
+		return
+	}
+	status, _ := obj["status"].(string)
+	switch status {
+	case "pending":
+		jsonResponse(w, http.StatusAccepted, map[string]any{"status": "pending", "retry_after": 30})
+	case "rejected":
+		failure(w, 403, "enrollment_rejected")
+	case "approved":
+		delete(obj, "status")
+		obj["credential"] = credential
+		jsonResponse(w, http.StatusCreated, obj)
+	default:
+		failure(w, 503, "unavailable")
+	}
 }
 
 func (s *identity) agentConfig(w http.ResponseWriter, r *http.Request) {

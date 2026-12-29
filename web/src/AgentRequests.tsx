@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import type {FormEvent} from 'react';
 import type {Lang} from './i18n';
-import {errCode,errText,fmtDate,isWriter,newKey,orgById,OrgFilter,Pill} from './agentCommon';
+import {actorLabel,agentEventText,errCode,errText,fmtDate,isWriter,newKey,orgById,OrgFilter,Pill,requestErrorText,requestKindLabel,requestReasonLabel,requestStateLabel} from './agentCommon';
 import type {Agent,Api,Org,RequestRow} from './agentCommon';
 import {Modal} from './agentCommon';
 import './agent.css';
@@ -18,7 +18,7 @@ const reqText={
  invalidJitter:'Jitter должен быть от 0 до 3600',jitter:'Jitter, секунд',bulkTitle:'Массовый запуск запросов',bulkHint:'Создаёт адресованные запросы пакетно с необязательным jitter. Срок действия и lease не используются.',
  singleCreated:'Запрос создан',bulkCreated:'Запросы созданы',singleCanceled:'Запрос отменён',bulkCanceled:'Запросы отменены',cancelConfirm:'Отменить выбранные запросы? Агент не начнёт их выполнение.',cancelSelectedConfirm:'Отменить выбранные запросы? Агент не начнёт их выполнение.',
  cancelTitle:'Отмена запроса',cancelBulkTitle:'Отмена запросов',close:'Закрыть',cancel:'Отмена',confirm:'Отменить',oneOrg:'Выберите запросы одной организации',
- detailTitle:'Запрос агента',events:'История переходов',result:'Результат',errorCode:'Код ошибки',errorMessage:'Сообщение об ошибке',noEvents:'Событий нет',payload:'Параметры',loadingDetail:'Загрузка…'},
+ detailTitle:'Запрос агента',events:'История переходов',result:'Результат',errorCode:'Причина ошибки',errorMessage:'Сообщение об ошибке',noEvents:'Событий нет',payload:'Параметры',loadingDetail:'Загрузка…'},
  en:{title:'Agent requests',bulk:'Bulk run',refresh:'Refresh',org:'Organization',state:'State',kind:'Request kind',all:'All',
  pending:'Pending',running:'Running',succeeded:'Succeeded',failed:'Failed',canceled:'Canceled',
  inventory:'Inventory',config:'Configuration',diagnostics:'Diagnostics',update:'Update',
@@ -30,7 +30,7 @@ const reqText={
  invalidJitter:'Jitter must be 0..3600',jitter:'Jitter, seconds',bulkTitle:'Bulk request run',bulkHint:'Creates addressed requests as a batch with optional jitter. No expiry or lease is used.',
  singleCreated:'Request created',bulkCreated:'Requests created',singleCanceled:'Request canceled',bulkCanceled:'Requests canceled',cancelConfirm:'Cancel the selected requests? The agent will not start them.',cancelSelectedConfirm:'Cancel the selected requests? The agent will not start them.',
  cancelTitle:'Cancel request',cancelBulkTitle:'Cancel requests',close:'Close',cancel:'Cancel',confirm:'Cancel',oneOrg:'Select requests from one organization',
- detailTitle:'Agent request',events:'Transition history',result:'Result',errorCode:'Error code',errorMessage:'Error message',noEvents:'No events',payload:'Payload',loadingDetail:'Loading…'}
+ detailTitle:'Agent request',events:'Transition history',result:'Result',errorCode:'Error reason',errorMessage:'Error message',noEvents:'No events',payload:'Payload',loadingDetail:'Loading…'}
 };
 type Confirm={title:string;text:string;label:string;danger?:boolean;run:(key:string)=>Promise<string|void>};
 
@@ -161,10 +161,10 @@ export function AgentRequests({api,orgs,lang,onSessionLost}:{api:Api;orgs:Org[];
   <Modal open={detailOpen} title={t.detailTitle} onClose={()=>setDetailOpen(false)} busy={detailLoading}>
    <div id="agent-request-detail">
     {detailLoading?<p className="muted" role="status">{t.loadingDetail}</p>:detailError?<p className="error" role="alert">{errText(detailError,lang)}</p>:detail&&<>
-     <dl className="agent-facts"><dt>ID</dt><dd><code className="agent-mono">{detail.id}</code></dd><dt>{t.kind}</dt><dd>{t[detail.kind]}</dd><dt>{t.state}</dt><dd><Pill state={detail.state} label={t[detail.state]}/></dd><dt>{t.agent}</dt><dd>{agentName(detail.agent_id)}</dd><dt>{t.org}</dt><dd>{orgById(orgs,detail.org_id)?.name||'—'}</dd><dt>{t.reason}</dt><dd>{reasonLabel(detail.reason)}</dd><dt>{t.created}</dt><dd>{fmtDate(detail.created_at,lang)}</dd><dt>{t.scheduled}</dt><dd>{fmtDate(detail.scheduled_for,lang)}</dd><dt>{t.batch}</dt><dd>{detail.batch_id||'—'}</dd>{detail.error_code&&<><dt>{t.errorCode}</dt><dd>{detail.error_code}</dd></>}{detail.error_message&&<><dt>{t.errorMessage}</dt><dd>{detail.error_message}</dd></>}</dl>
+     <dl className="agent-facts"><dt>ID</dt><dd><code className="agent-mono">{detail.id}</code></dd><dt>{t.kind}</dt><dd>{requestKindLabel(detail.kind,lang)}</dd><dt>{t.state}</dt><dd><Pill state={detail.state} label={requestStateLabel(detail.state,lang)}/></dd><dt>{t.agent}</dt><dd>{agentName(detail.agent_id)}</dd><dt>{t.org}</dt><dd>{orgById(orgs,detail.org_id)?.name||'—'}</dd><dt>{t.reason}</dt><dd>{requestReasonLabel(detail.reason,lang)}</dd><dt>{t.created}</dt><dd>{fmtDate(detail.created_at,lang)}</dd><dt>{t.scheduled}</dt><dd>{fmtDate(detail.scheduled_for,lang)}</dd><dt>{t.batch}</dt><dd>{detail.batch_id||'—'}</dd>{(detail.error_code||detail.error_message)&&<><dt>{t.errorCode}</dt><dd>{requestErrorText(detail.error_code,detail.error_message,lang)}</dd></>}</dl>
      <h3>{t.payload}</h3><pre className="agent-json">{JSON.stringify(detail.payload,null,2)}</pre>
      {detail.result&&<><h3>{t.result}</h3><pre className="agent-json">{JSON.stringify(detail.result,null,2)}</pre></>}
-     <h3>{t.events}</h3>{detail.events?.length?<div className="agent-list">{detail.events.map(e=><div className="agent-list-item" key={e.id}><div><strong>{e.from_state?'':'→ '}{e.to_state}</strong> <span className="agent-sub">{e.actor_type}</span><div className="muted">{fmtDate(e.occurred_at,lang)}{e.details&&Object.keys(e.details).length?' · '+JSON.stringify(e.details):''}</div></div></div>)}</div>:<p className="muted">{t.noEvents}</p>}
+     <h3>{t.events}</h3>{detail.events?.length?<div className="agent-list">{detail.events.map(e=><div className="agent-list-item" key={e.id}><div><strong>{agentEventText({kind:'request',...e,action:e.to_state,request_kind:detail.kind,request_reason:detail.reason},lang)}</strong><div className="muted">{fmtDate(e.occurred_at,lang)} · {actorLabel(e.actor_type,lang)}</div></div></div>)}</div>:<p className="muted">{t.noEvents}</p>}
      {['pending','running'].includes(detail.state)&&canWrite(detail.org_id)&&<div className="agent-row-actions"><button className="danger secondary" onClick={()=>askCancel([detail.id],false)}>{t.cancelRequest}</button><button type="button" onClick={()=>setDetailOpen(false)}>{t.close}</button></div>}
      {!['pending','running'].includes(detail.state)&&<div className="dialog-actions"><button type="button" onClick={()=>setDetailOpen(false)}>{t.close}</button></div>}
     </>}

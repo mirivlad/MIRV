@@ -521,6 +521,47 @@ func TestAgentArtifactsAndScripts(t *testing.T) {
 	}
 }
 
+func TestAgentObservationArraysNeverNull(t *testing.T) {
+	// A real host can contain components with facts but no strong/weak
+	// identifiers (for example a disk exposing only its size). Observations
+	// must still encode identifiers as [] because PostgreSQL rejects null.
+	data := map[string]any{
+		"source": "agent", "collected_at": "2026-12-29T03:00:00Z", "agent_id": "11111111-1111-4111-8111-111111111111",
+		"host": map[string]any{"hostname": "host-no-ids"},
+		"sections": map[string]any{
+			"disks": []any{map[string]any{"size_bytes": float64(1024)}},
+			"nics":  []any{map[string]any{"type": "ethernet"}},
+		},
+	}
+	obs, strong, err := buildSnapshotObservations(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strong == nil {
+		t.Fatal("strong identifier slice must be non-nil")
+	}
+	encoded, _, err := snapshotObservations(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), `"identifiers":null`) {
+		t.Fatalf("null identifiers encoded: %s", encoded)
+	}
+	var parsed []snapshotObservation
+	if err := json.Unmarshal(encoded, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed) < 2 {
+		t.Fatalf("expected system and component observations, got %d", len(parsed))
+	}
+	for _, item := range parsed {
+		if item.Identifiers == nil {
+			t.Fatalf("nil identifiers for %+v", item)
+		}
+	}
+	_ = obs
+}
+
 func TestAgentObservationMatchingIdentifiers(t *testing.T) {
 	for _, placeholder := range []string{"", "To be filled by O.E.M.", "Default string", "None", "N/A",
 		"00000000-0000-0000-0000-000000000000", "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF",

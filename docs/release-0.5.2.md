@@ -37,10 +37,18 @@ release, not a production-readiness guarantee.
   preserving the same `agent_id`. The agent has no API access, data access or
   inventory mutation capability until an administrator chooses an
   organization and approves it; rejected identities remain terminal.
-  Registration is rate-limited, pending entries coalesce by identity, the
-  500-entry queue cap/insert is atomic under the existing advisory lock, and
-  pending entries expire after 24 hours without activity (`last_request_at`)
-  while approved/rejected records are retained. On approval the server issues
+  Registration is rate-limited: unauthenticated challenge creation (240 per
+  60 s per TCP peer) and invalid keyless attempts (60 per 15 min per peer) are
+  limited by the direct peer IP without trusting forwarded headers or
+  consuming a foreign identity's quota; the per-identity enrollment limit
+  (240 valid signed attempts per 15 min) is applied only after a valid Ed25519
+  signature and a fresh unused challenge, and replay consumes no identity
+  quota. Limits are sized so several agents behind one NAT/reverse proxy,
+  including pending-polling agents, continue to work. Pending entries coalesce
+  by identity, the 500-entry queue cap/insert is atomic under the existing
+  advisory lock, and pending entries expire after 24 hours without activity
+  (`last_request_at`) while approved/rejected records are retained. On
+  approval the server issues
   an individual credential bound to the chosen organization and creates the
   normal inventory request; repeated signed polls reuse the same agent and
   only replace the credential. The existing registration-key mode remains as
@@ -109,14 +117,18 @@ release, not a production-readiness guarantee.
   approval, parallel replay, signature-field tampering (including
   capabilities), foreign challenge, simulated lost-response retry with a new
   challenge preserving agent_id, revoked/rejected refusal, active credential
-  preservation on replay, challenge/enrollment rate limits, pending
+  preservation on replay, foreign-public-key challenge/invalid-signature
+  attacks and replay flood with legitimate registration still succeeding
+  afterwards, IP rate limits with spoofed forwarding headers, pending
   queue/result linking tests (older snapshot, later delivery, unchanged
   content, pending/failed isolation, unlinked/other-agent samples, ACL and
   direct snapshot access), preservation of registration-key mode.
 - `tests/schema-smoke.sh`: expired/replayed challenge rejection in SQL,
   pending TTL cleanup preserving approved/rejected records, stale identity
-  re-registration, rejected identity non-revival and concurrent queue-cap
-  enforcement near 500 pending entries.
+  re-registration, rejected identity non-revival, concurrent queue-cap
+  enforcement near 500 pending entries, valid identity quota enforcement
+  (240 allowed, 241st rejected) with replay not consuming attempts and two
+  concurrent over-limit calls accepting exactly one.
 - `web/agents-smoke.mjs`: pending-queue paging and processing beyond the
   first 100 entries when seeded by compose smoke, existing-key reuse after
   reload with split valid/invalid/revoked/exhausted/mismatch/unbound-instance

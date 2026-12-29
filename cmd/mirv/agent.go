@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 var agentArchPattern = regexp.MustCompile(`^[a-z0-9_.-]{1,64}$`)
@@ -77,6 +78,9 @@ func agentTokenDigest(token, prefix string) ([]byte, bool) {
 	return digest[:], true
 }
 
+// agentRemoteIP returns the TCP peer address. Client-supplied forwarding
+// headers are intentionally ignored because the direct peer is the only IP
+// source the server can authenticate without trusting an external proxy.
 func agentRemoteIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
@@ -316,6 +320,16 @@ func (s *identity) agentKeylessChallenge(w http.ResponseWriter, r *http.Request)
 	if s.rejectAgentNonBearer(w, r) {
 		return
 	}
+	var allowed bool
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.enroll_challenge_limit($1)", agentRemoteIP(r)).Scan(&allowed); err != nil {
+		kbError(w, err)
+		return
+	}
+	if !allowed {
+		w.Header().Set("Retry-After", "60")
+		failure(w, 429, "rate_limited")
+		return
+	}
 	var in struct {
 		SchemaVersion int `json:"schema_version"`
 		Identity      *struct {
@@ -344,8 +358,8 @@ func (s *identity) agentKeylessChallenge(w http.ResponseWriter, r *http.Request)
 	challengeDigest := sha256.Sum256([]byte(challenge))
 	identityDigest := sha256.Sum256(publicKey)
 	var expiresAt time.Time
-	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.enroll_challenge_create($1,$2,$3,$4,$5)",
-		agentRemoteIP(r), identityDigest[:], challengeDigest[:], s.origin, 120).Scan(&expiresAt); err != nil {
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.enroll_challenge_create($1,$2,$3,$4)",
+		identityDigest[:], challengeDigest[:], s.origin, 120).Scan(&expiresAt); err != nil {
 		kbError(w, err)
 		return
 	}
@@ -365,6 +379,20 @@ func decodeAgentIdentityToken(value string, size int) ([]byte, bool) {
 	return raw, true
 }
 
+func (s *identity) keylessFailure(w http.ResponseWriter, r *http.Request, status int, code string) {
+	var allowed bool
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.enroll_keyless_failure_limit($1)", agentRemoteIP(r)).Scan(&allowed); err != nil {
+		kbError(w, err)
+		return
+	}
+	if !allowed {
+		w.Header().Set("Retry-After", "60")
+		failure(w, 429, "rate_limited")
+		return
+	}
+	failure(w, status, code)
+}
+
 func (s *identity) agentKeylessEnroll(w http.ResponseWriter, r *http.Request, algorithm, publicKeyText, signatureText,
 	hostname, osName, arch, agentVersion string, capabilities []string, nonce, challenge string,
 	schemaVersion int, validBinding bool, bindingProvided bool) {
@@ -374,43 +402,33 @@ func (s *identity) agentKeylessEnroll(w http.ResponseWriter, r *http.Request, al
 		!agentArchPattern.MatchString(arch) || agentVersion == "" || len([]rune(agentVersion)) > 64 || strings.ContainsRune(agentVersion, 0) ||
 		len([]rune(nonce)) < 16 || len([]rune(nonce)) > 256 || !agentNoncePattern.MatchString(nonce) ||
 		capabilities == nil || len(capabilities) > 32 {
-		failure(w, 400, "invalid_input")
+		s.keylessFailure(w, r, 400, "invalid_input")
 		return
 	}
 	if _, ok := decodeAgentIdentityToken(challenge, 32); !ok {
-		failure(w, 400, "invalid_input")
+		s.keylessFailure(w, r, 400, "invalid_input")
 		return
 	}
 	for _, c := range capabilities {
 		if len(c) < 1 || len([]rune(c)) > 64 || strings.ContainsRune(c, 0) {
-			failure(w, 400, "invalid_input")
+			s.keylessFailure(w, r, 400, "invalid_input")
 			return
 		}
 	}
 	publicKey, ok := decodeAgentIdentityToken(publicKeyText, ed25519.PublicKeySize)
 	if !ok {
-		failure(w, 400, "invalid_input")
+		s.keylessFailure(w, r, 400, "invalid_input")
 		return
 	}
 	signature, ok := decodeAgentIdentityToken(signatureText, ed25519.SignatureSize)
 	if !ok {
-		failure(w, 400, "invalid_input")
+		s.keylessFailure(w, r, 400, "invalid_input")
 		return
 	}
 	digest := sha256.Sum256(publicKey)
-	allowed := false
-	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.enroll_keyless_limit($1,$2)", agentRemoteIP(r), digest[:]).Scan(&allowed); err != nil {
-		kbError(w, err)
-		return
-	}
-	if !allowed {
-		w.Header().Set("Retry-After", "60")
-		failure(w, 429, "rate_limited")
-		return
-	}
 	message := agentIdentitySignatureMessage(s.origin, challenge, nonce, hostname, osName, arch, agentVersion, publicKeyText, capabilities)
 	if !ed25519.Verify(ed25519.PublicKey(publicKey), message, signature) {
-		failure(w, 401, "invalid_enrollment_signature")
+		s.keylessFailure(w, r, 401, "invalid_enrollment_signature")
 		return
 	}
 	credential, credDigest, err := randomAgentSecret("mirva_")
@@ -423,6 +441,18 @@ func (s *identity) agentKeylessEnroll(w http.ResponseWriter, r *http.Request, al
 	var out json.RawMessage
 	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.enroll_keyless($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10)",
 		digest[:], publicKey, hostname, osName, arch, agentVersion, capJSON, credDigest, challengeDigest[:], s.origin).Scan(&out); err != nil {
+		var pe *pgconn.PgError
+		if errors.As(err, &pe) {
+			switch pe.Code {
+			case "M0042":
+				s.keylessFailure(w, r, 401, "invalid_enrollment_challenge")
+				return
+			case "M0038":
+				w.Header().Set("Retry-After", "60")
+				failure(w, 429, "rate_limited")
+				return
+			}
+		}
 		kbError(w, err)
 		return
 	}

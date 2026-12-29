@@ -207,8 +207,14 @@ Content-Type: application/json
 ```
 Response `200` `{"challenge":"base64url raw 32-byte random","expires_at":"RFC3339"}`.
 The challenge is stored only as a hash with its identity digest, origin and
-expiry; creation is rate-limited independently by IP/new identity and by
-existing identity. The agent then sends:
+expiry. Challenge creation is rate-limited by the TCP peer IP address only
+(240 challenges per 60 seconds per peer), never by the supplied public key;
+client-supplied forwarding headers such as `X-Forwarded-For`, `X-Real-IP` and
+`Forwarded` are ignored, so a third party cannot exhaust another identity's
+quota. Because the peer address may be a shared NAT or reverse-proxy address,
+the burst limit supports several agents behind one NAT (including pending
+agents polling every 10 seconds), while still bounding unauthenticated
+challenge floods. The agent then sends:
 ```json
 {
   "schema_version": 1,
@@ -229,14 +235,20 @@ The signature covers `mirv-agent-enroll-v2|` followed by length-prefixed
 `origin`, `challenge`, `nonce`, `hostname`, `os`, `arch`, `agent_version`,
 `public_key`, the capability count and each capability string. This binds
 proof of possession to the server origin, fresh challenge and every
-significant request field including capabilities. The server verifies the
-signature, checks enrollment rate limits and consumes the challenge in the
-same SQL transaction as enrollment/credential issuance, matching existing
-challenge identity, origin and unexpired unused state. Replayed, expired or
-foreign challenges return `401 invalid_enrollment_challenge` without changing
-enrollment or credential state. Invalid signatures return `401
-invalid_enrollment_signature` and do not consume the challenge. A new
-challenge may be requested after a lost response; approved identities reuse
+significant request field including capabilities. Invalid signatures,
+failed keyless request checks and expired/replayed/foreign challenges are
+bounded by a per-peer invalid-attempt IP bucket (60 attempts per 15 minutes)
+and return `401 invalid_enrollment_signature` or `401
+invalid_enrollment_challenge` (or `429 rate_limited` once that IP bucket is
+exceeded) without changing enrollment or credential state, consuming the
+challenge or touching any identity quota. Only after Ed25519 verification
+does the server validate the fresh, unused, identity/origin-bound challenge,
+apply the per-identity enrollment limit (240 valid signed attempts per 15
+minutes) and consume the challenge in the same SQL transaction as
+enrollment/credential issuance. Replay therefore consumes no identity quota.
+A valid signed request from the same peer is not blocked by the invalid
+signature IP bucket. A new challenge may be requested after a lost response;
+approved identities reuse
 the same `agent_id` and receive a replacement credential (the previous one is
 revoked), without creating duplicate agents or rows. Response `202`
 `{"status":"pending","retry_after":30}` means the registration is waiting;
@@ -248,6 +260,13 @@ challenge and are never revived. Pending entries without activity for 24
 hours (`last_request_at`) are cleaned in bounded batches by the hourly worker
 and on queue/registration access, freeing the atomic 500-entry pending queue
 cap; an expired identity can register again as a new pending entry.
+Rate-limit IP keys come from the direct TCP peer (`RemoteAddr`). Where the
+app is published behind a TLS reverse proxy, all agent requests share the
+proxy address; the limits above accommodate multiple agents behind one NAT or
+proxy, and deployments that need per-client edge enforcement should apply it
+at the trusted proxy. Never trust client-supplied forwarding headers for these
+buckets.
+
 Administrators list `/api/v1/agents/enrollments` with offset pagination (100
 per page), choose an organization and approve or reject; approval creates the
 agent and the immediate `enroll` inventory request in that organization. The
@@ -1330,10 +1349,13 @@ Core tables and invariants:
   `enroll_challenges(identity_digest, challenge_digest UNIQUE, origin,
   expires_at, used_at, created_at)` with forced RLS/deny policies;
   `enroll_cleanup` (bounded 24h stale-pending and expired-challenge cleanup,
-  also called by the hourly worker), `enroll_challenge_create` (rate-limited
-  challenge issue), `enroll_keyless_limit`, `enroll_keyless` (one-time
-  origin/identity-bound challenge consumption, atomic pending cap/coalescing,
-  approved credential issue reusing the same agent, rejected preservation),
+  also called by the hourly worker), `enroll_challenge_limit` (per-peer IP
+  challenge burst limit), `enroll_challenge_create` (challenge issue),
+  `enroll_keyless_failure_limit` (per-peer IP invalid-attempt limit),
+  `enroll_keyless` (fresh challenge validation, post-proof per-identity limit,
+  one-time origin/identity-bound challenge consumption, atomic pending
+  cap/coalescing, approved credential issue reusing the same agent, rejected
+  preservation),
   `enrollments_list` (cleanup + offset pagination), `enrollment_approve`,
   `enrollment_reject`, `registration_key_package` (active key metadata with
   permission/org validation and invalid-key semantics), and defensive

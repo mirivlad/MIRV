@@ -1018,17 +1018,53 @@ assert admin("/agents/"+agent1+"/snapshots/"+sample_a)["sample_id"]==sample_a
 expect("/api/v1/agents/"+agent1,404,"GET",opener=oc,error="not_found")
 print("inventory result linking ok")
 
-# Repeated invalid keyless proofs are rate-limited per identity without creating entries.
-kl3=keyless_identity()
-spam_challenge=keyless_challenge(kl3)
-bad_spam=keyless_payload(kl3,"spam-"+SUF,spam_challenge)
-bad_spam["identity"]["signature"]="A"*86
-for _ in range(30):
-    expect(ap+"/enroll",401,"POST",bad_spam,headers={"Content-Type":"application/json"},opener=agentop,error="invalid_enrollment_signature")
-expect(ap+"/enroll",429,"POST",bad_spam,headers={"Content-Type":"application/json"},opener=agentop,error="rate_limited")
-assert not any(x["hostname"]=="spam-"+SUF for x in admin("/agents/enrollments?offset=0"))
-# Challenge creation is also rate-limited per new identity.
+# A foreign public key cannot exhaust a legitimate agent's registration quota:
+# challenges and invalid signatures are bounded by TCP peer IP only.
+kl_attack=keyless_identity(); host_attack="victim-"+SUF
+for _ in range(35):
+    keyless_challenge(kl_attack)
+victim_challenge=keyless_challenge(kl_attack)
+victim_pending=keyless_enroll(keyless_payload(kl_attack,host_attack,victim_challenge),202)
+assert victim_pending.get("status")=="pending"
+victim_rows=[x["id"] for x in admin("/agents/enrollments?offset=0") if x["hostname"]==host_attack]
+assert len(victim_rows)==1
+attack_challenge=keyless_challenge(kl_attack)
+invalid_payload=keyless_payload(kl_attack,host_attack,attack_challenge)
+invalid_payload["identity"]["signature"]="A"*86
+saw_401=False; saw_429=False
+for i in range(241):
+    st,val,_=rawreq(ap+"/enroll","POST",invalid_payload,headers={"Content-Type":"application/json","X-Forwarded-For":"203.0.113.%d"%(i%250),"X-Real-IP":"198.51.100.%d"%(i%250)},opener=agentop)
+    if st==429:
+        assert val.get("error")=="rate_limited",(i,val)
+        saw_429=True
+    else:
+        assert st==401 and val.get("error")=="invalid_enrollment_signature",(i,st,val)
+        saw_401=True
+assert saw_401 and saw_429,"invalid signatures must be limited by peer IP"
+# A valid signature from the same peer bypasses the failure bucket, consumes the
+# untouched fresh challenge, and coalesces into the same pending identity.
+valid_after_attack_payload=keyless_payload(kl_attack,host_attack,attack_challenge)
+valid_after_attack=keyless_enroll(valid_after_attack_payload,202)
+assert valid_after_attack.get("status")=="pending"
+assert [x["id"] for x in admin("/agents/enrollments?offset=0") if x["hostname"]==host_attack]==victim_rows
+# Replaying a used signed request does not consume identity quota: many replays
+# stay rejected and a fresh valid request still succeeds afterwards.
+for i in range(300):
+    st,val,_=rawreq(ap+"/enroll","POST",valid_after_attack_payload,headers={"Content-Type":"application/json","X-Forwarded-For":"203.0.113.%d"%(i%250),"X-Real-IP":"198.51.100.%d"%(i%250)},opener=agentop)
+    assert st in (401,429),(i,st,val)
+    assert val.get("error") in ("invalid_enrollment_challenge","rate_limited"),(i,st,val)
+retry_after_replay=keyless_enroll(keyless_payload(kl_attack,host_attack,keyless_challenge(kl_attack)),202)
+assert retry_after_replay.get("status")=="pending"
+assert [x["id"] for x in admin("/agents/enrollments?offset=0") if x["hostname"]==host_attack]==victim_rows
+# Challenge creation shares one bounded peer-IP bucket even across spoofed
+# forwarding headers; several agents behind one NAT share the burst budget.
 kl4=keyless_identity()
-for _ in range(30):
-    keyless_challenge(kl4)
-expect(ap+"/enroll/challenge",429,"POST",{"schema_version":1,"identity":{"algorithm":"ed25519","public_key":kl4[3]}},headers={"Content-Type":"application/json"},opener=agentop,error="rate_limited")
+challenge_ok=0; challenge_limited=False
+for i in range(300):
+    st,val,_=rawreq(ap+"/enroll/challenge","POST",{"schema_version":1,"identity":{"algorithm":"ed25519","public_key":kl4[3]}},headers={"Content-Type":"application/json","X-Forwarded-For":"192.0.2.%d"%(i%250),"X-Real-IP":"192.0.2.%d"%(i%250)},opener=agentop)
+    if st==429:
+        assert val.get("error")=="rate_limited",(i,val)
+        challenge_limited=True; break
+    assert st==200,(i,st,val)
+    challenge_ok+=1
+assert challenge_limited and challenge_ok>0

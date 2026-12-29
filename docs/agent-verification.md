@@ -36,14 +36,19 @@ inventory status links 055) and is prepared for `v0.5.2`.
   proof-of-possession with short-lived one-time challenges, replay before and
   after approval, parallel replay, signature-field/capabilities tampering,
   foreign challenge, simulated lost-response retry preserving agent_id,
-  revoked/rejected refusal, active credential preservation, rate limiting,
-  pending queue coalescing/approve/reject and org authorization, same-agent
-  credential reissue, no duplicate agents, key-mode preservation and
-  request-specific inventory result links. `tests/schema-smoke.sh` covers
-  expired challenge rejection in SQL, 24h pending TTL cleanup preserving
-  approved/rejected records, stale identity re-registration, rejected
-  non-revival and concurrent atomic queue-cap enforcement near 500. The
-  hourly agent worker reuses `enroll_cleanup`.
+  revoked/rejected refusal, active credential preservation, foreign-public-key
+  challenge/invalid-signature/replay floods not consuming victim quota with
+  legitimate registration afterwards, TCP-peer IP rate limits with spoofed
+  forwarding headers, pending queue coalescing/approve/reject and org
+  authorization, same-agent credential reissue, no duplicate agents, key-mode
+  preservation and request-specific inventory result links.
+  `tests/schema-smoke.sh` covers expired challenge rejection in SQL, 24h
+  pending TTL cleanup preserving approved/rejected records, stale identity
+  re-registration, rejected non-revival, concurrent atomic queue-cap
+  enforcement near 500, and valid identity quota/replay/concurrency behavior
+  (`enroll_keyless` allows 240 then rejects, replay leaves attempts unchanged,
+  concurrent near-limit calls accept exactly one and consume one challenge).
+  The hourly agent worker reuses `enroll_cleanup`.
 - Pending queue pagination and existing-key UI: `tests/compose-smoke.sh`
   seeds >100 pending entries; `web/agents-smoke.mjs` processes entries beyond
   the first page in Chromium and Firefox, and verifies reusing an active key

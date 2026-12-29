@@ -61,6 +61,17 @@ The embedded React web application includes the authenticated MIRV Agent workspa
 
 Stage 10 adds the verification matrix and results in [agent-verification.md](agent-verification.md), the operator installation/operations/backup/restore/upgrade/update manual in [agent-operations.md](agent-operations.md), validated configuration/bootstrap examples in [`agent/examples/`](../agent/examples/README.md), and updated architecture/ADR/README status. Automated CI covers agent unit/race/vet tests on Go 1.26.12 and Go 1.20.14 legacy, `go mod verify` and vulnerability scan with Go 1.26.12, all four artifact cross-builds, Windows-tagged test compilation for both toolchains, installer package/unsigned-catalog/Linux container e2e incl. unsigned update, release build/exact-image/serve/install negative smoke (TMS #300), generated v0.5.2 manifests with `min_version=0.5.0`, configured package e2e, and Compose/DB/restore/upgrade/browser smoke including populated v0.5.1 (schema 53) upgrade to schema 55 and v0.5.0 (schema 51) upgrade to schema 55 with repeated migration, restart and MCP reads. Real target-OS tests unavailable on tomas (legacy/modern Windows runtime, arm64 host runtime) were not a blocker for the v0.5.0 release decision and remain declared, not confirmed post-release owner practical tests. `v0.5.0` was published on 27.12.2026; future release publication requires explicit owner approval. The manual release workflow builds and verifies the unsigned artifact catalog/image without publisher keys or GitHub secrets, requires an explicit validated `min_version`, and branch pushes never publish releases. Compatibility limits with earlier signed-build agents/bootstrap files are documented in docs/agent-operations.md.
 
+## Reverse proxy and agent enrollment rate limits
+
+Agent keyless challenge/enrollment rate limits use the direct TCP peer address
+(`RemoteAddr`); `X-Forwarded-For`, `X-Real-IP` and `Forwarded` are not trusted.
+When the app is behind a TLS reverse proxy, all agent enrollment traffic
+appears from the proxy address, so the shared bursts are sized to allow
+several agents behind one NAT/proxy (including pending agents polling) while
+still bounding unauthenticated floods. If per-client rate limiting is needed
+at scale, enforce it at the trusted reverse proxy without exposing the app
+port directly.
+
 ## Reverse proxy for Runbooks and MCP
 
 Keep the original public HTTPS origin and forward the /mcp, /oauth/ and

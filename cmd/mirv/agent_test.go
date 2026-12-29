@@ -388,6 +388,26 @@ func TestAgentSnapshotRejectsInvalidInput(t *testing.T) {
 	}
 }
 
+func TestAgentRemoteIPUsesTCPPeerOnly(t *testing.T) {
+	longHost := strings.Repeat("a", 200)
+	cases := []struct{ remote, want string }{
+		{"203.0.113.7:54321", "203.0.113.7"},
+		{"[2001:db8::1]:443", "2001:db8::1"},
+		{"", "unknown"},
+		{longHost + ":1", longHost[:128]},
+	}
+	for _, c := range cases {
+		req := httptest.NewRequest("POST", "https://mirv.example/api/v1/mirv-agent/enroll/challenge", nil)
+		req.RemoteAddr = c.remote
+		req.Header.Set("X-Forwarded-For", "198.51.100.9")
+		req.Header.Set("X-Real-IP", "198.51.100.10")
+		req.Header.Set("Forwarded", "for=198.51.100.11")
+		if got := agentRemoteIP(req); got != c.want {
+			t.Fatalf("agentRemoteIP(%q)=%q want %q", c.remote, got, c.want)
+		}
+	}
+}
+
 func TestAgentHTTPGuards(t *testing.T) {
 	s := &identity{origin: "https://mirv.example"}
 	for name, headers := range map[string]map[string]string{

@@ -89,7 +89,14 @@ or manual configuration parameters are required.
   identity reuse the pending entry (no duplicates); a rejected identity is
   terminal and is never revived. Pending entries expire after 24 hours without
   activity (`last_request_at`); the 500-entry queue cap is enforced atomically
-  and the queue has its own pagination in the UI. On approval the server
+  and the queue has its own pagination in the UI. Unauthenticated challenge
+  creation (240 per 60 s) and invalid keyless attempts (60 per 15 min) are
+  limited by the TCP peer IP; `X-Forwarded-For`/`X-Real-IP`/`Forwarded` are
+  ignored, so behind a reverse proxy or NAT the peer address is shared and
+  several agents still fit the burst budget. The per-identity enrollment
+  limit (240 valid signed attempts per 15 min) is charged only after a valid
+  Ed25519 signature and a fresh unused one-time challenge; replay/expired/
+  foreign attempts consume no identity quota. On approval the server
   issues an individual credential and queues the first inventory request; the
   service completes enrollment and inventory automatically. The agent stores
   protected local state (`identity.json`, `pending-enrollment.json`, then
@@ -304,8 +311,13 @@ awaiting_restart → succeeded|failed|rolled_back`).
   approves or rejects. Approval creates the agent and initial enroll request
   in that organization; the persistent identity receives an individual
   credential without duplicate agents. Rejection is terminal for that
-  identity. Registration is rate-limited by IP/identity and pending entries
-  are capped/coalesced to limit spam. `identity.json` is protected host state
+  identity. Unauthenticated challenge creation and invalid/replayed keyless
+  attempts are rate-limited by the TCP peer IP (forwarded headers are not
+  trusted); the identity enrollment quota is applied only after a valid
+  signature and fresh challenge, so a foreign public key cannot exhaust a
+  legitimate agent's quota. Pending entries are capped/coalesced to limit
+  spam, and limits are sized for several agents behind one NAT/reverse proxy.
+  `identity.json` is protected host state
   and must not be copied between hosts; removing it creates a new identity.
 - `instance` keys are created by an instance administrator and must carry or
   resolve an explicit active organization at enrollment. `org` keys are bound

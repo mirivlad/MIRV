@@ -70,30 +70,27 @@ CREATE FUNCTION mirv_agent.enroll_cleanup(p_now timestamptz DEFAULT clock_timest
  END
 $$;
 
-CREATE FUNCTION mirv_agent.enroll_challenge_create(p_ip text,p_identity_digest bytea,p_challenge_digest bytea,p_origin text,p_ttl_seconds integer) RETURNS timestamptz
+CREATE FUNCTION mirv_agent.enroll_challenge_limit(p_ip text) RETURNS boolean
+ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+ BEGIN
+ IF p_ip IS NULL OR length(p_ip) NOT BETWEEN 1 AND 128 THEN
+  RAISE EXCEPTION 'invalid input' USING ERRCODE='22023';
+ END IF;
+ RETURN mirv_agent.touch_limit('enroll:challenge:ip:'||p_ip,240,60);
+ END
+$$;
+
+CREATE FUNCTION mirv_agent.enroll_challenge_create(p_identity_digest bytea,p_challenge_digest bytea,p_origin text,p_ttl_seconds integer) RETURNS timestamptz
  LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
  DECLARE expires timestamptz; now_ts timestamptz:=clock_timestamp();
  BEGIN
- IF p_ip IS NULL OR length(p_ip) NOT BETWEEN 1 AND 128
-  OR p_identity_digest IS NULL OR octet_length(p_identity_digest)<>32
+ IF p_identity_digest IS NULL OR octet_length(p_identity_digest)<>32
   OR p_challenge_digest IS NULL OR octet_length(p_challenge_digest)<>32
   OR p_origin IS NULL OR length(p_origin) NOT BETWEEN 1 AND 512 OR p_origin ~ '[[:cntrl:]]'
   OR p_ttl_seconds IS NULL OR p_ttl_seconds NOT BETWEEN 1 AND 600 THEN
   RAISE EXCEPTION 'invalid input' USING ERRCODE='22023';
  END IF;
  PERFORM mirv_agent.enroll_cleanup(now_ts);
- IF EXISTS(SELECT 1 FROM mirv_agent.enrollments WHERE identity_digest=p_identity_digest) THEN
-  IF NOT mirv_agent.touch_limit('enroll:challenge:identity:'||encode(p_identity_digest,'hex'),240,900) THEN
-   RAISE EXCEPTION 'rate limited' USING ERRCODE='M0038';
-  END IF;
- ELSE
-  IF NOT mirv_agent.touch_limit('enroll:challenge:ip:'||p_ip,60,900) THEN
-   RAISE EXCEPTION 'rate limited' USING ERRCODE='M0038';
-  END IF;
-  IF NOT mirv_agent.touch_limit('enroll:challenge:identity:'||encode(p_identity_digest,'hex'),30,900) THEN
-   RAISE EXCEPTION 'rate limited' USING ERRCODE='M0038';
-  END IF;
- END IF;
  expires:=now_ts + make_interval(secs=>p_ttl_seconds);
  INSERT INTO mirv_agent.enroll_challenges(identity_digest,challenge_digest,origin,expires_at,created_at)
  VALUES(p_identity_digest,p_challenge_digest,p_origin,expires,now_ts);
@@ -101,17 +98,13 @@ CREATE FUNCTION mirv_agent.enroll_challenge_create(p_ip text,p_identity_digest b
  END
 $$;
 
-CREATE FUNCTION mirv_agent.enroll_keyless_limit(p_ip text,p_identity_digest bytea) RETURNS boolean
+CREATE FUNCTION mirv_agent.enroll_keyless_failure_limit(p_ip text) RETURNS boolean
  LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
  BEGIN
- IF p_ip IS NULL OR length(p_ip) NOT BETWEEN 1 AND 128 OR p_identity_digest IS NULL OR octet_length(p_identity_digest)<>32 THEN
+ IF p_ip IS NULL OR length(p_ip) NOT BETWEEN 1 AND 128 THEN
   RAISE EXCEPTION 'invalid input' USING ERRCODE='22023';
  END IF;
- IF EXISTS(SELECT 1 FROM mirv_agent.enrollments WHERE identity_digest=p_identity_digest) THEN
-  RETURN mirv_agent.touch_limit('enroll:identity:'||encode(p_identity_digest,'hex'),240,900);
- END IF;
- IF NOT mirv_agent.touch_limit('enroll:ip:'||p_ip,60,900) THEN RETURN false; END IF;
- RETURN mirv_agent.touch_limit('enroll:identity:'||encode(p_identity_digest,'hex'),30,900);
+ RETURN mirv_agent.touch_limit('enroll:invalid:ip:'||p_ip,60,900);
  END
 $$;
 
@@ -138,6 +131,9 @@ CREATE FUNCTION mirv_agent.enroll_keyless(p_digest bytea,p_public bytea,p_hostna
   WHERE challenge_digest=p_challenge_digest AND identity_digest=p_digest AND origin=p_origin FOR UPDATE;
  IF NOT FOUND OR ch.used_at IS NOT NULL OR ch.expires_at<=now_ts THEN
   RAISE EXCEPTION 'invalid enrollment challenge' USING ERRCODE='M0042';
+ END IF;
+ IF NOT mirv_agent.touch_limit('enroll:identity:'||encode(p_digest,'hex'),240,900) THEN
+  RAISE EXCEPTION 'rate limited' USING ERRCODE='M0038';
  END IF;
  UPDATE mirv_agent.enroll_challenges SET used_at=now_ts WHERE id=ch.id;
  SELECT * INTO e FROM mirv_agent.enrollments WHERE identity_digest=p_digest FOR UPDATE;
@@ -341,15 +337,17 @@ CREATE OR REPLACE FUNCTION mirv_agent.process_observations(p_org uuid,p_agent uu
 $$;
 
 REVOKE ALL ON FUNCTION mirv_agent.enroll_cleanup(timestamptz),
- mirv_agent.enroll_challenge_create(text,bytea,bytea,text,integer),
- mirv_agent.enroll_keyless_limit(text,bytea),
+ mirv_agent.enroll_challenge_limit(text),
+ mirv_agent.enroll_challenge_create(bytea,bytea,text,integer),
+ mirv_agent.enroll_keyless_failure_limit(text),
  mirv_agent.enroll_keyless(bytea,bytea,text,text,text,text,jsonb,bytea,bytea,text),
  mirv_agent.enrollments_list(bytea,integer),mirv_agent.enrollment_approve(bytea,uuid,uuid,text),
  mirv_agent.enrollment_reject(bytea,uuid,text),mirv_agent.registration_key_package(bytea,bytea,uuid),
  mirv_agent.process_observations(uuid,uuid,uuid,jsonb) FROM PUBLIC,mirv_runtime;
 GRANT EXECUTE ON FUNCTION mirv_agent.enroll_cleanup(timestamptz),
- mirv_agent.enroll_challenge_create(text,bytea,bytea,text,integer),
- mirv_agent.enroll_keyless_limit(text,bytea),
+ mirv_agent.enroll_challenge_limit(text),
+ mirv_agent.enroll_challenge_create(bytea,bytea,text,integer),
+ mirv_agent.enroll_keyless_failure_limit(text),
  mirv_agent.enroll_keyless(bytea,bytea,text,text,text,text,jsonb,bytea,bytea,text),
  mirv_agent.enrollments_list(bytea,integer),mirv_agent.enrollment_approve(bytea,uuid,uuid,text),
  mirv_agent.enrollment_reject(bytea,uuid,text),mirv_agent.registration_key_package(bytea,bytea,uuid) TO mirv_runtime;

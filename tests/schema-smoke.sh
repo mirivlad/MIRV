@@ -896,4 +896,53 @@ rm -f "$cap_out1" "$cap_out2"
 test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.enrollments WHERE status='pending'")" = 500
 owner_sql -c "DELETE FROM mirv_agent.enrollments WHERE hostname LIKE 'schema-enroll-%' OR hostname LIKE 'schema-cap-%'"
 owner_sql -c "DELETE FROM mirv_agent.enroll_challenges WHERE origin='$ENROLL_TEST_ORIGIN'"
-echo 'PASS: keyless challenge single-use/expiry, pending TTL cleanup and atomic queue cap'
+# Valid identity quota is consumed only after a fresh unused challenge, and
+# replay or concurrent over-limit calls do not consume quota or challenges.
+limit_bucket="enroll:identity:$(owner_sql -c "SELECT encode(sha256(decode(repeat('18',32),'hex')),'hex')")"
+limit_call() {
+ printf "SELECT mirv_agent.enroll_keyless(sha256(decode(repeat('18',32),'hex')),decode(repeat('18',32),'hex'),'schema-enroll-limit','linux','amd64','0.5.2','[\"snapshot_v1\"]'::jsonb,decode(repeat('38',32),'hex'),sha256(convert_to('schema-enroll-limit-%s','UTF8')),'%s');" "$1" "$ENROLL_TEST_ORIGIN"
+}
+owner_sql <<SQL
+DELETE FROM mirv_agent.agent_rate_limits WHERE bucket='$limit_bucket';
+INSERT INTO mirv_agent.enroll_challenges(identity_digest,challenge_digest,origin,expires_at)
+SELECT sha256(decode(repeat('18',32),'hex')),sha256(convert_to('schema-enroll-limit-'||i,'UTF8')),'$ENROLL_TEST_ORIGIN',clock_timestamp()+interval '2 minutes'
+FROM generate_series(1,242) i;
+SQL
+limit1="$(limit_call 1)"
+test "$(runtime_sql -c "$limit1" | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])')" = pending
+test "$(owner_sql -c "SELECT attempts FROM mirv_agent.agent_rate_limits WHERE bucket='$limit_bucket'")" = 1
+if runtime_sql -c "$limit1" >/dev/null 2>&1; then echo 'Replayed identity challenge accepted' >&2; exit 1; fi
+test "$(owner_sql -c "SELECT attempts FROM mirv_agent.agent_rate_limits WHERE bucket='$limit_bucket'")" = 1
+limit_batch=$(mktemp)
+for i in $(seq 2 239); do limit_call "$i" >> "$limit_batch"; printf '\n' >> "$limit_batch"; done
+runtime_sql < "$limit_batch" >/dev/null
+rm -f "$limit_batch"
+test "$(owner_sql -c "SELECT attempts FROM mirv_agent.agent_rate_limits WHERE bucket='$limit_bucket'")" = 239
+limit_out1=$(mktemp); limit_out2=$(mktemp)
+runtime_sql -c "$(limit_call 240)" >"$limit_out1" 2>&1 &
+limit_pid1=$!
+runtime_sql -c "$(limit_call 241)" >"$limit_out2" 2>&1 &
+limit_pid2=$!
+limit_rc1=0; wait "$limit_pid1" || limit_rc1=$?
+limit_rc2=0; wait "$limit_pid2" || limit_rc2=$?
+if ! { { [ "$limit_rc1" -eq 0 ] && [ "$limit_rc2" -ne 0 ]; } || { [ "$limit_rc1" -ne 0 ] && [ "$limit_rc2" -eq 0 ]; }; }; then
+ echo "Concurrent identity limit result invalid: $limit_rc1/$limit_rc2" >&2; cat "$limit_out1" "$limit_out2" >&2; rm -f "$limit_out1" "$limit_out2"; exit 1
+fi
+if [ "$limit_rc1" -eq 0 ]; then
+ grep -q '"status": "pending"' "$limit_out1" || { cat "$limit_out1" "$limit_out2" >&2; rm -f "$limit_out1" "$limit_out2"; exit 1; }
+ grep -q 'rate limited' "$limit_out2" || { cat "$limit_out1" "$limit_out2" >&2; rm -f "$limit_out1" "$limit_out2"; exit 1; }
+else
+ grep -q '"status": "pending"' "$limit_out2" || { cat "$limit_out1" "$limit_out2" >&2; rm -f "$limit_out1" "$limit_out2"; exit 1; }
+ grep -q 'rate limited' "$limit_out1" || { cat "$limit_out1" "$limit_out2" >&2; rm -f "$limit_out1" "$limit_out2"; exit 1; }
+fi
+rm -f "$limit_out1" "$limit_out2"
+test "$(owner_sql -c "SELECT attempts FROM mirv_agent.agent_rate_limits WHERE bucket='$limit_bucket'")" = 240
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.enroll_challenges WHERE challenge_digest IN (sha256(convert_to('schema-enroll-limit-240','UTF8')),sha256(convert_to('schema-enroll-limit-241','UTF8'))) AND used_at IS NOT NULL")" = 1
+test "$(owner_sql -c "SELECT count(*) FROM mirv_agent.enroll_challenges WHERE challenge_digest IN (sha256(convert_to('schema-enroll-limit-240','UTF8')),sha256(convert_to('schema-enroll-limit-241','UTF8'))) AND used_at IS NULL")" = 1
+if runtime_sql -c "$(limit_call 242)" >/dev/null 2>&1; then echo 'Over-limit identity accepted' >&2; exit 1; fi
+test "$(owner_sql -c "SELECT attempts FROM mirv_agent.agent_rate_limits WHERE bucket='$limit_bucket'")" = 240
+test "$(owner_sql -c "SELECT used_at IS NULL FROM mirv_agent.enroll_challenges WHERE challenge_digest=sha256(convert_to('schema-enroll-limit-242','UTF8'))")" = t
+owner_sql -c "DELETE FROM mirv_agent.enrollments WHERE hostname LIKE 'schema-enroll-%' OR hostname LIKE 'schema-cap-%'"
+owner_sql -c "DELETE FROM mirv_agent.enroll_challenges WHERE origin='$ENROLL_TEST_ORIGIN'"
+owner_sql -c "DELETE FROM mirv_agent.agent_rate_limits WHERE bucket='$limit_bucket'"
+echo 'PASS: keyless challenge single-use/expiry, pending TTL cleanup, atomic queue cap and identity limit'

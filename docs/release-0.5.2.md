@@ -28,8 +28,9 @@ release, not a production-readiness guarantee.
   install generates a persistent Ed25519 host identity in protected local
   state, obtains a 120-second single-use server challenge bound to the public
   key and server origin, and registers into a pending approval queue. Public
-  keys must be canonical prime-order Ed25519 points; non-canonical encodings
-  and small-order/identity points are rejected at challenge and enrollment
+  keys must use the canonical Ed25519 encoding and must not be small-order or
+  identity points; non-canonical encodings and small-order/identity points are
+  rejected at challenge and enrollment
   before signature verification so weak keys cannot produce accepted forged
   signatures. The signature covers the challenge, origin, all identity fields
   and capabilities using length-prefixed canonical encoding. Challenge expiry and
@@ -147,7 +148,8 @@ release, not a production-readiness guarantee.
   and rejection of all-zero, identity, non-canonical and known low-order public
   keys; `tests/agent-smoke.py` rejects weak keys at challenge/enroll with
   `400 invalid_input`; `tests/trusted-proxy-smoke.py` uses a deterministic
-  valid prime-order key with an invalid signature instead of a weak-key fixture.
+  valid canonical Ed25519 key with an invalid signature instead of a weak-key
+  fixture.
 - Trusted-proxy and retry regressions: Go tests cover strict
   `MIRV_TRUSTED_PROXIES` parsing, peer-only default, IPv4/IPv6, trusted
   chains, malformed headers, spoofed XFF/unused headers, first challenge/enroll

@@ -233,10 +233,14 @@ else:
 deadline = time.time() + 90
 while time.time() < deadline:
     detail = req('/api/v1/agents/' + agent_id)
-    inv = detail.get('latest_inventory_request') or {}
+    # A scheduler tick may materialize the next pending scheduled request at any
+    # time; the first successful inventory is therefore exposed separately from
+    # the latest (possibly pending) request.
+    inv = detail.get('latest_successful_inventory_request') or {}
     if detail.get('last_inventory_at') and inv.get('state') == 'succeeded':
         assert detail.get('latest_snapshot'), detail
         assert inv.get('snapshot_sample_id'), detail
+        assert inv.get('result_linked') is True, detail
         assert isinstance(detail.get('latest_inventory_linked_assets'), list)
         assert isinstance(detail.get('latest_inventory_discovered'), list)
         if manual == 'manual':
@@ -246,13 +250,14 @@ while time.time() < deadline:
             manual_deadline = time.time() + 180
             while time.time() < manual_deadline:
                 fresh = req('/api/v1/agents/' + agent_id)
-                latest = fresh.get('latest_inventory_request') or {}
-                if latest.get('id') == request_id and latest.get('state') == 'succeeded':
+                successful = fresh.get('latest_successful_inventory_request') or {}
+                if successful.get('id') == request_id and successful.get('state') == 'succeeded':
+                    assert successful.get('result_linked') is True, fresh
                     print('inventory and manual run succeeded for', agent_id)
                     open(agent_file, 'w').write(agent_id)
                     sys.exit(0)
                 time.sleep(1)
-            raise SystemExit('timeout waiting manual inventory: ' + json.dumps(latest))
+            raise SystemExit('timeout waiting manual inventory: ' + json.dumps(successful))
         print('inventory succeeded for', agent_id)
         open(agent_file, 'w').write(agent_id)
         sys.exit(0)

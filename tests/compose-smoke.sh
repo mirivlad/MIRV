@@ -34,6 +34,12 @@ if [[ -n "${MIRV_EXPECT_AGENT_MANIFEST:-}" ]]; then
 fi
 printf '{"username":"rootadmin","password":"%s"}' "$MIRV_TEST_ADMIN_PASSWORD" | "${dc[@]}" run --rm --no-deps -T migrate bootstrap
 if printf '{"username":"another","password":"%s"}' "$MIRV_TEST_ADMIN_PASSWORD" | "${dc[@]}" run --rm --no-deps -T migrate bootstrap; then echo 'Second bootstrap unexpectedly succeeded' >&2; exit 1; fi
+# The app worker materializes scheduled inventory requests every 30 seconds
+# as mirv_runtime. Pause scheduler_tick() so deterministic scheduler and
+# enrollment/request assertions are not raced by background ticks.
+"${dc[@]}" exec -T -e PGPASSWORD="$MIRV_DB_OWNER_PASSWORD" db \
+  psql -X -q -h 127.0.0.1 -U mirv_owner -d mirv -v ON_ERROR_STOP=1 \
+  -c "REVOKE EXECUTE ON FUNCTION mirv_agent.scheduler_tick(timestamptz) FROM mirv_runtime"
 source tests/schema-smoke.sh
 source tests/inventory_identity_upgrade.sh
 source tests/agent_pc_upgrade.sh

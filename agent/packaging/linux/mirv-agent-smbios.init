@@ -34,7 +34,21 @@ is_running() {
   pid_running "$pid"
 }
 
+helper_pid=""
+sleep_pid=""
+stop_helper() {
+  if [ -n "$helper_pid" ]; then
+    kill "$helper_pid" 2>/dev/null || true
+    wait "$helper_pid" 2>/dev/null || true
+  fi
+  if [ -n "$sleep_pid" ]; then
+    kill "$sleep_pid" 2>/dev/null || true
+    wait "$sleep_pid" 2>/dev/null || true
+  fi
+}
+
 watch() {
+  trap 'stop_helper; exit 0' TERM INT HUP
   last=""
   while :; do
     stamp=""
@@ -42,10 +56,16 @@ watch() {
       stamp=$(stat -Lc '%i:%y' "$REQUEST" 2>/dev/null || true)
     fi
     if [ -n "$stamp" ] && [ "$stamp" != "$last" ]; then
-      "$DAEMON" smbios-collect >/dev/null 2>&1 || true
+      "$DAEMON" smbios-collect >/dev/null 2>&1 &
+      helper_pid=$!
+      wait "$helper_pid" 2>/dev/null || true
+      helper_pid=""
       last=$stamp
     fi
-    sleep 1
+    sleep 1 &
+    sleep_pid=$!
+    wait "$sleep_pid" 2>/dev/null || true
+    sleep_pid=""
   done
 }
 

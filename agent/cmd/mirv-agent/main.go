@@ -154,7 +154,7 @@ func executeUninstall(arguments []string, stderr io.Writer) int {
 		QueuePath:    *queuePath,
 		RemoveBinary: *removeBinary,
 	}); err != nil {
-		fmt.Fprintln(stderr, "agent uninstallation failed")
+		fmt.Fprintf(stderr, "agent uninstallation failed: %v\n", err)
 		return exitRuntime
 	}
 	if policy == install.CredentialsRevoke {

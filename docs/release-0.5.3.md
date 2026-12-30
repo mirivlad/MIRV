@@ -1,9 +1,7 @@
 # M.I.R.V. 0.5.3 — first PC inventory and hardware data quality (release notes)
 
-Status: prepared for release `v0.5.3` (schema 56) on top of the `v0.5.2`
-fixes; **not published yet**. `v0.5.1` (schema 53) remains the latest
-published release. Publication requires independent review, green CI on the
-exact commit and explicit owner approval through the manual `Release`
+Status: published release `v0.5.3` (tag `v0.5.3`, schema 56, published
+2026-12-30) on top of the `v0.5.2` fixes. Publication used the manual `Release`
 workflow (`operation=publish` with an explicit `min_version`); branch pushes
 never publish releases. This is a development release, not a production
 readiness guarantee.
@@ -104,5 +102,4 @@ readiness guarantee.
 `v0.5.2` is schema 55; `v0.5.3` is schema 56. Back up PostgreSQL and the
 protected Vault root key, run the one-shot migration job, verify readiness and
 existing agents/Inventory data, then check a discovered PC card and asset
-context. No release, tag, production change or merge is performed until
-independent review and owner approval.
+context. The release is published; upgrades and rollback follow this guide.

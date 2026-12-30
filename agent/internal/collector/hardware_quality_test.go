@@ -278,6 +278,37 @@ func TestWindowsDiskMatchingRequiresProvableUniqueSerial(t *testing.T) {
 	}
 }
 
+func TestLinuxGPUCollectorFinalPCIBDFBehindBridge(t *testing.T) {
+	source := newFixtureSource()
+	source.addDir("/sys/class/drm", "card0", "card1", "card2")
+	uevent := "PCI_ID=10DE:2684\nPCI_VENDOR_ID=10DE\nPCI_DEVICE_ID=2684\nPRODUCT_NAME=NVIDIA Test GPU\n"
+	for _, card := range []string{"card0", "card1", "card2"} {
+		source.addText("/sys/class/drm/"+card+"/device/uevent", uevent)
+	}
+	// Both endpoints sit behind the same upstream bridge (0000:00:01.0);
+	// only the final BDF identifies the physical GPU. card2 repeats card0's
+	// endpoint using a different path spelling and must deduplicate with it.
+	source.addLink("/sys/class/drm/card0/device", "../../../devices/pci0000:00/0000:00:01.0/0000:01:00.0")
+	source.addLink("/sys/class/drm/card1/device", "../../../devices/pci0000:00/0000:00:01.0/0000:02:00.0")
+	source.addLink("/sys/class/drm/card2/device", "../../../devices/pci0000:00/0000:00:01.0/0000:01:00.0")
+
+	if got := pciAddressFromPath("../../../devices/pci0000:00/0000:00:01.0/0000:02:00.0"); got != "0000:02:00.0" {
+		t.Fatalf("expected final endpoint BDF, got %q", got)
+	}
+	gpus, ok := collectLinuxGPUs(source)
+	if !ok || gpus == nil {
+		t.Fatal("GPU collector unavailable or missing")
+	}
+	if len(*gpus) != 2 {
+		t.Fatalf("expected 2 physical GPUs behind one bridge, got %d: %+v", len(*gpus), *gpus)
+	}
+	for _, gpu := range *gpus {
+		if derefString(gpu.Model) != "NVIDIA Test GPU" || derefString(gpu.PCIID) != "10de:2684" {
+			t.Fatalf("unexpected GPU model/PCI ID: %+v", gpu)
+		}
+	}
+}
+
 func TestLinuxGPUCollectorDeduplicatesByPhysicalPCIBDF(t *testing.T) {
 	source := newFixtureSource()
 	source.addDir("/sys/class/drm", "card0", "card1", "card2", "card3", "card4", "card5", "card6")

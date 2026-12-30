@@ -38,6 +38,7 @@ source tests/schema-smoke.sh
 source tests/inventory_identity_upgrade.sh
 source tests/agent_pc_upgrade.sh
 source tests/agent_pc_review_upgrade.sh
+source tests/agent_pc_review_058_upgrade.sh
 export MIRV_TEST_BASE="$base"
 python3 tests/identity-smoke.py
 node tests/web-smoke.mjs

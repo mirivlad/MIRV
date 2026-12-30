@@ -117,6 +117,15 @@ def upload(agent_id, auth, snap, expected=201):
                   headers={**auth, "Content-Type": "application/json"})
 
 
+def import_offline(org, snap):
+    snap = copy.deepcopy(snap)
+    snap["agent_id"] = None
+    snap["sample_id"] = str(uuid.uuid4())
+    snap["source"] = "offline"
+    return expect(AP + "/agents/import", 201, "POST",
+                  {"org_id": org, "snapshot": snap, "request_key": rkey("imp")}, opener=root, csrf=True)
+
+
 def systems(c, org, match="", query="", offset=0):
     p = ["org_id=" + org, "offset=" + str(offset)]
     if match:
@@ -528,29 +537,48 @@ assert "duplicate_inventory_number" in next(v for k, v in race_res if k == "err"
 assert len([a for a in assets(root, org_c) if a["inventory_number"] == race_inv]) == 1
 assert len([a for a in assets(root, org_c) if a["name"].startswith("Race inv")]) == 1
 
-# Shared serial-less printer adopted by two PCs concurrently reuses one standalone card.
+# Shared serial-less printer: one explicit card can be reused across PCs, but
+# model/name alone never auto-merges. Two later PCs select the existing card
+# concurrently and both link it atomically.
 org_sh = new_org(root, "Concurrent shared peripheral")
-ag_sh1, auth_sh1 = enroll(root, org_sh, "shared-1-" + SUF)
-ag_sh2, auth_sh2 = enroll(root, org_sh, "shared-2-" + SUF)
-upload(ag_sh1, auth_sh1, fixture("snapshot-real-pc.json"))
-upload(ag_sh2, auth_sh2, fixture("snapshot-real-pc.json"))
+for n in (1, 2, 3):
+    ag, auth = enroll(root, org_sh, "shared-%d-%s" % (n, SUF))
+    upload(ag, auth, fixture("snapshot-real-pc.json"))
 sh_dets = [system_detail(root, r["id"]) for r in systems(root, org_sh)]
-assert len(sh_dets) == 2
-sh_periphs = []
+assert len(sh_dets) == 3
+sh_printer_obs = []
 for sd in sh_dets:
     pr = next(p for p in preview(root, sd["id"])["peripherals"] if p["peripheral_kind"] == "printer")
-    sh_periphs.append({"observation_id": pr["observation_id"], "include": True, "inventory_number": None, "asset_id": None})
-sh_res = run_threads([
-    lambda: adopt(root, sh_dets[0]["id"], sh_dets[0], {"name": "Shared PC 1", "kind": "pc", "inventory_number": "SH1-" + SUF, "accounting": "booked"}, [sh_periphs[0]], key=rkey("sh-1")),
-    lambda: adopt(root, sh_dets[1]["id"], sh_dets[1], {"name": "Shared PC 2", "kind": "pc", "inventory_number": "SH2-" + SUF, "accounting": "booked"}, [sh_periphs[1]], key=rkey("sh-2")),
-])
-assert all(k == "ok" for k, _ in sh_res), sh_res
+    assert pr["action"] == "create" and pr["candidates"] == [], pr
+    sh_printer_obs.append(pr["observation_id"])
+sh_first = adopt(root, sh_dets[0]["id"], sh_dets[0], {"name": "Shared PC 1", "kind": "pc", "inventory_number": "SH1-" + SUF, "accounting": "booked"},
+                 [{"observation_id": sh_printer_obs[0], "include": True, "inventory_number": None, "asset_id": None}], key=rkey("sh-1"))
 sh_assets = [a for a in assets(root, org_sh) if a["kind"] == "peripheral"]
 assert len(sh_assets) == 1
+shared_printer_id = sh_assets[0]["id"]
+sh2_preview = next(p for p in preview(root, sh_dets[1]["id"])["peripherals"] if p["peripheral_kind"] == "printer")
+assert sh2_preview["action"] == "ambiguous" and [c["asset_id"] for c in sh2_preview["candidates"]] == [shared_printer_id]
+assert sh2_preview["candidates"][0]["reason"] == "name", sh2_preview
+# Ambiguous weak printer requires explicit choice: no auto-merge and no partial PC card.
+sh2_key = rkey("sh-2")
+adopt(root, sh_dets[1]["id"], sh_dets[1], {"name": "Shared PC 2", "kind": "pc", "inventory_number": "SH2-" + SUF, "accounting": "booked"},
+      [{"observation_id": sh_printer_obs[1], "include": True, "inventory_number": None, "asset_id": None}], key=sh2_key, expected=409, error="lifecycle_conflict")
+assert system_detail(root, sh_dets[1]["id"])["primary_adopted"] is False
+assert len([a for a in assets(root, org_sh) if a["kind"] == "pc"]) == 1
+sh_res = run_threads([
+    lambda: adopt(root, sh_dets[1]["id"], sh_dets[1], {"name": "Shared PC 2", "kind": "pc", "inventory_number": "SH2-" + SUF, "accounting": "booked"},
+                  [{"observation_id": sh_printer_obs[1], "include": True, "inventory_number": None, "asset_id": shared_printer_id}], key=sh2_key),
+    lambda: adopt(root, sh_dets[2]["id"], sh_dets[2], {"name": "Shared PC 3", "kind": "pc", "inventory_number": "SH3-" + SUF, "accounting": "booked"},
+                  [{"observation_id": sh_printer_obs[2], "include": True, "inventory_number": None, "asset_id": shared_printer_id}], key=rkey("sh-3")),
+])
+assert all(k == "ok" for k, _ in sh_res), sh_res
+assert len([a for a in assets(root, org_sh) if a["kind"] == "peripheral"]) == 1
 for _, value in sh_res:
     ctx_sh = admin(root, "/inventory/assets/" + value["asset_id"] + "/agent")
-    assert sh_assets[0]["id"] in {p["id"] for p in ctx_sh["connected_peripherals"]}
-print("PASS: concurrent same/different keys, inventory race and shared peripheral reuse are atomic")
+    assert shared_printer_id in {p["id"] for p in ctx_sh["connected_peripherals"]}
+ctx_sh1 = admin(root, "/inventory/assets/" + sh_first["asset_id"] + "/agent")
+assert shared_printer_id in {p["id"] for p in ctx_sh1["connected_peripherals"]}
+print("PASS: concurrent same/different keys, inventory race and explicit shared-printer reuse are atomic")
 
 # ---------------------------------------------------------------------------
 # 4. SSD conflict between PCs yields a move proposal, never a duplicate disk.
@@ -612,19 +640,30 @@ upload(ag_p2, auth_p2, snap_p2)
 p2row = next(r for r in systems(root, org_p) if r["id"] != p1det["id"])
 p2det = system_detail(root, p2row["id"])
 p2pv = preview(root, p2det["id"])
-# Shared monitors/printers already have cards: preview offers one unique existing candidate, no duplicate creation.
+# Strong serial monitors are verified automatically; the serial-less shared
+# printer is only a name suggestion requiring explicit operator choice.
 shared = [p for p in p2pv["peripherals"] if p["peripheral_kind"] in ("monitor", "printer")]
 assert len(shared) == 3
+shared_monitors = [p for p in shared if p["peripheral_kind"] == "monitor"]
+shared_printer = next(p for p in shared if p["peripheral_kind"] == "printer")
+assert len(shared_monitors) == 2
+for item in shared_monitors:
+    assert item["action"] == "reuse" and len(item["candidates"]) == 1 and item["candidates"][0]["reason"] == "strong", item
+printer_asset_id = next(p["id"] for p in p1_periphs if p["name"] == "HP LaserJet P1005")
+assert shared_printer["action"] == "ambiguous" and len(shared_printer["candidates"]) == 1, shared_printer
+assert shared_printer["candidates"][0]["asset_id"] == printer_asset_id and shared_printer["candidates"][0]["reason"] == "name", shared_printer
+p2_payload = []
 for item in shared:
-    assert item["action"] == "reuse" and len(item["candidates"]) == 1, item
+    p2_payload.append({"observation_id": item["observation_id"], "include": True, "inventory_number": None,
+                       "asset_id": printer_asset_id if item["peripheral_kind"] == "printer" else None})
 p2 = adopt(root, p2det["id"], p2det, {"name": "Peripheral PC 2", "kind": "pc", "inventory_number": "PER2-" + SUF, "accounting": "booked"},
-           [{"observation_id": p["observation_id"], "include": True, "inventory_number": None, "asset_id": None} for p in shared])
+           p2_payload)
 p2_periphs = admin(root, "/inventory/assets/" + p2["asset_id"] + "/agent")["connected_peripherals"]
 assert {p["id"] for p in p2_periphs} <= {p["id"] for p in p1_periphs}
 assert {p["id"] for p in p2_periphs} == {p["id"] for p in p1_periphs}
 periph_assets = [a for a in assets(root, org_p) if a["kind"] == "peripheral"]
 assert len(periph_assets) == 3, periph_assets
-print("PASS: shared monitors and printers reuse one standalone card across PCs")
+print("PASS: strong-serial monitors reuse automatically; shared printer reuses only on explicit selection")
 
 # 5b. Legacy 0.5.2 monitor cards stored as component_type=monitor are reused via
 #     host<->peripheral link without duplicating or rewriting the legacy card.
@@ -799,6 +838,160 @@ adopt(mon_viewer, m5_det["id"], m5_det, {"name": "Viewer PC", "kind": "pc", "inv
       expected=404, error="not_found")
 assert len(assets(root, org_mon)) == before_assets
 print("PASS: distinct monitor serials create separate assets; explicit target conflicts/type/org/ACL and idempotent retries are enforced")
+
+# ---------------------------------------------------------------------------
+# 5d. 0.5.5 review regressions: identical monitors without serial never merge
+#     globally by model/name/EDID; weak suggestions require an explicit choice
+#     (existing card or explicit create_new); inventory_number alone is strong
+#     identity on a card; explicit selection still reuses a shared printer.
+# ---------------------------------------------------------------------------
+org_sm = new_org(root, "Serial-less monitor with EDID")
+
+def serialless_monitor_snapshot(host, with_edid=True):
+    snap = fixture("snapshot-real-pc.json")
+    snap["host"]["hostname"] = host
+    snap["sections"]["system"]["hostname"] = host
+    mon = copy.deepcopy(next(m for m in snap["sections"]["monitors"] if m["model"] == "24EA53"))
+    mon["serial_number"] = None
+    if with_edid:
+        mon["edid_hash"] = "sha256:" + "b" * 64
+    else:
+        mon.pop("edid_hash", None)
+    snap["sections"]["monitors"] = [mon]
+    snap["sections"]["peripherals"] = []
+    return snap
+
+# Same EDID hash / model / no serial on two PCs: create two distinct cards.
+import_offline(org_sm, serialless_monitor_snapshot("nomon-serial-1-" + SUF))
+sm1_det = system_detail(root, systems(root, org_sm)[0]["id"])
+sm1_mon = next(p for p in preview(root, sm1_det["id"])["peripherals"] if p["peripheral_kind"] == "monitor")
+assert sm1_mon["action"] == "create" and sm1_mon["candidates"] == [], sm1_mon
+sm1_res = adopt(root, sm1_det["id"], sm1_det, {"name": "No serial monitor PC 1", "kind": "pc",
+     "inventory_number": "NOMON1-" + SUF, "accounting": "booked"},
+     [{"observation_id": sm1_mon["observation_id"], "include": True, "inventory_number": None, "asset_id": None}])
+assert sm1_res["peripherals"][0]["status"] == "created"
+sm_card1 = sm1_res["peripherals"][0]["asset_id"]
+assert asset(root, sm_card1)["serial_number"] == ""
+# Another identical monitor does not merge.
+import_offline(org_sm, serialless_monitor_snapshot("nomon-serial-2-" + SUF))
+sm2_det = system_detail(root, next(r["id"] for r in systems(root, org_sm) if r["hostname"] == "nomon-serial-2-" + SUF))
+sm2_mon = next(p for p in preview(root, sm2_det["id"])["peripherals"] if p["peripheral_kind"] == "monitor")
+assert sm2_mon["action"] == "create" and sm2_mon["candidates"] == [], sm2_mon
+sm2_res = adopt(root, sm2_det["id"], sm2_det, {"name": "No serial monitor PC 2", "kind": "pc",
+     "inventory_number": "NOMON2-" + SUF, "accounting": "booked"},
+     [{"observation_id": sm2_mon["observation_id"], "include": True, "inventory_number": None, "asset_id": None}])
+sm_card2 = sm2_res["peripherals"][0]["asset_id"]
+assert sm_card2 != sm_card1 and asset(root, sm_card2)["serial_number"] == ""
+assert len([a for a in assets(root, org_sm) if a["kind"] == "peripheral"]) == 2
+
+# No serial and no strong ID at all: name suggestion is ambiguous, not auto.
+org_smw = new_org(root, "Serial-less monitor weak identity")
+import_offline(org_smw, serialless_monitor_snapshot("nomon-weak-1-" + SUF, with_edid=False))
+sw1_det = system_detail(root, systems(root, org_smw)[0]["id"])
+sw1_mon = next(p for p in preview(root, sw1_det["id"])["peripherals"] if p["peripheral_kind"] == "monitor")
+assert sw1_mon["action"] == "create" and sw1_mon["candidates"] == [], sw1_mon
+sw1_res = adopt(root, sw1_det["id"], sw1_det, {"name": "Weak monitor PC 1", "kind": "pc",
+     "inventory_number": "WEAKMON1-" + SUF, "accounting": "booked"},
+     [{"observation_id": sw1_mon["observation_id"], "include": True, "inventory_number": None, "asset_id": None}])
+sw_card1 = sw1_res["peripherals"][0]["asset_id"]
+import_offline(org_smw, serialless_monitor_snapshot("nomon-weak-2-" + SUF, with_edid=False))
+sw2_det = system_detail(root, next(r["id"] for r in systems(root, org_smw) if r["hostname"] == "nomon-weak-2-" + SUF))
+sw2_mon = next(p for p in preview(root, sw2_det["id"])["peripherals"] if p["peripheral_kind"] == "monitor")
+assert sw2_mon["action"] == "ambiguous" and len(sw2_mon["candidates"]) == 1, sw2_mon
+assert sw2_mon["candidates"][0]["asset_id"] == sw_card1 and sw2_mon["candidates"][0]["reason"] == "name", sw2_mon
+sw2_key = rkey("weakmon2")
+sw2_fields = {"name": "Weak monitor PC 2", "kind": "pc", "inventory_number": "WEAKMON2-" + SUF, "accounting": "booked"}
+before_sw_assets = len(assets(root, org_smw))
+adopt(root, sw2_det["id"], sw2_det, sw2_fields,
+      [{"observation_id": sw2_mon["observation_id"], "include": True, "inventory_number": None, "asset_id": None}],
+      key=sw2_key, expected=409, error="lifecycle_conflict")
+assert len(assets(root, org_smw)) == before_sw_assets and system_detail(root, sw2_det["id"])["primary_adopted"] is False
+sw2_new_payload = [{"observation_id": sw2_mon["observation_id"], "include": True, "inventory_number": None, "asset_id": None, "create_new": True}]
+sw2_res = adopt(root, sw2_det["id"], sw2_det, sw2_fields, sw2_new_payload, key=sw2_key)
+assert sw2_res["peripherals"][0]["status"] == "created"
+sw_card2 = sw2_res["peripherals"][0]["asset_id"]
+assert sw_card2 != sw_card1
+sw2_replay = adopt(root, sw2_det["id"], sw2_det, sw2_fields, sw2_new_payload, key=sw2_key)
+assert sw2_replay["asset_id"] == sw2_res["asset_id"] and sw2_replay["peripherals"][0]["asset_id"] == sw_card2
+assert len([a for a in assets(root, org_smw) if a["kind"] == "peripheral"]) == 2
+# A third weak monitor sees both suggestions; explicit existing-card selection
+# reuses the chosen card while no-choice remains rejected.
+import_offline(org_smw, serialless_monitor_snapshot("nomon-weak-3-" + SUF, with_edid=False))
+sw3_det = system_detail(root, next(r["id"] for r in systems(root, org_smw) if r["hostname"] == "nomon-weak-3-" + SUF))
+sw3_mon = next(p for p in preview(root, sw3_det["id"])["peripherals"] if p["peripheral_kind"] == "monitor")
+assert sw3_mon["action"] == "ambiguous" and {c["asset_id"] for c in sw3_mon["candidates"]} == {sw_card1, sw_card2}, sw3_mon
+adopt(root, sw3_det["id"], sw3_det, {"name": "Weak monitor PC 3", "kind": "pc", "inventory_number": "WEAKMON3-" + SUF, "accounting": "booked"},
+      [{"observation_id": sw3_mon["observation_id"], "include": True, "inventory_number": None, "asset_id": None}],
+      expected=409, error="lifecycle_conflict")
+sw3_res = adopt(root, sw3_det["id"], sw3_det, {"name": "Weak monitor PC 3", "kind": "pc", "inventory_number": "WEAKMON3-" + SUF, "accounting": "booked"},
+                [{"observation_id": sw3_mon["observation_id"], "include": True, "inventory_number": None, "asset_id": sw_card1}])
+assert sw3_res["peripherals"][0]["asset_id"] == sw_card1 and sw3_res["peripherals"][0]["status"] == "reused"
+assert len([a for a in assets(root, org_smw) if a["kind"] == "peripheral"]) == 2
+
+# Strong match cannot be bypassed with explicit create_new.
+strong_mon_snap = serialless_monitor_snapshot("nomon-serial-strong-" + SUF)
+strong_mon_snap["sections"]["monitors"][0]["serial_number"] = "REVIEW-STRONG-ONLY-" + SUF
+import_offline(org_sm, strong_mon_snap)
+sm7_det = system_detail(root, next(r["id"] for r in systems(root, org_sm) if r["hostname"] == "nomon-serial-strong-" + SUF))
+sm7_mon = next(p for p in preview(root, sm7_det["id"])["peripherals"] if p["peripheral_kind"] == "monitor")
+assert sm7_mon["action"] == "create" and sm7_mon["candidates"] == [], sm7_mon
+sm7_res = adopt(root, sm7_det["id"], sm7_det, {"name": "Strong serial monitor PC", "kind": "pc",
+      "inventory_number": "NOMONSTR-" + SUF, "accounting": "booked"},
+      [{"observation_id": sm7_mon["observation_id"], "include": True, "inventory_number": None, "asset_id": None}])
+sm7_card = sm7_res["peripherals"][0]["asset_id"]
+snap_sm8 = copy.deepcopy(strong_mon_snap)
+snap_sm8["host"]["hostname"] = "nomon-serial-strong-2-" + SUF
+snap_sm8["sections"]["system"]["hostname"] = "nomon-serial-strong-2-" + SUF
+import_offline(org_sm, snap_sm8)
+sm8_det = system_detail(root, next(r["id"] for r in systems(root, org_sm) if r["hostname"] == "nomon-serial-strong-2-" + SUF))
+sm8_mon = next(p for p in preview(root, sm8_det["id"])["peripherals"] if p["peripheral_kind"] == "monitor")
+assert sm8_mon["action"] == "reuse" and [c["asset_id"] for c in sm8_mon["candidates"]] == [sm7_card], sm8_mon
+before_sm_assets = len(assets(root, org_sm))
+adopt(root, sm8_det["id"], sm8_det, {"name": "Strong conflict via create_new", "kind": "pc", "inventory_number": "NOMONSTR2-" + SUF, "accounting": "booked"},
+      [{"observation_id": sm8_mon["observation_id"], "include": True, "inventory_number": None, "asset_id": None, "create_new": True}],
+      expected=409, error="lifecycle_conflict")
+assert len(assets(root, org_sm)) == before_sm_assets
+
+# Manual card with inventory_number and no serial is strong on the card side:
+# weak name observation is not auto-matched; explicit selection still reuses it.
+org_invnum = new_org(root, "Inventory-number-only peripheral")
+inv_only_card = admin(root, "/inventory/write", 200, "POST", {
+    "org_id": org_invnum, "action": "create", "version": 0, "request_key": rkey("asset"),
+    "fields": {"name": "HP LaserJet P1005", "kind": "peripheral", "inventory_number": "PRN-ONLY-INV-" + SUF}})["id"]
+
+def printer_only_snapshot(host):
+    snap = fixture("snapshot-real-pc.json")
+    snap["host"]["hostname"] = host
+    snap["sections"]["system"]["hostname"] = host
+    snap["sections"]["monitors"] = []
+    printer = copy.deepcopy(next(p for p in snap["sections"]["peripherals"] if p["kind"] == "printer"))
+    snap["sections"]["peripherals"] = [printer]
+    return snap
+
+import_offline(org_invnum, printer_only_snapshot("printer-inv-1-" + SUF))
+pi1_det = system_detail(root, systems(root, org_invnum)[0]["id"])
+pi1_pr = next(p for p in preview(root, pi1_det["id"])["peripherals"] if p["peripheral_kind"] == "printer")
+assert pi1_pr["action"] == "create" and pi1_pr["candidates"] == [], pi1_pr
+pi1_res = adopt(root, pi1_det["id"], pi1_det, {"name": "Printer inv PC 1", "kind": "pc",
+     "inventory_number": "PRINV1-" + SUF, "accounting": "booked"},
+     [{"observation_id": pi1_pr["observation_id"], "include": True, "inventory_number": None, "asset_id": None}])
+pi1_card = pi1_res["peripherals"][0]["asset_id"]
+assert pi1_card != inv_only_card and asset(root, inv_only_card)["serial_number"] == ""
+assert len([a for a in assets(root, org_invnum) if a["kind"] == "peripheral"]) == 2
+import_offline(org_invnum, printer_only_snapshot("printer-inv-2-" + SUF))
+pi2_det = system_detail(root, next(r["id"] for r in systems(root, org_invnum) if r["hostname"] == "printer-inv-2-" + SUF))
+pi2_pr = next(p for p in preview(root, pi2_det["id"])["peripherals"] if p["peripheral_kind"] == "printer")
+# Only the weak card created by PC1 is a suggestion; the inventory-number card is not auto-matched.
+assert pi2_pr["action"] == "ambiguous" and [c["asset_id"] for c in pi2_pr["candidates"]] == [pi1_card], pi2_pr
+assert all(c["asset_id"] != inv_only_card for c in pi2_pr["candidates"])
+pi2_res = adopt(root, pi2_det["id"], pi2_det, {"name": "Printer inv PC 2", "kind": "pc",
+     "inventory_number": "PRINV2-" + SUF, "accounting": "booked"},
+     [{"observation_id": pi2_pr["observation_id"], "include": True, "inventory_number": None, "asset_id": inv_only_card}])
+assert pi2_res["peripherals"][0]["asset_id"] == inv_only_card and pi2_res["peripherals"][0]["status"] == "reused"
+pi2_ctx = admin(root, "/inventory/assets/" + pi2_res["asset_id"] + "/agent")
+assert inv_only_card in {p["id"] for p in pi2_ctx["connected_peripherals"]}
+assert len([a for a in assets(root, org_invnum) if a["kind"] == "peripheral"]) == 2
+print("PASS: serial-less/no-strong monitors stay separate, weak choices are explicit, inventory_number is strong, shared-printer explicit reuse works")
 
 # ---------------------------------------------------------------------------
 # 6. Weak-ID manual acceptance, existing card reuse and safe relink after

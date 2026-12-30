@@ -12,7 +12,7 @@ const labels={
   openAgent:'Карточка агента',linkedAsset:'Связанный актив',inventoryNumber:'Инв. №',serial:'S/N',accounting:'Учёт',employee:'Сотрудник',location:'Помещение',department:'Подразделение',
   configuration:'Конфигурация ПК',motherboard:'Системная плата',cpu:'Процессор',memory:'Оперативная память',disks:'Накопители',gpus:'Видеоадаптеры',nics:'Физические сетевые адаптеры',chassis:'Корпус',otherComponents:'Прочие комплектующие',
   totalMemory:'Всего памяти',memoryModules:'Модули памяти',memoryUnavailable:'Детали модулей недоступны: для чтения SMBIOS нужны права, которых нет у агента. Показан общий объём из ОС.',
-  noComponents:'Комплектующие не обнаружены',peripherals:'Подключённая периферия',noPeripherals:'Подключённая периферия не обнаружена',observed:'Наблюдается',linkedCard:'Учтено карточкой',
+  noComponents:'Комплектующие не обнаружены',peripherals:'Подключённая периферия',noPeripherals:'Подключённая периферия не обнаружена',observed:'Наблюдается',linkedCard:'Учтено карточкой',possibleCard:'Возможная карточка',
   discrepancies:'Расхождения',noDiscrepancies:'Расхождений по этому ПК нет',resolveAck:'Принять к сведению',resolveIgnore:'Игнорировать',resolveOpen:'Открыть снова',
   reconciliation:'Предложения сверки состава',noReconciliation:'Предложений сверки нет',confirmSugg:'Подтвердить',rejectSugg:'Отклонить',
   stockSuggestions:'Предложения склада',noStockSuggestions:'Предложений склада нет',stockCandidate:'Кандидат склада',quantity:'Остаток',
@@ -28,7 +28,7 @@ const labels={
   openAgent:'Agent card',linkedAsset:'Linked asset',inventoryNumber:'Inv. no.',serial:'Serial',accounting:'Accounting',employee:'Employee',location:'Location',department:'Department',
   configuration:'PC configuration',motherboard:'Motherboard',cpu:'Processor',memory:'Memory',disks:'Storage',gpus:'Graphics adapters',nics:'Physical network adapters',chassis:'Chassis',otherComponents:'Other components',
   totalMemory:'Total memory',memoryModules:'Memory modules',memoryUnavailable:'Module details are unavailable: reading SMBIOS requires privileges the agent does not have. The OS total is shown.',
-  noComponents:'No components discovered',peripherals:'Connected peripherals',noPeripherals:'No connected peripherals discovered',observed:'Observed',linkedCard:'Accounted as card',
+  noComponents:'No components discovered',peripherals:'Connected peripherals',noPeripherals:'No connected peripherals discovered',observed:'Observed',linkedCard:'Accounted as card',possibleCard:'Possible card',
   discrepancies:'Discrepancies',noDiscrepancies:'No discrepancies for this PC',resolveAck:'Acknowledge',resolveIgnore:'Ignore',resolveOpen:'Reopen',
   reconciliation:'Composition reconciliation proposals',noReconciliation:'No reconciliation proposals',confirmSugg:'Confirm',rejectSugg:'Reject',
   stockSuggestions:'Stock suggestions',noStockSuggestions:'No stock suggestions',stockCandidate:'Stock candidate',quantity:'Balance',
@@ -157,11 +157,13 @@ export function AgentSystemDetail({api,orgs,lang,detail,loading,error,onRetry,on
   {isSystem&&<section className="panel padded agent-peripherals-section"><h2>{t.peripherals}</h2>
    {peripherals.length===0?<p className="muted">{t.noPeripherals}</p>:<ul className="agent-preview-list">
     {peripherals.map(p=>{
-     const linkedCard=p.matches?.[0]?.asset_name||p.candidates?.[0]?.name;
+     const linkedCard=p.matches?.[0]?.asset_name||'';
+     const possibleCard=!linkedCard?p.candidates?.[0]?.name||'':'';
      return <li key={p.id} data-peripheral-id={p.id}>
       <div><strong>{componentTitle(p,lang)}</strong> <span className="agent-pill">{peripheralLabel(p.peripheral_kind,lang)}</span>
        <div className="agent-sub">{[p.facts?.manufacturer,p.facts?.serial_number?`S/N ${p.facts.serial_number}`:''].filter(Boolean).join(' · ')}</div>
        {linkedCard&&<div className="muted">{t.linkedCard}: {linkedCard}</div>}
+       {possibleCard&&<div className="muted">{t.possibleCard}: {possibleCard}</div>}
       </div><Pill state={linkedCard?'matched':'pending'} label={linkedCard?t.linkedCard:t.observed}/>
      </li>;
     })}

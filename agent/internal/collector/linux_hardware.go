@@ -262,12 +262,16 @@ func normalizePCIAddress(raw string) string {
 }
 
 func pciAddressFromPath(raw string) string {
+	// A sysfs path can contain upstream bridge BDFs before the endpoint device
+	// BDF. Use the final matching component so identical GPUs behind one bridge
+	// remain distinct.
+	address := ""
 	for _, part := range strings.Split(strings.ReplaceAll(raw, "\\", "/"), "/") {
-		if address := normalizePCIAddress(part); address != "" {
-			return address
+		if candidate := normalizePCIAddress(part); candidate != "" {
+			address = candidate
 		}
 	}
-	return ""
+	return address
 }
 
 // pciBDFForDRM returns the physical PCI address of a DRM card from the PCI

@@ -307,6 +307,17 @@ try{
   snap.sections.monitors=[mon];snap.sections.peripherals=[];
   return snap;
  }
+ function seriallessMonitorSnapshot(host,withEdid){
+  const snap=structuredClone(fixtureBase);
+  snap.source='offline';snap.agent_id=null;snap.sample_id=crypto.randomUUID();
+  snap.host.hostname=host;snap.sections.system.hostname=host;
+  const mon=structuredClone(snap.sections.monitors.find(m=>m.model==='24EA53'));
+  mon.serial_number=null;
+  if(withEdid)mon.edid_hash='sha256:'+createHash('sha256').update('same-serialless-edid').digest('hex');
+  else delete mon.edid_hash;
+  snap.sections.monitors=[mon];snap.sections.peripherals=[];
+  return snap;
+ }
  async function importSnapshot(snap){await req('/agents/import',{org_id:orgId,snapshot:snap,request_key:crypto.randomUUID()},201)}
  async function openDiscoveredSystem(host){
   await page.locator('#nav-agent-discovered').click();
@@ -342,6 +353,41 @@ try{
   const rows=await req('/inventory/assets?org='+orgId+'&offset=0');
   return rows.find(a=>a.inventory_number===inv);
  }
+ // Shared serial-less printer: UI shows possible card and explicit choices,
+ // never auto-merges by model alone.
+ const sharedHost='review-shared-printer-'+suffix;
+ const sharedSnap=structuredClone(fixtureBase);
+ sharedSnap.source='offline';sharedSnap.agent_id=null;sharedSnap.sample_id=crypto.randomUUID();
+ sharedSnap.host.hostname=sharedHost;sharedSnap.sections.system.hostname=sharedHost;
+ await importSnapshot(sharedSnap);
+ await openDiscoveredSystem(sharedHost);
+ await page.locator('#agent-accept-pc').click();
+ await page.locator('#agent-adopt-title').waitFor();
+ await page.waitForFunction(()=>document.querySelectorAll('[data-peripheral-preview]').length===6);
+ const printerRow=page.locator('[data-peripheral-preview][data-kind="printer"]');
+ assert.equal(await printerRow.getAttribute('data-action'),'ambiguous','printer by model requires explicit choice');
+ assert.equal(await printerRow.locator('[data-peripheral-include]').isChecked(),false,'ambiguous printer not auto-selected');
+ assert.ok((await printerRow.innerText()).includes('Possible cards'),'printer suggestion displayed');
+ const assetsForPrinter=await req('/inventory/assets?org='+orgId+'&offset=0');
+ const sharedPrinter=assetsForPrinter.find(a=>a.kind==='peripheral'&&a.name==='HP LaserJet P1005');
+ assert.ok(sharedPrinter,'existing printer card present for explicit choice');
+ await printerRow.locator('[data-peripheral-include]').check();
+ const printerSelect=printerRow.locator('[data-peripheral-asset]');
+ await printerSelect.waitFor();
+ const printerOptions=await printerSelect.locator('option').evaluateAll(opts=>opts.map(o=>o.value));
+ assert.ok(printerOptions.includes(sharedPrinter.id)&&printerOptions.includes('__new__'),'printer select offers existing and create-new choices: '+JSON.stringify(printerOptions));
+ await printerSelect.selectOption(sharedPrinter.id);
+ const sharedInv='SHARED-PRN-UI-'+suffix;
+ await page.locator('#agent-adopt-inventory').fill(sharedInv);
+ await page.locator('#agent-adopt-submit').click();
+ await page.locator('.inv-facts').waitFor();
+ await page.locator('#inv-open-discovered').waitFor();
+ const assetsAfterShared=await req('/inventory/assets?org='+orgId+'&offset=0');
+ assert.equal(assetsAfterShared.filter(a=>a.kind==='peripheral'&&a.name==='HP LaserJet P1005').length,1,'shared printer card reused without duplicate');
+ const sharedPcAsset=assetsAfterShared.find(a=>a.inventory_number===sharedInv);
+ const sharedPcCtx=await req('/inventory/assets/'+sharedPcAsset.id+'/agent');
+ assert.ok(sharedPcCtx.connected_peripherals.some(p=>p.id===sharedPrinter.id),'shared printer linked to second PC');
+
  const monitorSerial1='REVIEW-DISTINCT-1',monitorSerial2='REVIEW-DISTINCT-2';
  const pcMon1=await acceptMonitorPC('review-mon-pc1-'+suffix,monitorSerial1,'MON-UI-1-'+suffix,false);
  let monitorCards=(await req('/inventory/assets?org='+orgId+'&offset=0')).filter(a=>a.kind==='peripheral'&&a.serial_number===monitorSerial1&&a.name.includes('24EA53'));
@@ -359,9 +405,54 @@ try{
  const pcMon3Ctx=await req('/inventory/assets/'+pcMon3.id+'/agent');
  assert.ok(pcMon3Ctx.connected_peripherals.some(p=>p.id===monitorCard1),'same serial linked the existing monitor card');
  assert.ok(await page.locator('.inv-agent-context').innerText().then(t=>t.includes('24EA53')),'asset card shows connected monitor context');
+
+ // Two identical monitors without serial: one with shared EDID, one without
+ // any strong ID. Neither model nor EDID may merge them globally; a weak
+ // suggestion requires explicit choice, including explicit create_new.
+ async function acceptSeriallessMonitor(host,withEdid,inv,expectAction){
+  await importSnapshot(seriallessMonitorSnapshot(host,withEdid));
+  await openDiscoveredSystem(host);
+  await page.locator('#agent-accept-pc').click();
+  await page.locator('#agent-adopt-title').waitFor();
+  const row=page.locator('[data-peripheral-preview][data-kind="monitor"]');
+  await row.waitFor();
+  assert.equal(await row.getAttribute('data-action'),expectAction,'serial-less monitor action for '+host);
+  if(expectAction==='ambiguous'){
+   assert.equal(await row.locator('[data-peripheral-include]').isChecked(),false,'weak monitor not auto-selected');
+   assert.ok((await row.innerText()).includes('Possible cards'),'weak monitor suggestion shown');
+   await row.locator('[data-peripheral-include]').check();
+   const sel=row.locator('[data-peripheral-asset]');
+   await sel.waitFor();
+   const options=await sel.locator('option').evaluateAll(opts=>opts.map(o=>o.value));
+   assert.ok(options.includes('__new__'),'weak monitor offers explicit create-new choice: '+JSON.stringify(options));
+   await sel.selectOption('__new__');
+   await row.locator('[data-peripheral-inventory]').waitFor();
+   await row.locator('[data-peripheral-inventory]').fill(inv+'-P');
+  }else{
+   assert.equal(await row.locator('[data-peripheral-include]').isChecked(),true,'create action monitor selected by default');
+   assert.ok((await row.innerText()).includes('A separate asset will be created'),'monitor create preview');
+  }
+  await page.locator('#agent-adopt-inventory').fill(inv);
+  await page.locator('#agent-adopt-submit').click();
+  await page.locator('.inv-facts').waitFor();
+  await page.locator('#inv-open-discovered').waitFor();
+  const rows=await req('/inventory/assets?org='+orgId+'&offset=0');
+  return rows.find(a=>a.inventory_number===inv);
+ }
+ const seriallessBase=(await req('/inventory/assets?org='+orgId+'&offset=0')).filter(a=>a.kind==='peripheral'&&a.name.includes('24EA53')&&a.serial_number==='').length;
+ await acceptSeriallessMonitor('review-nomon-edid1-'+suffix,true,'NOMON-UI-1-'+suffix,'create');
+ await acceptSeriallessMonitor('review-nomon-edid2-'+suffix,true,'NOMON-UI-2-'+suffix,'create');
+ let seriallessCards=(await req('/inventory/assets?org='+orgId+'&offset=0')).filter(a=>a.kind==='peripheral'&&a.name.includes('24EA53')&&a.serial_number==='');
+ assert.equal(seriallessCards.length,seriallessBase+2,'two identical serial-less monitors with EDID created two cards');
+ await acceptSeriallessMonitor('review-nomon-weak1-'+suffix,false,'NOMON-UI-3-'+suffix,'create');
+ const weakCreated=await acceptSeriallessMonitor('review-nomon-weak2-'+suffix,false,'NOMON-UI-4-'+suffix,'ambiguous');
+ seriallessCards=(await req('/inventory/assets?org='+orgId+'&offset=0')).filter(a=>a.kind==='peripheral'&&a.name.includes('24EA53')&&a.serial_number==='');
+ assert.equal(seriallessCards.length,seriallessBase+4,'explicit create_new created a second weak serial-less monitor card');
+ const weakCtx=await req('/inventory/assets/'+weakCreated.id+'/agent');
+ assert.ok(weakCtx.connected_peripherals.some(p=>p.serial_number===''&&p.name.includes('24EA53')),'explicit create_new monitor linked to its PC');
  assert.deepEqual(await page.evaluate(()=>window.__agentCSP),[]);
  assert.deepEqual(errors,[]);
- console.log('PASS: real Linux agent install/registration, full PC discovery/adoption/asset card Playwright scenario, rescan, narrow/EN/dark, duplicate error, peripherals, link-existing and distinct-serial monitor identity checks');
+ console.log('PASS: real Linux agent install/registration, full PC discovery/adoption/asset card Playwright scenario, rescan, narrow/EN/dark, duplicate error, peripherals, link-existing, distinct-serial and serial-less monitor identity, and explicit shared-printer choice checks');
  console.log('SCREENSHOTS: '+screenshotDir);
  await cleanup();
  orgId=null;

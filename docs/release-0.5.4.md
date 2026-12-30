@@ -1,10 +1,12 @@
 # M.I.R.V. 0.5.4 — repeat-review fixes for GPU/disk identity and peripheral adoption (release notes)
 
-Status: prepared for release `v0.5.4` (schema 57) on top of published
-`v0.5.3` (schema 56). `v0.5.3` remains the latest published release until the
-exact commit passes CI and the manual `Release` workflow succeeds with
-`operation=publish` and `min_version=0.5.0`; branch pushes never publish
-releases. This is a development release, not a production-readiness guarantee.
+Status: published release `v0.5.4` (tag `v0.5.4`, schema 57, published
+2026-12-30) on top of published `v0.5.3` (schema 56). Publication used the
+manual `Release` workflow with `operation=publish` and `min_version=0.5.0`;
+branch pushes never publish releases. This is a development release, not a
+production-readiness guarantee. Peripheral matching was tightened further in
+`v0.5.5` (schema 58): name/EDID-only suggestions never auto-merge and require
+explicit choice; see [release-0.5.5.md](release-0.5.5.md).
 
 ## Fixes
 

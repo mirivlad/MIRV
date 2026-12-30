@@ -14,14 +14,14 @@ operator installation/operations/recovery is in
 [agent-operations.md](agent-operations.md) and configuration examples are in
 [`agent/examples/`](../agent/examples/README.md). The configured MIRV
 server is the trust source; no publisher signing keys or GitHub signing
-secrets are used. `v0.5.3` was published on 30.12.2026 (tag `v0.5.3`, schema 56,
-published after the 30.12.2026 `v0.5.2` release; see
-[release-0.5.3.md](release-0.5.3.md) and
-[release-0.5.2.md](release-0.5.2.md)). The current branch (schema 57, including
+secrets are used. `v0.5.4` was published on 30.12.2026 (tag `v0.5.4`, schema 57,
+after the 30.12.2026 `v0.5.2` and `v0.5.3` releases; see
+[release-0.5.4.md](release-0.5.4.md), [release-0.5.3.md](release-0.5.3.md) and
+[release-0.5.2.md](release-0.5.2.md)). The current branch (schema 58, including
 keyless approval migration 054, inventory result/history migration 055, PC
-adoption/hardware quality migration 056 and the non-destructive peripheral
-review migration 057) is prepared for `v0.5.4`
-([release-0.5.4.md](release-0.5.4.md)) and is not published yet. Keyless
+adoption/hardware quality migration 056, peripheral review migration 057 and
+explicit peripheral identity migration 058) is prepared for `v0.5.5`
+([release-0.5.5.md](release-0.5.5.md)) and is not published yet. Keyless
 registration with administrator approval is the default; optional
 registration keys remain as bootstrap-only automatic registration, and the
 server serves preconfigured packages with embedded server URL (and key only
@@ -820,7 +820,7 @@ error_message, timestamps and version.
   cascades into or deletes external objects. Media/snapshot evidence endpoints
   follow the same organization ACL and return only authorized summaries.
 
-### 5.10 System-centric PC adoption and peripherals (0.5.3, review fixes in 0.5.4)
+### 5.10 System-centric PC adoption and peripherals (0.5.3, review fixes in 0.5.4/0.5.5)
 
 Migration 056 extends the existing discovered/matching/Inventory service and
 keeps the legacy endpoints in section 5.5 compatible. Additional
@@ -844,10 +844,12 @@ session+CSRF endpoints:
   `has_strong_id`, `can_create`, warnings (`weak_identity`, `strong_match`,
   `strong_conflict`, `already_linked`, `invalid_target`), candidate cards,
   per-internal-component preview (`create|reuse|conflict|ambiguous|skipped`)
-  and per-peripheral candidates/action (`create|reuse|ambiguous`).
+  and per-peripheral candidates/action (`create|reuse|ambiguous`). Only a
+  definitive serial/inventory strong match yields `reuse`; weak model/name
+  suggestions yield `ambiguous` and require an explicit choice.
 - `POST /api/v1/agents/discovered/{id}/adopt` —
   `{version, fields, asset_id?, peripherals:[{observation_id, include,
-  inventory_number?, asset_id?}], request_key}`. With no `asset_id` and
+  inventory_number?, asset_id?, create_new?}], request_key}`. With no `asset_id` and
   `strong_state=unmatched`, one transaction creates the primary-inventory PC
   and its internal components (origin `primary_inventory`, no stock movements,
   no per-component actions); with `asset_id`, it links the system to an
@@ -862,13 +864,17 @@ session+CSRF endpoints:
   to the agent and observation (no unsafe auto-merge). Monitors/printers become
   standalone `peripheral` assets linked to the host via the existing typed
   links (optional own inventory number); keyboards/mice/other peripherals are
-  selectable or left observed (`include:false`). Reliable unique candidate
-  cards are reused; legacy 0.5.2 `kind=component` monitor/peripheral cards are
-  also reused and linked to the PC without rewriting their kind, parent or
-  fields (and remain outside internal reconciliation); multiple candidates
-  require an explicit choice (no duplicate shared printer per PC). Every write
-  uses existing Inventory lifecycle/audit/versioning and `agent_requests`
-  idempotency; failure rolls back the whole operation.
+  selectable or left observed (`include:false`). Automatic reuse requires
+  definitive serial/inventory strong identity; model/name or EDID-only
+  suggestions require explicit `asset_id` selection or `create_new:true`, and
+  weak ambiguity without a choice is rejected. A serial-less shared printer
+  card can be explicitly selected and reused across PCs; one model is not
+  automatic proof of shared physical identity. Legacy 0.5.2 `kind=component`
+  monitor/peripheral cards are also reused via explicit selection/strong
+  identity and linked without rewriting their kind, parent or fields (outside
+  internal reconciliation). Every write uses existing Inventory
+  lifecycle/audit/versioning and `agent_requests` idempotency; failure rolls
+  back the whole operation.
 - `GET /api/v1/inventory/assets/{id}/agent` — organization-ACL agent context
   for an asset card: linked system observation, agent, latest snapshot and
   snapshot history, discrepancies, composition reconciliation proposals and
@@ -878,15 +884,28 @@ session+CSRF endpoints:
   distinct serials are distinct assets (name matching is disabled whenever the
   observation has a strong identifier or the target card has a strong
   identity), explicit target selection validates organization, kind/type,
-  manufacturer, strong-ID conflict and compatibility, and reliable
-  serial-less shared-printer reuse stays intact. Existing 0.5.3 links that
-  violate these rules are reported as open `accounting` discrepancies with
-  `details.reason=peripheral_link_review` and serial/issue context; cards,
+  manufacturer, strong-ID conflict and compatibility. Existing 0.5.3 links
+  that violate these rules are reported as open `accounting` discrepancies
+  with `details.reason=peripheral_link_review` and serial/issue context; cards,
   links and history are not changed automatically. Linux GPU deduplication
   uses physical PCI BDF (retaining identical GPUs in different slots while
   deduplicating repeated DRM nodes), and Windows disk matching uses only a
   non-placeholder serial that is unique on both WMI disk lists (no order,
   model or size fallback; missing/ambiguous fields stay untouched).
+
+  **0.5.5 review fixes (migration 058):** the sysfs fallback takes the final
+  endpoint PCI BDF rather than an upstream bridge, so identical GPUs behind one
+  bridge remain distinct. `peripheral_asset_has_strong` counts the card's own
+  normalized `inventory_number`; automatic peripheral strong matching is
+  limited to serial/inventory identity (EDID hash or model/name never
+  auto-merges individual peripherals). Weak name candidates are explicit
+  choices: `asset_id` reuses an existing validated card, `create_new:true`
+  creates a separate card (and cannot bypass a strong candidate). Shared
+  serial-less printers remain reusable by explicit selection with atomic
+  concurrent linking. Migration 058 flags legacy weak-name, EDID-only and
+  inventory-only links as `peripheral_link_review` discrepancies with
+  `issue=weak_identity_unverified`/`strong_identifier_unverified`, preserving
+  all cards and links.
 
 ### 5.6 Installation artifacts and offline import
 
@@ -1123,7 +1142,7 @@ runs in `tests/compose-smoke.sh` (Chromium and, when enabled, Firefox).
   validated `min_version` (`--min-version` in `build-release.sh`, and the
   `min_version` workflow input for `publish`, validated as semver not newer
   than the release tag); for `v0.5.1` the minimum compatible installed version
-  is `0.5.0` (recommended for `v0.5.2` through `v0.5.4` as well). The image serves
+  is `0.5.0` (recommended for `v0.5.2` through `v0.5.5` as well). The image serves
   `/api/v1/mirv-agent/artifacts/manifest.json`, `install.sh`, `install.ps1`,
   `/{version}/{artifact}`, `install-options` and configured download packages
   from the exact verified build.
@@ -1164,7 +1183,7 @@ runs in `tests/compose-smoke.sh` (Chromium and, when enabled, Firefox).
   platform/version/min_version errors, unsafe staged file, replaced/corrupted
   install, service restart/health failure and `.previous` rollback for Linux
   amd64/arm64 and Windows modern/legacy builds, plus full unsigned catalog
-  build/serve/install/update e2e, generated `v0.5.2`–`v0.5.4` manifests with
+  build/serve/install/update e2e, generated `v0.5.2`–`v0.5.5` manifests with
   `min_version=0.5.0`, configured keyless/auto package installs and the
   isolated `0.5.0 -> 0.5.1` update scenario plus `0.5.1 -> 0.5.2` upgrade
   coverage (server schema and agent update path).
@@ -1438,17 +1457,26 @@ Core tables and invariants:
   multiplicity matching, manual-link precedence/conflict and remove-confirm
   completeness/ignored presence checks. Replaces `primary_inventory` to honor
   `no_reuse` for acceptance of additional serial-less components.
+- **058 `inventory_pc_identity_fixes`**: TMS #380 0.5.5 review fixes.
+  Published migrations 056/057 are not edited. Restricts automatic peripheral
+  strong matching to serial/inventory identifiers (excluding EDID hash as
+  automatic proof), adds the card's normalized `inventory_number` to
+  `peripheral_asset_has_strong`, replaces preview/adopt logic so weak name
+  candidates are never auto-reused and require explicit `asset_id` or
+  `create_new:true` choice (strong candidates cannot be bypassed), and
+  non-destructively flags legacy weak/EDID/inventory links as open
+  `peripheral_link_review` discrepancies with serial/inventory context.
 - **057 `inventory_pc_review_fixes`**: TMS #380 repeat-review fixes for 0.5.4.
   Published migration 056 is not edited. Replaces peripheral candidate and
   adoption compatibility helpers so strong identifiers (serial/inventory)
   never fall back to model/name merging; name fallback is limited to
-  observations and cards without strong identities (keeping shared-printer
-  reuse); explicit targets verify type, organization, manufacturer, strong-ID
-  conflict and compatibility. Non-destructively scans existing active
-  peripheral links and creates open `accounting` discrepancies with
-  `details.reason=peripheral_link_review` (issue and observed/target serials)
-  without unlinking, deleting or rewriting cards or links; existing helper
-  privileges are revoked from runtime except `discovered_adopt`.
+  observations and cards without strong identities; explicit targets verify
+  type, organization, manufacturer, strong-ID conflict and compatibility.
+  Non-destructively scans existing active peripheral links and creates open
+  `accounting` discrepancies with `details.reason=peripheral_link_review`
+  (issue and observed/target serials) without unlinking, deleting or rewriting
+  cards or links; existing helper privileges are revoked from runtime except
+  `discovered_adopt`.
 - **056 `inventory_pc_adoption`**: TMS #380. Adds virtual-NIC/peripheral
   classification helpers and triggers, filters virtual NICs from material
   identifiers/proposals/discrepancy & stock lists, extends `primary_inventory`
@@ -1811,6 +1839,6 @@ release decision). The list below is the verification coverage map.
   builds all 11 artifacts, embeds the unsigned manifest/catalog and installers
   in the image, verifies the exact published image and publishes without
   publisher keys or GitHub signing secrets; branch pushes and ordinary CI
-  runs never publish a release. `v0.5.2` and `v0.5.3` were published on
-  29–30.12.2026; the schema-57 `v0.5.4` work requires the same owner approval,
+  runs never publish a release. `v0.5.2`–`v0.5.4` were published on
+  30.12.2026; the schema-58 `v0.5.5` work requires the same owner approval,
   independent review and green CI on the exact commit.

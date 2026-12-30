@@ -327,7 +327,20 @@ assert len(components(root, host_id)) == 7
 ctx2 = admin(root, "/inventory/assets/" + host_id + "/agent")
 assert len(ctx2["snapshots"]) == 1 and ctx2["observation"]["id"] == detail["id"]
 
-print("PASS: grouped real-PC system, readable configuration, one-step acceptance, peripherals and unchanged rescan")
+# A real component disappearance creates a new snapshot and reconciliation proposal
+# without moving stock or editing the card automatically.
+changed = copy.deepcopy(real)
+changed["sections"]["disks"] = changed["sections"]["disks"][:1]
+changed_up = upload(agent, auth, changed)
+assert changed_up["status"] == "accepted" and changed_up.get("changed") is True, changed_up
+assert len(admin(root, "/agents/" + agent + "/snapshots?offset=0")) == 2
+assert len(components(root, host_id)) == 7
+assert admin(root, "/inventory/stock?org=" + org + "&offset=0") == stock_before
+proposals = admin(root, "/agents/inventory-suggestions?org_id=" + org + "&status=suggested&offset=0")
+assert any(g["operation"] == "remove_component" and g["system_observation_id"] == detail["id"] for g in proposals), proposals
+assert any(g["operation"] == "remove_component" for g in system_detail(root, detail["id"])["inventory_suggestions"])
+
+print("PASS: grouped real-PC system, readable configuration, one-step acceptance, peripherals, unchanged and changed rescan")
 
 # ---------------------------------------------------------------------------
 # 2. Strong identifier conflict, duplicate inventory number rollback and link existing.
@@ -375,6 +388,19 @@ existing_d = admin(root, "/inventory/write", 200, "POST", {
     "org_id": org_d, "action": "create", "version": 0, "request_key": rkey("asset"),
     "fields": {"name": "Existing dated PC", "kind": "pc", "inventory_number": "DUP-INV-" + SUF}})["id"]
 n_assets_before = len(assets(root, org_d))
+
+# Optimistic version is mandatory (0 does not bypass the check), and directory
+# references must belong to this organization and matching kind.
+adopt(root, ddet["id"], ddet, {"name": "Zero version", "kind": "pc", "inventory_number": "ZERO-" + SUF, "accounting": "unrecorded"}, [], version=0, expected=400, error="invalid_input")
+assert len(assets(root, org_d)) == n_assets_before and system_detail(root, ddet["id"])["primary_adopted"] is False
+dept_d = dir_record(root, org_d, "department", "Duplicate dept")["id"]
+staff_d = dir_record(root, org_d, "staff", "Duplicate staff")["id"]
+dept_s = dir_record(root, org_s, "department", "Foreign dept")["id"]
+adopt(root, ddet["id"], ddet, {"name": "Bad dept", "kind": "pc", "department_id": dept_s}, [], expected=409, error="invalid_parent")
+adopt(root, ddet["id"], ddet, {"name": "Wrong kind", "kind": "pc", "department_id": staff_d}, [], expected=409, error="invalid_parent")
+adopt(root, ddet["id"], ddet, {"name": "Bad uuid", "kind": "pc", "department_id": "not-a-uuid"}, [], expected=400, error="invalid_input")
+assert len(assets(root, org_d)) == n_assets_before
+
 adopt(root, ddet["id"], ddet, {"name": "Rollback PC", "kind": "pc", "inventory_number": "DUP-INV-" + SUF, "accounting": "booked"}, [], expected=409, error="duplicate_inventory_number")
 after_assets = assets(root, org_d)
 assert len(after_assets) == n_assets_before and existing_d in [a["id"] for a in after_assets]
@@ -390,7 +416,31 @@ assert len(assets(root, org_d)) == n_assets_before
 ddet_rollback = system_detail(root, ddet["id"])
 assert ddet_rollback["linked_asset"] is None and ddet_rollback["primary_adopted"] is False
 assert preview(root, ddet["id"])["can_create"] is True
-print("PASS: strong conflict cannot be bypassed, link-existing adopts components, duplicate inventory and peripheral failures roll back")
+
+# Duplicate peripheral inventory number after host/component/first-peripheral work
+# must roll back the whole acceptance, and the failed request key is free to retry.
+existing_periph_inv = admin(root, "/inventory/write", 200, "POST", {
+    "org_id": org_d, "action": "create", "version": 0, "request_key": rkey("asset"),
+    "fields": {"name": "Existing peripheral inv", "kind": "peripheral", "inventory_number": "PDUP-INV-" + SUF}})["id"]
+n_assets_before = len(assets(root, org_d))
+pv_d = preview(root, ddet["id"])
+first_periphs = pv_d["peripherals"][:2]
+periph_dup_key = rkey("periph-dup")
+dup_payload = [
+    {"observation_id": first_periphs[0]["observation_id"], "include": True, "inventory_number": None, "asset_id": None},
+    {"observation_id": first_periphs[1]["observation_id"], "include": True, "inventory_number": "PDUP-INV-" + SUF, "asset_id": None},
+]
+adopt(root, ddet["id"], ddet, {"name": "Rollback periph inv", "kind": "pc", "inventory_number": "OK-PC-" + SUF, "accounting": "booked"},
+      dup_payload, key=periph_dup_key, expected=409, error="duplicate_inventory_number")
+assert len(assets(root, org_d)) == n_assets_before and existing_periph_inv in [a["id"] for a in assets(root, org_d)]
+ddet_rollback = system_detail(root, ddet["id"])
+assert ddet_rollback["primary_adopted"] is False and preview(root, ddet["id"])["can_create"] is True
+fixed_payload = copy.deepcopy(dup_payload)
+fixed_payload[1]["inventory_number"] = None
+retry = adopt(root, ddet["id"], ddet_rollback, {"name": "Retry after rollback", "kind": "pc",
+     "inventory_number": "OK-PC-" + SUF, "accounting": "booked", "department_id": dept_d}, fixed_payload, key=periph_dup_key)
+assert retry["asset_id"] and len(components(root, retry["asset_id"])) == 7
+print("PASS: strong conflict cannot be bypassed, link-existing adopts components, version/directory validation and all rollback paths")
 
 # ---------------------------------------------------------------------------
 # 3. Concurrent/repeated acceptance is atomic and idempotent.
@@ -421,10 +471,85 @@ assert all(kind == "ok" for kind, _ in results), results
 assert len({value["asset_id"] for _, value in results}) == 1, results
 created_hosts = [a for a in assets(root, org_c) if a["name"] == "Concurrent PC"]
 assert len(created_hosts) == 1 and len(components(root, created_hosts[0]["id"])) == 7
+# Same request key with changed payload is rejected without touching the original.
+adopt(root, cdet["id"], cdet, {"name": "Concurrent changed", "kind": "pc", "inventory_number": "CONCCHG-" + SUF, "accounting": "unrecorded"}, [], key=ckey, expected=409, error="request_key_conflict")
+assert len([a for a in assets(root, org_c) if a["name"].startswith("Concurrent PC") or a["name"] == "Concurrent changed"]) == 1
 # A stale different request key is rejected as a revision conflict, not a duplicate.
 adopt(root, cdet["id"], cdet, {"name": "Concurrent PC 2", "kind": "pc", "inventory_number": "CONC2-" + SUF, "accounting": "unrecorded"}, [], expected=409, error="revision_conflict")
 assert len([a for a in assets(root, org_c) if a["name"].startswith("Concurrent PC")]) == 1
-print("PASS: concurrent and repeated acceptance are idempotent and atomic")
+
+def run_threads(fns):
+    out = []
+    def wrap(fn):
+        try:
+            out.append(("ok", fn()))
+        except AssertionError as exc:
+            out.append(("err", str(exc)))
+    threads = [threading.Thread(target=wrap, args=(fn,)) for fn in fns]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    return out
+
+# Two different keys racing on the same system/version: one wins, one conflicts.
+ag_cd, auth_cd = enroll(root, org_c, "concurrent-diff-" + SUF)
+snap_cd = fixture("snapshot-real-pc.json")
+snap_cd["host"]["hostname"] = "concurrent-diff-" + SUF
+snap_cd["sections"]["system"]["hostname"] = "concurrent-diff-" + SUF
+upload(ag_cd, auth_cd, snap_cd)
+cd_det = system_detail(root, next(r["id"] for r in systems(root, org_c) if r["hostname"] == "concurrent-diff-" + SUF))
+diff_res = run_threads([
+    lambda: adopt(root, cd_det["id"], cd_det, {"name": "Concurrent diff", "kind": "pc", "inventory_number": "CD-A-" + SUF, "accounting": "unrecorded"}, [], key=rkey("cd-a")),
+    lambda: adopt(root, cd_det["id"], cd_det, {"name": "Concurrent diff", "kind": "pc", "inventory_number": "CD-B-" + SUF, "accounting": "unrecorded"}, [], key=rkey("cd-b")),
+])
+assert sum(1 for k, _ in diff_res if k == "ok") == 1 and sum(1 for k, _ in diff_res if k == "err") == 1, diff_res
+assert "revision_conflict" in next(v for k, v in diff_res if k == "err")
+assert len([a for a in assets(root, org_c) if a["name"] == "Concurrent diff"]) == 1
+
+# Two systems racing for the same inventory number: one succeeds, one rolls back.
+ag_r1, auth_r1 = enroll(root, org_c, "race-inv-1-" + SUF)
+ag_r2, auth_r2 = enroll(root, org_c, "race-inv-2-" + SUF)
+for host_race, auth_race in [("race-inv-1-" + SUF, auth_r1), ("race-inv-2-" + SUF, auth_r2)]:
+    snap_race = fixture("snapshot-real-pc.json")
+    snap_race["host"]["hostname"] = host_race
+    snap_race["sections"]["system"]["hostname"] = host_race
+    upload(ag_r1 if host_race.startswith("race-inv-1-") else ag_r2, auth_race, snap_race)
+race_dets = [system_detail(root, r["id"]) for r in systems(root, org_c) if r["hostname"].startswith("race-inv-")]
+assert len(race_dets) == 2
+race_inv = "RACE-INV-" + SUF
+race_res = run_threads([
+    lambda: adopt(root, race_dets[0]["id"], race_dets[0], {"name": "Race inv 1", "kind": "pc", "inventory_number": race_inv, "accounting": "unrecorded"}, [], key=rkey("ri-1")),
+    lambda: adopt(root, race_dets[1]["id"], race_dets[1], {"name": "Race inv 2", "kind": "pc", "inventory_number": race_inv, "accounting": "unrecorded"}, [], key=rkey("ri-2")),
+])
+assert sum(1 for k, _ in race_res if k == "ok") == 1 and sum(1 for k, _ in race_res if k == "err") == 1, race_res
+assert "duplicate_inventory_number" in next(v for k, v in race_res if k == "err")
+assert len([a for a in assets(root, org_c) if a["inventory_number"] == race_inv]) == 1
+assert len([a for a in assets(root, org_c) if a["name"].startswith("Race inv")]) == 1
+
+# Shared serial-less printer adopted by two PCs concurrently reuses one standalone card.
+org_sh = new_org(root, "Concurrent shared peripheral")
+ag_sh1, auth_sh1 = enroll(root, org_sh, "shared-1-" + SUF)
+ag_sh2, auth_sh2 = enroll(root, org_sh, "shared-2-" + SUF)
+upload(ag_sh1, auth_sh1, fixture("snapshot-real-pc.json"))
+upload(ag_sh2, auth_sh2, fixture("snapshot-real-pc.json"))
+sh_dets = [system_detail(root, r["id"]) for r in systems(root, org_sh)]
+assert len(sh_dets) == 2
+sh_periphs = []
+for sd in sh_dets:
+    pr = next(p for p in preview(root, sd["id"])["peripherals"] if p["peripheral_kind"] == "printer")
+    sh_periphs.append({"observation_id": pr["observation_id"], "include": True, "inventory_number": None, "asset_id": None})
+sh_res = run_threads([
+    lambda: adopt(root, sh_dets[0]["id"], sh_dets[0], {"name": "Shared PC 1", "kind": "pc", "inventory_number": "SH1-" + SUF, "accounting": "booked"}, [sh_periphs[0]], key=rkey("sh-1")),
+    lambda: adopt(root, sh_dets[1]["id"], sh_dets[1], {"name": "Shared PC 2", "kind": "pc", "inventory_number": "SH2-" + SUF, "accounting": "booked"}, [sh_periphs[1]], key=rkey("sh-2")),
+])
+assert all(k == "ok" for k, _ in sh_res), sh_res
+sh_assets = [a for a in assets(root, org_sh) if a["kind"] == "peripheral"]
+assert len(sh_assets) == 1
+for _, value in sh_res:
+    ctx_sh = admin(root, "/inventory/assets/" + value["asset_id"] + "/agent")
+    assert sh_assets[0]["id"] in {p["id"] for p in ctx_sh["connected_peripherals"]}
+print("PASS: concurrent same/different keys, inventory race and shared peripheral reuse are atomic")
 
 # ---------------------------------------------------------------------------
 # 4. SSD conflict between PCs yields a move proposal, never a duplicate disk.
@@ -499,6 +624,30 @@ assert {p["id"] for p in p2_periphs} == {p["id"] for p in p1_periphs}
 periph_assets = [a for a in assets(root, org_p) if a["kind"] == "peripheral"]
 assert len(periph_assets) == 3, periph_assets
 print("PASS: shared monitors and printers reuse one standalone card across PCs")
+
+# 5b. Legacy 0.5.2 monitor cards stored as component_type=monitor are reused via
+#     host<->peripheral link without duplicating or rewriting the legacy card.
+org_lm = new_org(root, "Legacy monitor reuse")
+legacy_monitor = admin(root, "/inventory/write", 200, "POST", {
+    "org_id": org_lm, "action": "create", "version": 0, "request_key": rkey("asset"),
+    "fields": {"name": "Legacy LG 24EA53", "kind": "component", "component_type": "monitor",
+               "serial_number": "MON-LG-24EA53-1", "manufacturer": "LG"}})["id"]
+ag_lm, auth_lm = enroll(root, org_lm, "legacy-monitor-" + SUF)
+upload(ag_lm, auth_lm, fixture("snapshot-real-pc.json"))
+lm_det = system_detail(root, systems(root, org_lm)[0]["id"])
+lm_pv = preview(root, lm_det["id"])
+lm_mon = next(p for p in lm_pv["peripherals"] if p["peripheral_kind"] == "monitor" and p["name"] == "24EA53")
+assert lm_mon["action"] == "reuse" and [c["asset_id"] for c in lm_mon["candidates"]] == [legacy_monitor], lm_mon
+lm_res = adopt(root, lm_det["id"], lm_det, {"name": "Legacy monitor PC", "kind": "pc",
+     "inventory_number": "LM-PC-" + SUF, "accounting": "booked"},
+     [{"observation_id": lm_mon["observation_id"], "include": True, "inventory_number": None, "asset_id": None}])
+assert lm_res["peripherals"][0]["asset_id"] == legacy_monitor and lm_res["peripherals"][0]["status"] == "reused"
+lm_ctx = admin(root, "/inventory/assets/" + lm_res["asset_id"] + "/agent")
+assert legacy_monitor in {p["id"] for p in lm_ctx["connected_peripherals"]}
+assert not [a for a in assets(root, org_lm) if a["kind"] == "peripheral"]
+legacy_after = asset(root, legacy_monitor)
+assert legacy_after["kind"] == "component" and legacy_after["component_type"] == "monitor" and legacy_after["name"] == "Legacy LG 24EA53"
+print("PASS: legacy 0.5.2 monitor card is reused and linked without rewriting or duplication")
 
 # ---------------------------------------------------------------------------
 # 6. Weak-ID manual acceptance, existing card reuse and safe relink after
@@ -593,7 +742,7 @@ assert preview(other, b_detail["id"])["can_create"] is True
 expect(AP + "/agents/discovered-systems?org_id=" + org + "&offset=0", 403, "GET", opener=other, error="forbidden")
 expect(AP + "/agents/discovered/" + detail["id"], 404, "GET", opener=other, error="not_found")
 expect(AP + "/agents/discovered/" + detail["id"] + "/adoption-preview", 404, "GET", opener=other, error="not_found")
-expect(AP + "/agents/discovered/" + detail["id"] + "/adopt", 404, "POST", {"version": 0, "request_key": rkey("x"), "fields": {}, "peripherals": []}, opener=other, csrf=True, error="not_found")
+expect(AP + "/agents/discovered/" + detail["id"] + "/adopt", 404, "POST", {"version": detail["version"], "request_key": rkey("x"), "fields": {}, "peripherals": []}, opener=other, csrf=True, error="not_found")
 expect(AP + "/inventory/assets/" + host_id + "/agent", 404, "GET", opener=other, error="not_found")
 # Viewer of B cannot adopt even in B.
 viewer_name = "ro-viewer-" + SUF
@@ -603,7 +752,17 @@ viewer = new_client(viewer_name)
 vd = system_detail(viewer, b_rows[0]["id"])
 assert preview(viewer, vd["id"])["can_create"] is True
 expect(AP + "/agents/discovered/" + vd["id"] + "/adopt", 404, "POST", {"version": vd["version"], "request_key": rkey("ro"), "fields": {"name": "No", "kind": "pc", "inventory_number": "", "accounting": "unrecorded"}, "peripherals": []}, opener=viewer, csrf=True, error="not_found")
-print("PASS: organization ACL enforced for systems, detail, preview, adoption and asset card context")
+# Archived organizations are inaccessible through org_role for detailed views/adoption
+# (no existence leak); restoring re-enables access.
+org_arch = new_org(root, "Archive block")
+ag_arch, auth_arch = enroll(root, org_arch, "archived-" + SUF)
+upload(ag_arch, auth_arch, fixture("snapshot-real-pc.json"))
+arch_det = system_detail(root, systems(root, org_arch)[0]["id"])
+admin(root, "/organizations/" + org_arch + "/change", 200, "POST", {"action": "archive"})
+adopt(root, arch_det["id"], arch_det, {"name": "Archived PC", "kind": "pc", "inventory_number": "", "accounting": "unrecorded"}, [], expected=404, error="not_found")
+admin(root, "/organizations/" + org_arch + "/change", 200, "POST", {"action": "restore"})
+assert assets(root, org_arch) == []
+print("PASS: organization ACL enforced for systems, detail, preview, adoption, asset card context and archived orgs")
 
 for created in created_orgs:
     purge_delete(root, created)

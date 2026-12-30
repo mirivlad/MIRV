@@ -133,8 +133,12 @@ test "$(db_psql -c "SELECT (('$systems_json'::jsonb)->0->>'peripheral_count')::i
 preview_json="$(runtime_psql -c "SELECT mirv_agent.discovered_adoption_preview(sha256(convert_to('upgrade-session','UTF8')),'$obs_id'::uuid,NULL)")"
 test "$(db_psql -c "SELECT (('$preview_json'::jsonb)->>'can_create')::text")" = true
 test "$(db_psql -c "SELECT jsonb_array_length(('$preview_json'::jsonb)->'components')")" = 1
+test "$(db_psql -c "SELECT jsonb_array_length(('$preview_json'::jsonb)->'peripherals')")" = 1
+mon_obs="$(db_psql -c "SELECT ('$preview_json'::jsonb)->'peripherals'->0->>'observation_id'")"
+test -n "$mon_obs"
+periph_payload="[{\"observation_id\":\"$mon_obs\",\"include\":true,\"inventory_number\":null,\"asset_id\":null}]"
 # Accept the legacy system in one operation with directory references and verify no virtual junk card.
-adopt_json="$(runtime_psql -c "SELECT mirv_agent.discovered_adopt(sha256(convert_to('upgrade-session','UTF8')),'$obs_id'::uuid,NULL,'{\"name\":\"Upgraded PC\",\"kind\":\"pc\",\"inventory_number\":\"UPG-001\",\"accounting\":\"booked\",\"department_id\":\"d8000000-0000-4000-8000-000000000001\",\"location_id\":\"d8000000-0000-4000-8000-000000000002\",\"user_id\":\"d8000000-0000-4000-8000-000000000003\",\"responsible_id\":\"d8000000-0000-4000-8000-000000000003\"}'::jsonb,'[]'::jsonb,'upgrade-adopt-001',1)")"
+adopt_json="$(runtime_psql -c "SELECT mirv_agent.discovered_adopt(sha256(convert_to('upgrade-session','UTF8')),'$obs_id'::uuid,NULL,'{\"name\":\"Upgraded PC\",\"kind\":\"pc\",\"inventory_number\":\"UPG-001\",\"accounting\":\"booked\",\"department_id\":\"d8000000-0000-4000-8000-000000000001\",\"location_id\":\"d8000000-0000-4000-8000-000000000002\",\"user_id\":\"d8000000-0000-4000-8000-000000000003\",\"responsible_id\":\"d8000000-0000-4000-8000-000000000003\"}'::jsonb,'$periph_payload'::jsonb,'upgrade-adopt-001',1)")"
 new_asset="$(db_psql -c "SELECT '$adopt_json'::jsonb->>'asset_id'")"
 test -n "$new_asset"
 test "$(db_psql -c "SELECT name||'|'||inventory_number||'|'||accounting FROM mirv_inv.assets WHERE id='$new_asset'::uuid")" = 'Upgraded PC|UPG-001|booked'
@@ -142,8 +146,13 @@ test "$(db_psql -c "SELECT (mirv_inv.asset_json('$new_asset'::uuid)->>'user_name
 test "$(db_psql -c "SELECT count(*) FROM mirv_inv.assets WHERE parent_id='$new_asset'::uuid AND kind='component' AND component_type='disk' AND serial_number='LEG-SSD-1'")" = 1
 test "$(db_psql -c "SELECT count(*) FROM mirv_inv.assets WHERE org_id='b8000000-0000-4000-8000-000000000001' AND serial_number='AABBCCDDEE01'")" = 0
 test "$(db_psql -c "SELECT name||'|'||serial_number FROM mirv_inv.assets WHERE id='e8000000-0000-4000-8000-000000000001'")" = 'Manual legacy PC|LEG-SER-001'
-test "$(db_psql -c "SELECT name FROM mirv_inv.assets WHERE id='e8000000-0000-4000-8000-000000000002'")" = 'Legacy monitor card'
-echo 'PASS: schema-055 (0.5.2) database upgrade preserves legacy data, filters virtual NICs and adopts legacy PC via new service'
+test "$(db_psql -c "SELECT name||'|'||kind||'|'||component_type FROM mirv_inv.assets WHERE id='e8000000-0000-4000-8000-000000000002'")" = 'Legacy monitor card|component|monitor'
+test "$(db_psql -c "SELECT ('$adopt_json'::jsonb)->'peripherals'->0->>'asset_id'")" = 'e8000000-0000-4000-8000-000000000002'
+test "$(db_psql -c "SELECT ('$adopt_json'::jsonb)->'peripherals'->0->>'status'")" = reused
+test "$(db_psql -c "SELECT count(*) FROM mirv_inv.links WHERE asset_id='$new_asset'::uuid AND target_asset_id='e8000000-0000-4000-8000-000000000002'::uuid")" = 1
+ctx_json="$(runtime_psql -c "SELECT mirv_inv.asset_agent_context(sha256(convert_to('upgrade-session','UTF8')),'$new_asset'::uuid)")"
+test "$(db_psql -c "SELECT ('$ctx_json'::jsonb)->'connected_peripherals'->0->>'id'")" = 'e8000000-0000-4000-8000-000000000002'
+echo 'PASS: schema-055 (0.5.2) database upgrade preserves legacy data, removes virtual NICs, reuses legacy monitor and adopts legacy PC via new service'
 cleanup_upgrade
 trap - EXIT
 if [[ -n "$prev_exit_trap" ]]; then eval "$prev_exit_trap"; fi

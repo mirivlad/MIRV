@@ -40,7 +40,10 @@ readiness guarantee.
   existing typed links; keyboards/mice/other peripherals can stay observed or
   be selected for accounting. Reliable unique existing cards are reused (shared
   printers are not duplicated per PC); ambiguous candidates require a choice;
-  serial numbers are never invented.
+  serial numbers are never invented. Legacy 0.5.2 component-typed monitor/
+  peripheral cards are preserved and reused via links without rewriting the
+  card's kind, parent or fields; mandatory optimistic version checks protect
+  concurrent accept/link mutations.
 - **Asset card working context.** The PC asset card shows inventory number,
   employee, department/location, composition, connected standalone
   peripherals, linked agent, latest snapshot, snapshot/change history,
@@ -80,7 +83,14 @@ readiness guarantee.
 - `tests/agent-pc-e2e.sh` + `web/agent-pc-smoke.mjs`: real Linux agent
   native install/registration/snapshot and full Playwright scenario from
   request result through one-step acceptance to asset card and unchanged
-  rescan, plus before/after/narrow screenshots.
+  rescan, plus before/after/narrow screenshots including the narrow adoption
+  form; duplicate inventory UI error, readable fixture configuration and
+  peripherals, optional peripheral selection, dark/EN link-existing and
+  peripheral creation are verified in Chromium and Firefox. Independent
+  adversarial API checks cover CSRF/ACL, directory scope, rollback variants,
+  strong/ambiguous conflicts, concurrent same/different keys, inventory-number
+  and shared-peripheral races, changed-rescan proposals and legacy monitor
+  reuse; actual v0.5.1 upgrade is also re-run.
 - `tests/agent_pc_upgrade.sh`, `tests/schema-smoke.sh`,
   `tests/inventory_identity_upgrade.sh`, `tests/org-upgrade-smoke.sh`,
   `tests/compose-smoke.sh` (restore, upgrades, browser).

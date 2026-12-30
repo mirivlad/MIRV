@@ -1,7 +1,7 @@
 import {chromium,firefox} from 'playwright';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {existsSync,mkdirSync,mkdtempSync,rmSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 
@@ -62,7 +62,7 @@ try{
  });
  page=await context.newPage();
  page.on('pageerror',e=>errors.push(String(e)));
- page.on('console',m=>{if(m.type()==='error'&&!m.text().includes('401 (Unauthorized)'))errors.push('console: '+m.text())});
+ page.on('console',m=>{if(m.type()==='error'&&!m.text().includes('401 (Unauthorized)')&&!m.text().includes('409 (Conflict)'))errors.push('console: '+m.text())});
  await page.goto(base);
  await page.locator('#username').fill('rootadmin');
  await page.locator('#password').fill(password);
@@ -134,7 +134,9 @@ try{
  await page.locator('#agent-accept-pc').click();
  await page.locator('#agent-adopt-name').waitFor();
  assert.equal(await page.locator('#agent-adopt-name').inputValue(),hostName);
+ assert.ok((await page.locator('.agent-adopt').innerText()).includes('Сотрудник — запись справочника'),'employee vs asset hint visible');
  const inventoryNumber='INV-PC-'+suffix;
+ const duplicateInventory='DUP-UI-'+suffix;
  await page.locator('#agent-adopt-inventory').fill(inventoryNumber);
  await page.waitForFunction(sel=>document.querySelector(sel)?.options.length>1,'#agent-adopt-user');
  await page.locator('#agent-adopt-user').selectOption(employee);
@@ -147,6 +149,17 @@ try{
  await page.waitForFunction(()=>document.querySelectorAll('[data-component-preview]').length>0);
  assert.equal(await page.locator('#agent-adopt-submit').isEnabled(),true);
  await page.screenshot({path:join(screenshotDir,'02-accept-form.png'),fullPage:true});
+ // Server-side duplicate inventory error is shown in the form and nothing is adopted.
+ await req('/inventory/write',{org_id:orgId,action:'create',version:0,request_key:crypto.randomUUID(),fields:{name:'Existing UI duplicate '+suffix,kind:'pc',inventory_number:duplicateInventory}});
+ await page.locator('#agent-adopt-inventory').fill(duplicateInventory);
+ await page.locator('#agent-adopt-submit').click();
+ await page.locator('#agent-adopt-error').waitFor();
+ assert.ok((await page.locator('#agent-adopt-error').innerText()).includes('Инвентарный номер уже используется в этой организации'),'localized duplicate inventory error');
+ assert.ok(await page.locator('.agent-detail-page').isVisible(),'still on discovered PC card after failed adoption');
+ assert.ok((await page.locator('#agent-adopt-inventory').inputValue())===duplicateInventory);
+ const dupPcs=(await req('/inventory/assets?org='+orgId+'&offset=0')).filter(a=>a.inventory_number===duplicateInventory);
+ assert.equal(dupPcs.length,1,'failed UI adoption created no duplicate card');
+ await page.locator('#agent-adopt-inventory').fill(inventoryNumber);
  await page.locator('#agent-adopt-submit').click();
 
  // Direct transition to the PC asset card: composition, employee, agent context.
@@ -189,6 +202,7 @@ try{
  await page.reload();
  await page.locator('.inv-facts').waitFor();
  await page.locator('.inv-agent-context').waitFor();
+ await page.waitForFunction(n=>document.querySelectorAll('.inv-component-list li').length===n,componentCount);
  assert.equal(await page.locator('.inv-component-list li').count(),componentCount);
  assert.ok((await page.locator('.inv-agent-context').innerText()).includes(snapshotSample));
 
@@ -204,9 +218,82 @@ try{
  await page.locator('#agent-open-asset').waitFor();
  assert.ok((await page.locator('#agent-open-asset').innerText()).includes('Open asset card'));
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'no horizontal overflow on narrow discovered card');
+
+ // Synthetic real-PC fixture (offline import): readable config/peripherals, narrow
+ // adoption form, and link-existing flow with peripheral creation in EN/dark.
+ await page.setViewportSize({width:1440,height:900});
+ const linkTarget=(await req('/inventory/write',{org_id:orgId,action:'create',version:0,request_key:crypto.randomUUID(),fields:{name:'Existing linked PC '+suffix,kind:'pc',manufacturer:'Gigabyte Technology Co., Ltd.',inventory_number:'LINK-'+suffix,accounting:'booked'}})).id;
+ const fixtureSnap=JSON.parse(readFileSync('tests/fixtures/mirv-agent/snapshot-real-pc.json','utf8'));
+ const fixtureHost='fixture-pc-'+suffix;
+ fixtureSnap.source='offline';fixtureSnap.agent_id=null;fixtureSnap.sample_id=crypto.randomUUID();
+ fixtureSnap.host.hostname=fixtureHost;fixtureSnap.sections.system.hostname=fixtureHost;
+ await req('/agents/import',{org_id:orgId,snapshot:fixtureSnap,request_key:crypto.randomUUID()},201);
+ if(await page.locator('#agent-detail-back').count()) await page.locator('#agent-detail-back').click();
+ await page.locator('main h1').filter({hasText:'Discovered devices'}).waitFor();
+ await page.locator('#agent-discovered-f-org').selectOption(orgId);
+ await page.locator('#agent-discovered-f-q').fill(fixtureHost);
+ const fixtureRow=page.locator('#agent-discovered-table tbody tr').filter({hasText:fixtureHost});
+ await fixtureRow.waitFor();
+ await fixtureRow.locator('[data-discovered-open]').click();
+ await page.locator('.agent-detail-page').waitFor();
+ await page.locator('main h1').filter({hasText:fixtureHost}).waitFor();
+ const configText=await page.locator('.agent-configuration').innerText();
+ for(const label of ['Motherboard','Processor','Memory','Storage','Graphics adapters','Physical network adapters']) assert.ok(configText.includes(label),'configuration includes '+label);
+ assert.ok(configText.includes('Module details are unavailable'),'honest RAM module unavailability shown');
+ assert.ok(configText.includes('Total memory'),'OS RAM total shown');
+ const configItems=await page.locator('.agent-config-item').allInnerTexts();
+ assert.ok(configItems.some(t=>t.includes('eth0')),'physical NIC shown in configuration');
+ assert.ok(!configItems.some(t=>/veth|docker0|br-0f31a2/.test(t)),'virtual NICs not shown as material components');
+ const periphText=await page.locator('.agent-peripherals-section').innerText();
+ for(const label of ['24EA53','VE258','HP LaserJet P1005','Keyboard','Mouse','ITE Device']) assert.ok(periphText.includes(label),'peripheral shown: '+label);
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'no overflow on fixture PC detail');
+ await page.locator('.agent-detail-technical summary').click();
+ assert.ok((await page.locator('.agent-detail-technical').innerText()).includes('Technical identifiers and raw data'));
+
+ // Accept form: preview components, optional peripheral selection and narrow layout.
+ await page.locator('#agent-accept-pc').click();
+ await page.locator('#agent-adopt-title').waitFor();
+ assert.ok((await page.locator('#agent-adopt-title').innerText()).includes('Accept PC into accounting'));
+ await page.waitForFunction(()=>document.querySelectorAll('[data-peripheral-preview]').length===6);
+ await page.waitForFunction(()=>document.querySelectorAll('[data-component-preview]').length>0);
+ assert.equal(await page.locator('[data-peripheral-include]').evaluateAll(boxes=>boxes.filter(b=>b.checked).length),3,'monitors and printer included by default');
+ const keyboardRow=page.locator('[data-peripheral-preview][data-kind="keyboard"]');
+ assert.equal(await keyboardRow.locator('[data-peripheral-include]').isChecked(),false);
+ await keyboardRow.locator('[data-peripheral-include]').check();
+ await keyboardRow.locator('[data-peripheral-inventory]').waitFor();
+ await keyboardRow.locator('[data-peripheral-inventory]').fill('KB-UI-'+suffix);
+ await page.setViewportSize({width:390,height:844});
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'no horizontal overflow on narrow adoption form');
+ assert.equal(await page.locator('main h1').count(),1);
+ await page.screenshot({path:join(screenshotDir,'05-narrow-adoption-form.png'),fullPage:true});
+ await page.locator('#agent-adopt-cancel').click();
+ await page.locator('#agent-adopt-title').waitFor({state:'detached'});
+ await page.setViewportSize({width:1440,height:900});
+
+ // Dark/EN link-existing flow creates standalone peripherals and preserves the card.
+ await page.locator('#theme').click();
+ await page.locator('#agent-link-existing').click();
+ await page.locator('#agent-adopt-title').waitFor();
+ assert.ok((await page.locator('#agent-adopt-title').innerText()).includes('Link to an existing card'),'link form English title: '+(await page.locator('#agent-adopt-title').innerText()));
+ await page.waitForFunction(()=>document.querySelectorAll('[data-peripheral-preview]').length===6);
+ await page.waitForFunction(sel=>document.querySelector(sel)?.options.length>1,'#agent-adopt-asset');
+ await page.locator('#agent-adopt-asset').selectOption(linkTarget);
+ await page.waitForFunction(name=>document.querySelector('#agent-adopt-preview-host')?.innerText.includes(name),'Existing linked PC '+suffix);
+ await page.waitForFunction(()=>{const b=document.getElementById('agent-adopt-submit');return b&&!b.disabled});
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'no overflow on dark link form');
+ await page.locator('#agent-adopt-submit').click();
+ await page.locator('.inv-facts').waitFor();
+ assert.ok(page.url().includes('/inventory'),'link-existing navigated to asset card');
+ assert.ok((await page.locator('main h1').innerText()).includes('Existing linked PC '+suffix));
+ assert.ok((await page.locator('.inv-facts').innerText()).includes('LINK-'+suffix));
+ const linkedCtx=await req('/inventory/assets/'+linkTarget+'/agent');
+ assert.ok(linkedCtx.connected_peripherals.length>=3,'linked peripherals visible in asset context');
+ const linkedPeriphNames=linkedCtx.connected_peripherals.map(p=>p.name);
+ assert.ok(linkedPeriphNames.some(n=>n.includes('24EA53'))&&linkedPeriphNames.some(n=>n.includes('HP LaserJet P1005')));
+ assert.equal(await page.locator('.inv-component-list li').count()>0,true,'linked PC received internal components');
  assert.deepEqual(await page.evaluate(()=>window.__agentCSP),[]);
  assert.deepEqual(errors,[]);
- console.log('PASS: real Linux agent install/registration, full PC discovery/adoption/asset card Playwright scenario, rescan and narrow/EN checks');
+ console.log('PASS: real Linux agent install/registration, full PC discovery/adoption/asset card Playwright scenario, rescan, narrow/EN/dark, duplicate error, peripherals and link-existing checks');
  console.log('SCREENSHOTS: '+screenshotDir);
  await cleanup();
  orgId=null;

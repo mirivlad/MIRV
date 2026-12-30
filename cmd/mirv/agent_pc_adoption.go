@@ -108,7 +108,7 @@ func (s *identity) agentAdopt(w http.ResponseWriter, r *http.Request) {
 	if in.Version != nil {
 		version = *in.Version
 	}
-	if !orgIDPattern.MatchString(id) || !agentRequestKey(in.RequestKey) || version < 0 || version > 2147483646 {
+	if !orgIDPattern.MatchString(id) || !agentRequestKey(in.RequestKey) || version < 1 || version > 2147483646 {
 		failure(w, 400, "invalid_input")
 		return
 	}

@@ -146,8 +146,29 @@ on top of the `v0.5.2` fixes.
   keeping one snapshot/card/component set, RU/EN, desktop and 390px narrow
   viewport with no horizontal overflow, CSP/console errors clean. Screenshots
   `01-before-accept.png`, `02-accept-form.png`, `03-after-accept.png`,
-  `04-narrow-asset.png` are produced by the test (default gitignored
-  `.work/agent-pc-screenshots`).
+  `04-narrow-asset.png` and `05-narrow-adoption-form.png` are produced by the
+  test (default gitignored `.work/agent-pc-screenshots`).
+- Independent review hardening (2026-12-30, owner-authorized self-verification
+  before merge/release): adversarial API checks on a fresh isolated stack
+  covered session/CSRF/Origin negatives, viewer/editor/foreign-org ACL,
+  archived-org denial, directory scope/kind/archive validation, mandatory
+  optimistic `version >= 1`, atomic rollback (including duplicate peripheral
+  inventory numbers and retry with the same failed key), strong-match/wrong
+  target/link guards, ambiguous peripheral explicit choice, concurrent
+  same-key/different-key adoption, competing inventory-number race, shared
+  peripheral reuse race, changed-rescan reconciliation proposals, audit without
+  secrets, legacy 0.5.2 monitor-card reuse, schema-055 upgrade and real v0.5.1
+  upgrade. Two defects were found and fixed before publication: `version=0`
+  could bypass optimistic checks, and legacy component-typed monitor cards were
+  offered as reuse candidates but rejected on adopt (now reused via
+  `mirv_inv.links` without rewriting the card; legacy component monitor/
+  peripheral cards remain outside internal reconciliation). Preview reload now
+  disables submit while loading. Playwright additionally verifies duplicate
+  inventory UI error/rollback, fixture readable configuration/peripherals,
+  optional peripheral selection, narrow adoption form, EN/dark link-existing
+  flow, physical-only NIC display and asset-card context; it passes in
+  Chromium and Firefox. The schema-055 upgrade test now also reuses and links a
+  legacy monitor card and verifies asset context.
 - Upgrade/compatibility (`tests/agent_pc_upgrade.sh`, `tests/schema-smoke.sh`,
   `tests/inventory_identity_upgrade.sh`): populated schema-055 (0.5.2)
   database upgraded to 056 preserves existing manual/primary cards, links,

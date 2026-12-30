@@ -853,18 +853,20 @@ session+CSRF endpoints:
   validates organization-scoped directory references (`user_id` staff,
   `department_id`, `location_id`, `responsible_id`), server-side unique
   inventory number (optional; never invented), kind `pc|server`, accounting
-  state and `name`; `version` is optimistic concurrency and `request_key`
-  gives idempotent replay with conflict on changed payload. Strong matches
+  state and `name`; `version` (required, >= 1) is optimistic concurrency and
+  `request_key` gives idempotent replay with conflict on changed payload. Strong matches
   require linking and conflicts/ambiguity cannot be bypassed. A weak-ID
   system can be explicitly accepted only after the warning and remains bound
   to the agent and observation (no unsafe auto-merge). Monitors/printers become
   standalone `peripheral` assets linked to the host via the existing typed
   links (optional own inventory number); keyboards/mice/other peripherals are
   selectable or left observed (`include:false`). Reliable unique candidate
-  cards are reused; multiple candidates require an explicit choice (no
-  duplicate shared printer per PC). Every write uses existing Inventory
-  lifecycle/audit/versioning and `agent_requests` idempotency; failure rolls
-  back the whole operation.
+  cards are reused; legacy 0.5.2 `kind=component` monitor/peripheral cards are
+  also reused and linked to the PC without rewriting their kind, parent or
+  fields (and remain outside internal reconciliation); multiple candidates
+  require an explicit choice (no duplicate shared printer per PC). Every write
+  uses existing Inventory lifecycle/audit/versioning and `agent_requests`
+  idempotency; failure rolls back the whole operation.
 - `GET /api/v1/inventory/assets/{id}/agent` — organization-ACL agent context
   for an asset card: linked system observation, agent, latest snapshot and
   snapshot history, discrepancies, composition reconciliation proposals and

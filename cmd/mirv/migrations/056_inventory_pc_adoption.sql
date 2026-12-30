@@ -370,6 +370,8 @@ CREATE OR REPLACE FUNCTION mirv_inv.link_catalog(p_actor uuid,p_asset uuid)
   OR (t.kind='software' AND a.kind IN ('server','pc','network','peripheral','vm'))
   OR (a.kind IN ('server','pc','network') AND t.kind='peripheral')
   OR (a.kind='peripheral' AND t.kind IN ('server','pc','network'))
+  OR (a.kind IN ('server','pc','network') AND t.kind='component' AND t.component_type IN ('monitor','peripheral'))
+  OR (a.kind='component' AND a.component_type IN ('monitor','peripheral') AND t.kind IN ('server','pc','network'))
  )
  AND mirv_dir.org_role(p_actor,t.org_id) IS NOT NULL
  UNION ALL
@@ -896,7 +898,7 @@ CREATE OR REPLACE FUNCTION mirv_agent.discovered_adopt(p_token bytea,p_id uuid,p
  SELECT id INTO actor FROM mirv_auth.session_user(p_token);
  IF actor IS NULL THEN RAISE EXCEPTION 'forbidden' USING ERRCODE='42501'; END IF;
  IF p_id IS NULL OR p_key IS NULL OR p_key !~ '^[A-Za-z0-9_.:-]{1,128}$'
-  OR p_version IS NULL OR p_version NOT BETWEEN 0 AND 2147483646
+  OR p_version IS NULL OR p_version NOT BETWEEN 1 AND 2147483646
   OR p_fields IS NULL OR jsonb_typeof(p_fields)<>'object'
   OR p_peripherals IS NULL OR jsonb_typeof(p_peripherals)<>'array' OR jsonb_array_length(p_peripherals)>256
  THEN RAISE EXCEPTION 'invalid input' USING ERRCODE='22023'; END IF;
@@ -914,7 +916,7 @@ CREATE OR REPLACE FUNCTION mirv_agent.discovered_adopt(p_token bytea,p_id uuid,p
   IF prior.operation<>'agent.discovered.adopt' OR prior.fingerprint<>fp THEN RAISE EXCEPTION 'request conflict' USING ERRCODE='23505'; END IF;
   RETURN prior.result;
  END IF;
- IF p_version>0 AND o.version<>p_version THEN RAISE EXCEPTION 'revision conflict' USING ERRCODE='M0011'; END IF;
+ IF o.version<>p_version THEN RAISE EXCEPTION 'revision conflict' USING ERRCODE='M0011'; END IF;
  IF o.primary_adopted_at IS NOT NULL THEN RAISE EXCEPTION 'invalid lifecycle state' USING ERRCODE='M0014'; END IF;
  IF p_asset_id IS NULL THEN
   IF EXISTS(SELECT 1 FROM jsonb_each(p_fields) e
@@ -992,7 +994,9 @@ CREATE OR REPLACE FUNCTION mirv_agent.discovered_adopt(p_token bytea,p_id uuid,p
   IF target_periph IS NOT NULL THEN
    SELECT * INTO periph_asset FROM mirv_inv.assets WHERE id=target_periph AND org_id=o.org_id FOR UPDATE;
    IF NOT FOUND THEN RAISE EXCEPTION 'not found' USING ERRCODE='M0010'; END IF;
-   IF periph_asset.kind<>'peripheral' OR periph_asset.archived_at IS NOT NULL OR periph_asset.disposition<>'retained' THEN
+   IF (periph_asset.kind<>'peripheral'
+       AND NOT (periph_asset.kind='component' AND periph_asset.component_type IN ('monitor','peripheral')))
+    OR periph_asset.archived_at IS NOT NULL OR periph_asset.disposition<>'retained' THEN
     RAISE EXCEPTION 'invalid lifecycle state' USING ERRCODE='M0014'; END IF;
   ELSE
    cands:=mirv_agent.peripheral_candidates(o.org_id,obs_id);
@@ -1146,7 +1150,8 @@ CREATE OR REPLACE FUNCTION mirv_inv.asset_agent_context(p_token bytea,p_asset uu
    FROM mirv_inv.links l
    JOIN mirv_inv.assets p ON ((l.asset_id=a.id AND p.id=l.target_asset_id)
      OR (l.target_asset_id=a.id AND p.id=l.asset_id))
-    AND p.org_id=a.org_id AND p.kind='peripheral'
+    AND p.org_id=a.org_id
+    AND (p.kind='peripheral' OR (p.kind='component' AND p.component_type IN ('monitor','peripheral')))
     AND p.archived_at IS NULL AND p.disposition='retained'
    WHERE l.asset_id=a.id OR l.target_asset_id=a.id) END);
  END

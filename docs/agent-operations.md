@@ -400,7 +400,9 @@ awaiting_restart → succeeded|failed|rolled_back`).
    needed. Monitors/printers are standalone `peripheral` assets with optional
    inventory numbers linked to the PC; reliable existing cards are reused (a
    shared network printer is not duplicated per PC) and ambiguous candidates
-   require a choice. Keyboards, mice and other peripherals can stay observed or
+   require a choice. Existing 0.5.2 monitor/peripheral cards stored as
+   components are preserved and can be linked without rewriting them.
+   Keyboards, mice and other peripherals can stay observed or
    be selected for accounting. Serial numbers are never invented.
 6. The UI goes straight to the asset card. Verify inventory number, employee,
    location, internal composition, connected standalone peripherals, linked

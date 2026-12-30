@@ -86,7 +86,7 @@ export function AgentAdoptionForm({api,orgs,lang,detail,mode,onAdopted,onSession
  const formRef=useRef<HTMLElement>(null);
  useEffect(()=>{formRef.current?.scrollIntoView({block:'nearest'})},[]);
  useEffect(()=>{
-  let alive=true;setLoading(true);setPreviewError(null);
+  let alive=true;setLoading(true);setPreviewError(null);setPreview(null);
   const suffix=mode==='link'&&linkAssetId?'?asset_id='+encodeURIComponent(linkAssetId):'';
   api<AdoptionPreview>('/agents/discovered/'+detail.id+'/adoption-preview'+suffix).then(p=>{
    if(!alive)return;setPreview(p);setLoading(false);
@@ -134,7 +134,7 @@ export function AgentAdoptionForm({api,orgs,lang,detail,mode,onAdopted,onSession
   const st=c.preview?.state||'';return st==='create'?t.componentWillCreate:st==='reuse'?t.componentWillReuse:st==='conflict'?t.componentConflict:st==='ambiguous'?t.componentAmbiguous:lifecycleStateLabel(st,lang);
  }
  async function submit(e:FormEvent){
-  e.preventDefault();if(busy||!activePreview||!activePreview.can_create)return;
+  e.preventDefault();if(busy||loading||!activePreview||!activePreview.can_create)return;
   if(mode==='create'&&!fields.name.trim()){setFailure(t.invalidForm);return}
   if(mode==='link'&&!linkAssetId){setFailure(t.invalidForm);return}
   const peripherals:Record<string,unknown>[]=[];
@@ -240,7 +240,7 @@ export function AgentAdoptionForm({api,orgs,lang,detail,mode,onAdopted,onSession
    {!!failure&&<p className="error" role="alert" id="agent-adopt-error">{failure}</p>}
    <div className="agent-row-actions agent-adopt-actions">
     {onCancel&&<button type="button" onClick={onCancel} disabled={busy}>{t.cancel}</button>}
-    <button type="submit" id="agent-adopt-submit" className="primary" disabled={busy||!activePreview.can_create||(mode==='link'&&!linkAssetId)}>{busy?t.submitting:mode==='link'?t.submitLink:t.submitCreate}</button>
+    <button type="submit" id="agent-adopt-submit" className="primary" disabled={busy||loading||!activePreview.can_create||(mode==='link'&&!linkAssetId)}>{busy?t.submitting:mode==='link'?t.submitLink:t.submitCreate}</button>
    </div>
   </form>}
  </section>;

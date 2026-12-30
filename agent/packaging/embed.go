@@ -16,8 +16,11 @@ var linuxTemplateNames = []string{
 	"mirv-agent.service",
 	"mirv-agent-update.path",
 	"mirv-agent-update.service",
+	"mirv-agent-smbios.path",
+	"mirv-agent-smbios.service",
 	"mirv-agent.init",
 	"mirv-agent-updater.init",
+	"mirv-agent-smbios.init",
 }
 
 // LinuxTemplate returns one embedded Linux service/init template by filename.

@@ -39,6 +39,7 @@ source tests/inventory_identity_upgrade.sh
 source tests/agent_pc_upgrade.sh
 source tests/agent_pc_review_upgrade.sh
 source tests/agent_pc_review_058_upgrade.sh
+source tests/agent_memory_upgrade.sh
 export MIRV_TEST_BASE="$base"
 python3 tests/identity-smoke.py
 node tests/web-smoke.mjs
@@ -174,6 +175,7 @@ python3 tests/agent-matching-smoke.py
 owner_sql -c "DELETE FROM mirv_agent.agent_rate_limits"
 owner_sql -c "UPDATE mirv_auth.login_budget SET window_start=clock_timestamp()-interval '2 minutes'"
 python3 tests/agent-pc-adoption-smoke.py
+python3 tests/agent-memory-smoke.py
 test "$(owner_sql -c "SELECT count(*) FROM mirv.audit_events WHERE action='agent.discovered.auto_create' AND actor_type='system' AND actor_id IS NULL")" -gt 0
 test "$(owner_sql -c "SELECT count(*) FROM mirv.audit_events WHERE action='inventory.create' AND actor_type='system' AND actor_id IS NULL")" -gt 0
 test "$(owner_sql -c "SELECT count(*) FROM mirv.audit_events WHERE actor_type='system' AND actor_id IS NOT NULL")" = 0

@@ -20,7 +20,8 @@ func TestWriteLinuxTemplatesUsesEmbeddedSource(t *testing.T) {
 	if err := writeLinuxTemplates(); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"mirv-agent.service", "mirv-agent-update.path", "mirv-agent-update.service"} {
+	for _, name := range []string{"mirv-agent.service", "mirv-agent-update.path", "mirv-agent-update.service",
+		"mirv-agent-smbios.path", "mirv-agent-smbios.service"} {
 		data, err := os.ReadFile(filepath.Join(root, "etc", "systemd", "system", name))
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)
@@ -34,7 +35,7 @@ func TestWriteLinuxTemplatesUsesEmbeddedSource(t *testing.T) {
 			t.Fatalf("%s mode = %v, want 0644", name, info.Mode().Perm())
 		}
 	}
-	for _, name := range []string{"mirv-agent", "mirv-agent-updater"} {
+	for _, name := range []string{"mirv-agent", "mirv-agent-updater", "mirv-agent-smbios"} {
 		info, err := os.Stat(filepath.Join(root, "etc", "init.d", name))
 		if err != nil || info.Mode().Perm() != 0755 {
 			t.Fatalf("%s init mode invalid: %v", name, err)

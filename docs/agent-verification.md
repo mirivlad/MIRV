@@ -11,13 +11,13 @@ architecture. The configured MIRV server is the trust source for installation
 and updates; publisher signing, embedded keys, key rotation and GitHub Actions
 signing secrets are not used. `v0.5.1` was published on 29.12.2026 (tag `v0.5.1`, schema 53); future release
 publication remains an explicit owner gate and branch pushes never publish
-releases. `v0.5.4` was published on 30.12.2026 (schema 57) after `v0.5.2` and
-`v0.5.3`. The current branch is schema 58 (agent foundation 035–048, Inventory
-identity 049–050, unsigned artifact catalog 051, Inventory MCP parity 052,
-Runbooks MCP parity 053, keyless enrollment approval 054, inventory status
-links 055, PC adoption 056, peripheral review fixes 057 and explicit
-peripheral identity fixes 058) and is prepared for `v0.5.5` on top of
-`v0.5.4`.
+releases. `v0.5.4` and `v0.5.5` were published on 30.12.2026 (schema 57/58). The current
+branch is schema 59 (agent foundation 035–048, Inventory identity 049–050,
+unsigned artifact catalog 051, Inventory MCP parity 052, Runbooks MCP parity
+053, keyless enrollment approval 054, inventory status links 055, PC adoption
+056, peripheral review fixes 057, explicit peripheral identity fixes 058 and
+Linux memory facts recovery/helper integration 059) and is prepared for
+`v0.5.6` on top of `v0.5.5`.
 
 ## TMS #352 — 0.5.2 acceptance verification
 
@@ -205,7 +205,7 @@ peripheral identity fixes 058) and is prepared for `v0.5.5` on top of
   1.26.12 and legacy Go 1.20.14, Windows-tagged packages/cross-build and Linux
   arm64 build.
 - **Migration 057 and upgrade from 0.5.3:** published 056 is unmodified.
-  `tests/schema-smoke.sh` checks schema 58/privileges/repeat/future refusal;
+  `tests/schema-smoke.sh` checks schema 59/privileges/repeat/future refusal;
   `tests/agent_pc_upgrade.sh` applies 056–058 to a populated schema-055 DB;
   `tests/agent_pc_review_upgrade.sh` builds a populated schema-056 DB with an
   erroneous same-model monitor link, applies 057, verifies existing cards,
@@ -232,6 +232,26 @@ peripheral identity fixes 058) and is prepared for `v0.5.5` on top of
   schema/restore/upgrade smoke, full `tests/compose-smoke.sh`, and exact-SHA
   CI before merge/release. Windows/arm64 runtime and unprivileged DMI
   limitations remain declared below.
+
+## TMS #381 — 0.5.6 Linux memory verification
+
+- Collector/SMBIOS Type 17 parser/helper/client tests cover double-NUL string
+  termination, empty slots, KiB/MB/extended/unknown sizes, missing vendor or
+  serial values and module identity within PC+slot; the helper uses fixed
+  paths, root-only execution, atomic protected result writes and per-collection
+  nonces.
+- `tests/agent-smbios-linux.sh` runs the real unprivileged Linux agent in an
+  isolated container against a synthetic DMI fixture and the root helper,
+  verifying module facts, freshness after failure, permissions and
+  install/uninstall cleanup; Windows-tagged compilation/builds and collector
+  fixtures remain regressions.
+- `tests/agent_memory_upgrade.sh` upgrades schema 58 with stored gzip snapshots
+  lacking memory facts, verifies non-destructive idempotent backfill, links,
+  slot identity and unchanged-snapshot recovery without duplicate history.
+- `tests/agent-memory-smoke.py` verifies API facts/modules, missing-DMI
+  carry-forward without false missing discrepancies and auth checks; Playwright
+  covers memory-only PC cards with installed vs OS MemTotal, unknown totals
+  never shown as zero and RU/EN/light/dark/narrow layouts.
 
 ## TMS #380 independent-review rework — 0.5.5 verification
 
@@ -420,9 +440,8 @@ but remain post-release owner practical tests:
    checks; install both real products on a target host as a post-release test.
 5. **PowerShell** if `pwsh` is unavailable: syntax/selector check is skipped
    locally when missing and runs in CI when available.
-6. **Release publication**: `v0.5.1` was published on 29.12.2026; owner must
-   approve publication of the prepared `v0.5.5` (`v0.5.2`–`v0.5.4` are
-   published); the manual
+6. **Release publication**: `v0.5.1`–`v0.5.5` were published on 29–30.12.2026;
+   owner must approve publication of the prepared `v0.5.6`; the manual
    release workflow builds/verifies the unsigned catalog/image and requires no
    signing keys or secrets. Repository default catalog remains empty and
    fail-closed; branch pushes never publish. The release workflow requires the
@@ -442,12 +461,19 @@ node --check prototype/agent/agent.js
 node tests/mirv-agent-schema-smoke.mjs
 node tests/agent-prototype-smoke.mjs
 ./tests/agent-installer-smoke.sh   # unsigned install/update/rollback/coexistence e2e
+./tests/agent-smbios-linux.sh      # real unprivileged Linux agent + root SMBIOS helper, freshness/fallback
+./tests/agent-upgrade-056.sh       # real 0.5.2 -> 0.5.5 -> 0.5.6 self-update chain
 ./tests/agent-unsigned-upgrade-smoke.sh # migration 051 compatibility/unsigned catalog
 ./tests/agent-release-smoke.sh     # 11-artifact v0.5.2/min_version=0.5.0 build, exact image serve/install, configured package e2e, negatives
 ./tests/compose-smoke.sh           # schema/agent/matching/PC adoption/restore/upgrade/browser smoke
 MIRV_UPGRADE_FROM=v0.5.0 ./tests/org-upgrade-smoke.sh # filled v0.5.0 schema 51->55 regression
 MIRV_UPGRADE_FROM=v0.5.1 ./tests/org-upgrade-smoke.sh # filled v0.5.1 schema 53->55 regression
 ```
+
+For TMS #381 the targeted scripts are `tests/agent-smbios-linux.sh`,
+`tests/agent_memory_upgrade.sh`, `tests/agent-memory-smoke.py`,
+`tests/agent-upgrade-056.sh` and the memory-only Playwright check in
+`web/agent-pc-smoke.mjs`.
 
 For TMS #380 the targeted scripts are `tests/agent_pc_upgrade.sh`,
 `tests/agent_pc_review_058_upgrade.sh`, `tests/agent-pc-adoption-smoke.py`,

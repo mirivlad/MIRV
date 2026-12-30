@@ -2,14 +2,14 @@
 
 Status: accepted by the owner and implemented through TMS stages #216–#225;
 TMS #300 revised 27.12.2026 removes mandatory publisher signing and makes the
-configured MIRV server the trust source (current branch schema 58, including
+configured MIRV server the trust source (current branch schema 59, including
 the `mirv_agent` foundation 035–048, Inventory identity 049–050, unsigned
 artifact catalog migration 051, Inventory MCP parity migration 052,
 Runbooks MCP parity migration 053, keyless enrollment approval migration 054,
 inventory status links migration 055, PC adoption migration 056, peripheral
-review migration 057 and explicit peripheral identity migration 058; TMS #352
-prepared `v0.5.2`, and TMS #380 published `v0.5.3`/`v0.5.4` and prepares
-`v0.5.5` from schema 57). This
+review migration 057 and explicit peripheral identity migration 058 and Linux memory facts recovery/
+helper integration migration 059; TMS #352 prepared `v0.5.2`, TMS #380
+published `v0.5.3`/`v0.5.4`/`v0.5.5` and TMS #381 prepares `v0.5.6` from schema 58). This
 ADR supersedes the Agent direction in
 ADR 0009, including the former remote activation and MirvMon integration
 direction. `v0.5.1` was published on 29.12.2026 (tag `v0.5.1`, schema 53);
@@ -169,7 +169,7 @@ The complete endpoint, payload and error contract is in
   engine. Migrations begin at 035, leave 001–034 untouched, are forward-only
   and are tested as an upgrade from v0.4.0-rc.2 (schema 34), v0.5.0 (schema 51),
   v0.5.1 (schema 53), schema 55 (0.5.2), schema 56 (0.5.3) and schema 57
-  (0.5.4) to current schema 58 with populated data, repeated migration and
+  (0.5.4) and 0.5.5/58 to current schema 59 with populated data, repeated migration and
   restart. Migration 056 reuses existing primary inventory/link/ACL/audit/
   idempotency services for one-step PC adoption and standalone peripherals; it
   does not introduce a parallel accounting or matching subsystem. Migration 057
@@ -300,7 +300,7 @@ risk in exchange for no publisher key infrastructure.
   installation/operations/recovery in
   [docs/agent-operations.md](../agent-operations.md), and validated examples
   in [`agent/examples/`](../../agent/examples/README.md).
-- Automated coverage includes migration upgrade/restore (through schema 58),
+- Automated coverage includes migration upgrade/restore (through schema 59),
   ACL/cross-tenant negatives, offline queue/retry/dedup, matching/conflicts,
   unsigned update/rollback and full install/update path, Linux
   installer/package/script install-upgrade-uninstall and MirvMon
@@ -316,8 +316,8 @@ risk in exchange for no publisher key infrastructure.
   without signing keys or GitHub secrets. `v0.5.0` was published on 27.12.2026;
   future releases remain owner-gated, and branch pushes or ordinary CI never
   publish releases. Release builds require an explicit validated `min_version`
-  (0.5.0 for `v0.5.1` and recommended for `v0.5.2`–`v0.5.5`) so self-update
-  from v0.5.0+ remains compatible; `v0.5.1`–`v0.5.4` were published on
-  29–30.12.2026 and `v0.5.5` remains owner-gated.
+  (0.5.0 for `v0.5.1` and recommended for `v0.5.2`–`v0.5.6`) so self-update
+  from v0.5.0+ remains compatible; `v0.5.1`–`v0.5.5` were published on
+  29–30.12.2026 and `v0.5.6` remains owner-gated.
   Compatibility limits with earlier signed-build agents and bootstrap files
   are documented in [agent-operations.md](../agent-operations.md).

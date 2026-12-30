@@ -24,6 +24,7 @@ pass() { echo "PASS: $*"; }
 
 sh -n cmd/mirv/agent_artifacts/install.sh
 sh -n agent/packaging/linux/build-packages.sh
+sh -n agent/packaging/linux/mirv-agent-smbios.init
 sh -n agent/packaging/windows/build-packages.sh
 if grep -q '\[Unit\]\|BEGIN INIT INFO' cmd/mirv/agent_artifacts/install.sh; then
   fail "install.sh duplicates service templates"
@@ -49,6 +50,10 @@ grep -q 'MIRV Agent uninstallation failed' agent/packaging/windows/installer.nsi
   fail "NSIS uninstaller does not check removal failure"
 grep -q 'SetErrorLevel \$0' agent/packaging/windows/installer.nsi ||
   fail "NSIS uninstaller does not propagate failure exit code"
+grep -q 'mirv-agent-smbios.path' agent/packaging/linux/build-packages.sh ||
+  fail "Linux packaging does not clean up SMBIOS units"
+grep -q 'mirv-agent-smbios' cmd/mirv/agent_artifacts/install.sh ||
+  fail "install.sh does not clean up SMBIOS helper"
 pass "static script, atomic replacement, MSI failure and no-listener checks"
 
 # Build unsigned test agent binaries.
@@ -325,6 +330,9 @@ echo "$STATE" | grep -q '"snapshots": 1'
 [ "$(stat -c %a /etc/mirv-agent/config.json)" = 600 ]
 [ "$(stat -c %U /etc/mirv-agent/config.json)" = mirv-agent ]
 [ "$(stat -c %a /etc/systemd/system/mirv-agent.service)" = 644 ]
+[ "$(stat -c %a /etc/systemd/system/mirv-agent-smbios.service)" = 644 ]
+[ "$(stat -c %a /etc/systemd/system/mirv-agent-smbios.path)" = 644 ]
+[ -x /etc/init.d/mirv-agent-smbios ]
 ps -eo user:20,args | grep -Eq '^mirv-agent +/opt/mirv-agent/mirv-agent run'
 cat /var/lib/mirv-agent/health.json | grep -q '"agent_version":"0.5.0"'
 kill -0 $MIRVMON_PID
@@ -343,7 +351,9 @@ sh "$W/e2e/install-test.sh" --uninstall --preserve-credentials >/tmp/uninstall.l
 [ -f /var/lib/mirv-agent/queue.json ]
 ! pgrep -x mirv-agent >/dev/null
 [ ! -e /etc/init.d/mirv-agent ]
+[ ! -e /etc/init.d/mirv-agent-smbios ]
 [ ! -e /etc/systemd/system/mirv-agent.service ]
+[ ! -e /etc/systemd/system/mirv-agent-smbios.service ]
 kill -0 $MIRVMON_PID
 [ -f /etc/mirvmon-agent/config.json ]
 
@@ -585,12 +595,14 @@ dpkg -i "$W/packages-051/mirv-agent_0.5.1_amd64.deb" >/tmp/deb-upgrade.log
 sleep 1
 STATE=$(curl -fsS "http://127.0.0.1:$PORT/__state")
 echo "$STATE" | grep -q '"enroll": 1'
+[ -x /etc/init.d/mirv-agent-smbios ]
 dpkg -r mirv-agent >/tmp/deb-remove.log
 [ -f /etc/mirv-agent/config.json ]
 [ -f /var/lib/mirv-agent/queue.json ]
 ! pgrep -x mirv-agent >/dev/null
 dpkg -P mirv-agent >/tmp/deb-purge.log
 [ ! -e /etc/mirv-agent ]
+[ ! -e /etc/init.d/mirv-agent-smbios ]
 [ ! -e /var/lib/mirv-agent ]
 kill $FAKE || true
 echo "deb installer e2e passed"
@@ -629,6 +641,7 @@ done
 echo "$STATE" | grep -q '"enroll": 1'
 [ ! -e /etc/mirv-agent/bootstrap.json ]
 [ "$(stat -c %a /etc/mirv-agent/config.json)" = 600 ]
+[ -x /etc/init.d/mirv-agent-smbios ]
 rpm -Uvh --nodeps "$W/packages-051/mirv-agent-0.5.1-1.x86_64.rpm" >/tmp/rpm-upgrade.log 2>&1
 sleep 1
 STATE=$(curl -fsS "http://127.0.0.1:$PORT/__state")
@@ -640,6 +653,7 @@ rpm -e --nodeps mirv-agent >/tmp/rpm-remove.log 2>&1
 rpm -ivh --nodeps "$W/packages/mirv-agent-0.5.0-1.x86_64.rpm" >/tmp/rpm-reinstall.log 2>&1
 MIRV_AGENT_UNINSTALL_CREDENTIALS=revoke rpm -e --nodeps mirv-agent >/tmp/rpm-revoke.log 2>&1
 [ ! -e /etc/mirv-agent ]
+[ ! -e /etc/init.d/mirv-agent-smbios ]
 [ ! -e /var/lib/mirv-agent ]
 kill $FAKE || true
 echo "rpm installer e2e passed"

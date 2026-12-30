@@ -76,6 +76,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with LOCK:
                 self.send_json(200, dict(STATE))
             return
+        if path.startswith("/__set-update/"):
+            version = path[len("/__set-update/"):]
+            manifest = json.load(open(os.path.join(self.server.artifacts, "manifest.json"), encoding="utf-8"))
+            release = next((r for r in manifest.get("releases", [])
+                            if r.get("version") == version and r.get("artifact") == self.server.update_artifact), None)
+            if release is None:
+                self.send_json(404, {"error": "not_found"})
+                return
+            with LOCK:
+                self.server.update_payload = {key: release[key] for key in
+                                              ("version", "artifact", "os", "arch", "sha256", "size", "min_version")}
+                self.server.update_version = version
+                STATE["active_update"] = None
+                STATE["update_reported"] = False
+            self.send_json(200, {"update_version": version})
+            return
         if path == "/api/v1/mirv-agent/artifacts/manifest.json":
             with LOCK:
                 STATE["manifest_downloads"] += 1

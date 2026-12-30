@@ -12,12 +12,18 @@ const (
 	ProductName = "MIRV Agent"
 	BinaryName  = "mirv-agent"
 
-	LinuxInstallDir        = "/opt/mirv-agent"
-	LinuxConfigDir         = "/etc/mirv-agent"
-	LinuxStateDir          = "/var/lib/mirv-agent"
-	LinuxServiceName       = "mirv-agent.service"
-	LinuxInitScript        = "/etc/init.d/mirv-agent"
-	LinuxUpdaterInitScript = "/etc/init.d/mirv-agent-updater"
+	LinuxInstallDir           = "/opt/mirv-agent"
+	LinuxConfigDir            = "/etc/mirv-agent"
+	LinuxStateDir             = "/var/lib/mirv-agent"
+	LinuxServiceName          = "mirv-agent.service"
+	LinuxInitScript           = "/etc/init.d/mirv-agent"
+	LinuxUpdaterInitScript    = "/etc/init.d/mirv-agent-updater"
+	LinuxSmbiosInitScript     = "/etc/init.d/mirv-agent-smbios"
+	LinuxSmbiosRequest        = "/var/lib/mirv-agent/smbios-request"
+	LinuxSmbiosFallbackResult = "/var/lib/mirv-agent/smbios-result.json"
+	LinuxSmbiosResultDir      = "/run/mirv-agent-smbios"
+	LinuxSmbiosResult         = "/run/mirv-agent-smbios/result.json"
+	LinuxSmbiosGroup          = "mirv-agent"
 
 	WindowsInstallDir = `MIRV\Agent`
 	WindowsStateDir   = `MIRV\Agent`

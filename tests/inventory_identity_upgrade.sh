@@ -19,7 +19,7 @@ cleanup_identity_upgrade() { admin_psql -c "DROP DATABASE IF EXISTS $tmpdb WITH 
 trap 'cleanup_identity_upgrade; if declare -F cleanup >/dev/null 2>&1; then cleanup; fi' EXIT
 for f in cmd/mirv/migrations/*.sql; do
   case "$f" in
-    *049_inventory_identity_uniqueness.sql|*050_inventory_identity_review_fixes.sql|*051_agent_unsigned_artifacts.sql|*052_inventory_mcp_parity.sql|*053_runbooks_mcp_parity.sql|*054_agent_keyless_enrollment.sql|*055_agent_inventory_status_links.sql|*056_inventory_pc_adoption.sql|*057_inventory_pc_review_fixes.sql|*058_inventory_pc_identity_fixes.sql) continue ;;
+    *049_inventory_identity_uniqueness.sql|*050_inventory_identity_review_fixes.sql|*051_agent_unsigned_artifacts.sql|*052_inventory_mcp_parity.sql|*053_runbooks_mcp_parity.sql|*054_agent_keyless_enrollment.sql|*055_agent_inventory_status_links.sql|*056_inventory_pc_adoption.sql|*057_inventory_pc_review_fixes.sql|*058_inventory_pc_identity_fixes.sql|*059_agent_linux_memory_facts.sql) continue ;;
   esac
   "${dc[@]}" exec -T -e PGPASSWORD="$MIRV_DB_OWNER_PASSWORD" db \
     psql -X -q -h 127.0.0.1 -U mirv_owner -d "$tmpdb" -v ON_ERROR_STOP=1 < "$f"

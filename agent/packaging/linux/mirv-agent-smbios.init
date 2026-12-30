@@ -1,0 +1,107 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          mirv-agent-smbios
+# Required-Start:    $local_fs
+# Required-Stop:     $local_fs
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: MIRV Agent privileged SMBIOS request watcher
+# Description:       Watches the fixed local SMBIOS request and runs the
+#                    privileged oneshot collector without network access.
+### END INIT INFO
+
+PATH=/sbin:/usr/sbin:/bin:/usr/bin
+NAME=mirv-agent-smbios
+SELF=/etc/init.d/mirv-agent-smbios
+DAEMON=/opt/mirv-agent/mirv-agent
+REQUEST=/var/lib/mirv-agent/smbios-request
+RESULT_DIR=/run/mirv-agent-smbios
+PIDFILE=/run/mirv-agent-smbios.pid
+
+[ -x "$DAEMON" ] || exit 0
+
+pid_running() {
+  pid=$1
+  [ -n "$pid" ] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  state=$(sed -n 's/^.*) \([A-Z]\).*$/\1/p' "/proc/$pid/stat" 2>/dev/null || true)
+  [ "$state" != "Z" ]
+}
+
+is_running() {
+  [ -f "$PIDFILE" ] || return 1
+  pid=$(cat "$PIDFILE" 2>/dev/null || true)
+  pid_running "$pid"
+}
+
+watch() {
+  last=""
+  while :; do
+    stamp=""
+    if [ -e "$REQUEST" ]; then
+      stamp=$(stat -Lc '%i:%y' "$REQUEST" 2>/dev/null || true)
+    fi
+    if [ -n "$stamp" ] && [ "$stamp" != "$last" ]; then
+      "$DAEMON" smbios-collect >/dev/null 2>&1 || true
+      last=$stamp
+    fi
+    sleep 1
+  done
+}
+
+start() {
+  is_running && return 0
+  mkdir -p "$RESULT_DIR"
+  chmod 0750 "$RESULT_DIR" 2>/dev/null || true
+  if id -u mirv-agent >/dev/null 2>&1; then
+    chown root:mirv-agent "$RESULT_DIR" 2>/dev/null || true
+  fi
+  if command -v start-stop-daemon >/dev/null 2>&1; then
+    start-stop-daemon --start --background --make-pidfile --pidfile "$PIDFILE" \
+      --startas "$SELF" -- watch
+  else
+    "$SELF" watch >/dev/null 2>&1 &
+    echo $! > "$PIDFILE"
+  fi
+  sleep 1
+  is_running
+}
+
+stop() {
+  if is_running; then
+    pid=$(cat "$PIDFILE")
+    if command -v start-stop-daemon >/dev/null 2>&1; then
+      start-stop-daemon --stop --quiet --retry=TERM/10/KILL/5 --pidfile "$PIDFILE" || true
+    else
+      kill "$pid" 2>/dev/null || true
+    fi
+    attempts=0
+    while pid_running "$pid" && [ "$attempts" -lt 30 ]; do
+      sleep 1
+      attempts=$((attempts + 1))
+    done
+    if pid_running "$pid"; then
+      echo "$NAME did not stop" >&2
+      return 1
+    fi
+  fi
+  rm -f "$PIDFILE"
+}
+
+status() {
+  if is_running; then
+    echo "$NAME is running"
+    return 0
+  fi
+  echo "$NAME is not running"
+  return 3
+}
+
+case "$1" in
+  start) start ;;
+  stop) stop ;;
+  restart|force-reload) stop; start ;;
+  status) status ;;
+  watch) watch ;;
+  *) echo "Usage: $0 {start|stop|restart|force-reload|status}" >&2; exit 2 ;;
+esac

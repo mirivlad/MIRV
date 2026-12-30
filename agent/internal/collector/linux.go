@@ -15,8 +15,21 @@ func (collector Collector) collectLinux(ctx context.Context, source platformSour
 	snapshot.Host.Timezone = hostTimezone
 
 	var facts smbiosFacts
+	smbiosRead := false
 	if table, err := source.readFile("/sys/firmware/dmi/tables/DMI"); err == nil {
 		facts = parseSMBIOSTable(table)
+		smbiosRead = true
+	} else {
+		if native, ok := source.(interface{ nativeHost() bool }); ok && native.nativeHost() {
+			if modules, available, helperErr := requestSMBIOSModules(ctx); helperErr == nil && available {
+				facts.Present = true
+				facts.MemoryModules = modules
+				smbiosRead = true
+			}
+		}
+		if !smbiosRead {
+			diags.warning("memory", "collector.smbios_unavailable", "SMBIOS memory module details are unavailable")
+		}
 	}
 	dmiPresent := facts.Present || source.exists("/sys/class/dmi/id")
 	vendor := firstNonNil(cleanShort(readSourceText(source, "/sys/class/dmi/id/sys_vendor")), facts.SystemVendor)

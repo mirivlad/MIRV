@@ -112,6 +112,20 @@ func (s *identity) agentAdminDispatch(w http.ResponseWriter, r *http.Request) {
 			}
 			notFound()
 			return
+		case "discovered-systems":
+			if method == "GET" {
+				s.agentDiscoveredSystems(w, r)
+				return
+			}
+			notFound()
+			return
+		case "discovered-components":
+			if method == "GET" {
+				s.agentDiscoveredComponents(w, r)
+				return
+			}
+			notFound()
+			return
 		case "discrepancies":
 			if method == "GET" {
 				s.agentDiscrepanciesList(w, r)
@@ -250,6 +264,16 @@ func (s *identity) agentAdminDispatch(w http.ResponseWriter, r *http.Request) {
 		if len(segs) == 3 && segs[2] == "match" && method == "POST" {
 			r.SetPathValue("id", segs[1])
 			s.agentDiscoveredMatch(w, r)
+			return
+		}
+		if len(segs) == 3 && segs[2] == "adoption-preview" && method == "GET" {
+			r.SetPathValue("id", segs[1])
+			s.agentAdoptionPreview(w, r)
+			return
+		}
+		if len(segs) == 3 && segs[2] == "adopt" && method == "POST" {
+			r.SetPathValue("id", segs[1])
+			s.agentAdopt(w, r)
 			return
 		}
 	case "discrepancies":

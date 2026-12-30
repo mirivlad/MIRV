@@ -295,6 +295,9 @@ func snapshotStateIgnored(path []string, key string) bool {
 	if len(path) == 3 && path[0] == "sections" && path[1] == "peripherals" && path[2] == "[]" && key == "connected" {
 		return true
 	}
+	if len(path) == 4 && path[0] == "sections" && path[1] == "cpu" && path[2] == "sockets" && path[3] == "[]" && key == "frequency_mhz" {
+		return true
+	}
 	return false
 }
 
@@ -317,6 +320,18 @@ func normalizeSnapshotStateValue(v any, path []string) any {
 		for k, val := range x {
 			if val == nil || snapshotStateIgnored(path, k) {
 				continue
+			}
+			if len(path) == 1 && path[0] == "sections" && k == "nics" {
+				if items, ok := val.([]any); ok {
+					kept := make([]any, 0, len(items))
+					for _, item := range items {
+						if nic, ok := item.(map[string]any); ok && snapshotVirtualNIC(nic) {
+							continue
+						}
+						kept = append(kept, item)
+					}
+					val = kept
+				}
 			}
 			out[k] = normalizeSnapshotStateValue(val, extendSnapshotStatePath(path, k))
 		}

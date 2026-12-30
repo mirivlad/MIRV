@@ -15,9 +15,10 @@ operator installation/operations/recovery is in
 [`agent/examples/`](../agent/examples/README.md). The configured MIRV
 server is the trust source; no publisher signing keys or GitHub signing
 secrets are used. `v0.5.1` was published on 29.12.2026 (tag `v0.5.1`, schema
-53; see [release-0.5.1.md](release-0.5.1.md)). The current `main` branch
-(schema 55, including keyless approval migration 054 and inventory result/
-history migration 055) is prepared for patch release `v0.5.2`
+53; see [release-0.5.1.md](release-0.5.1.md)). The current branch (schema 56,
+including keyless approval migration 054, inventory result/history migration
+055 and PC adoption/hardware quality migration 056) is prepared for
+`v0.5.3` ([release-0.5.3.md](release-0.5.3.md)) on top of the `v0.5.2` fixes
 ([release-0.5.2.md](release-0.5.2.md)) and is not published yet. Keyless
 registration with administrator approval is the default; optional
 registration keys remain as bootstrap-only automatic registration, and the
@@ -414,8 +415,10 @@ normalization of delivery metadata and truly service-level volatile fields:
 root `schema_version`, `sample_id`, `source`, `agent_id`, `collected_at`,
 `agent_version`, `collector_version`, `warnings` and `errors`;
 `sections.system.boot_time`; `sections.nics[].ips` (observed IP addresses,
-per the owner decision; a separate current-IP request remains deferred); and
-`sections.peripherals[].connected`. Unordered component/package collections
+per the owner decision; a separate current-IP request remains deferred),
+virtual/container NICs and `sections.cpu.sockets[].frequency_mhz` (the
+collector prefers stable maximum frequency, and frequency scaling must not
+create false changes); and `sections.peripherals[].connected`. Unordered component/package collections
 are sorted and null/absent values are normalized. Exclusions are limited to
 those schema paths: significant OS/software installation dates
 (`installed_at`) and other hardware/software facts and unknown fields remain
@@ -815,6 +818,58 @@ error_message, timestamps and version.
   cascades into or deletes external objects. Media/snapshot evidence endpoints
   follow the same organization ACL and return only authorized summaries.
 
+### 5.10 System-centric PC adoption and peripherals (0.5.3)
+
+Migration 056 extends the existing discovered/matching/Inventory service and
+keeps the legacy endpoints in section 5.5 compatible. Additional
+session+CSRF endpoints:
+
+- `GET /api/v1/agents/discovered-systems?org_id=&match_state=&q=&offset=` —
+  paginated (100, offset <= 100000) discovered systems grouped by the stable
+  system observation, agent and organization (not by hostname). Row fields:
+  system observation id, org, agent, hostname/model/OS, last seen, match/accounting
+  state, linked asset summary, internal/peripheral counts, discrepancy/open
+  counts and source snapshot. Organization ACL is enforced; default matches
+  include candidates; search covers facts, identifiers, linked asset and
+  current components/peripherals.
+- `GET /api/v1/agents/discovered-components?org_id=&class=&q=&offset=` —
+  paginated technical observations and standalone peripherals (`class` empty,
+  `internal` or `peripheral`); virtual NICs are omitted from this material
+  list while remaining in raw snapshots.
+- `GET /api/v1/agents/discovered/{id}/adoption-preview[?asset_id=]` — returns
+  suggested host fields (prefilled name, inferred PC/server kind, strong serial,
+  empty inventory number, `unrecorded` accounting), `strong_state`,
+  `has_strong_id`, `can_create`, warnings (`weak_identity`, `strong_match`,
+  `strong_conflict`, `already_linked`, `invalid_target`), candidate cards,
+  per-internal-component preview (`create|reuse|conflict|ambiguous|skipped`)
+  and per-peripheral candidates/action (`create|reuse|ambiguous`).
+- `POST /api/v1/agents/discovered/{id}/adopt` —
+  `{version, fields, asset_id?, peripherals:[{observation_id, include,
+  inventory_number?, asset_id?}], request_key}`. With no `asset_id` and
+  `strong_state=unmatched`, one transaction creates the primary-inventory PC
+  and its internal components (origin `primary_inventory`, no stock movements,
+  no per-component actions); with `asset_id`, it links the system to an
+  existing compatible active card without editing accounting fields. Server
+  validates organization-scoped directory references (`user_id` staff,
+  `department_id`, `location_id`, `responsible_id`), server-side unique
+  inventory number (optional; never invented), kind `pc|server`, accounting
+  state and `name`; `version` is optimistic concurrency and `request_key`
+  gives idempotent replay with conflict on changed payload. Strong matches
+  require linking and conflicts/ambiguity cannot be bypassed. A weak-ID
+  system can be explicitly accepted only after the warning and remains bound
+  to the agent and observation (no unsafe auto-merge). Monitors/printers become
+  standalone `peripheral` assets linked to the host via the existing typed
+  links (optional own inventory number); keyboards/mice/other peripherals are
+  selectable or left observed (`include:false`). Reliable unique candidate
+  cards are reused; multiple candidates require an explicit choice (no
+  duplicate shared printer per PC). Every write uses existing Inventory
+  lifecycle/audit/versioning and `agent_requests` idempotency; failure rolls
+  back the whole operation.
+- `GET /api/v1/inventory/assets/{id}/agent` — organization-ACL agent context
+  for an asset card: linked system observation, agent, latest snapshot and
+  snapshot history, discrepancies, composition reconciliation proposals and
+  connected standalone peripherals.
+
 ### 5.6 Installation artifacts and offline import
 
 Artifacts group (section 6):
@@ -962,15 +1017,23 @@ endpoints in `web/src/Agents.tsx`, `AgentKeys.tsx`, `AgentSchedules.tsx`,
   commit follows the same observation/matching pipeline and never creates an
   agent automatically (explicit auto-create policy still creates only
   unrecorded cards).
-- Discovered devices with local organization/match/search filters: candidates,
-  ambiguous/conflict/manual link to existing asset, explicit unrecorded card
-  create, ignore/unlink, identifiers with strong/weak strength, candidate
-  matches, discrepancy and suggestion detail, organization auto-create policy
-  (owner/admin only, off by default), discrepancy acknowledge/ignore/reopen,
-  composition reconciliation proposal confirm/reject and stock suggestion
-  confirm/reject; confirms use the Inventory lifecycle
-  and shows explicit feedback. Viewer writes are hidden; no global
-  organization selector is introduced.
+- Discovered devices (`AgentDiscovered.tsx`, `AgentSystemDetail.tsx`,
+  `AgentAdoptionForm.tsx`, `AgentPolicies.tsx`, `AgentAssetContext.tsx`) with a
+  system-centric main list: paginated discovered systems grouped by stable
+  observation/agent/org, local org/state/search filters, readable PC
+  configuration and separate peripherals, collapsed technical identifiers/raw
+  facts, visible accept/link/ignore actions, one-step adoption preview/form
+  with organization-scoped directory pickers, and direct navigation to the
+  asset card and back. Technical observations/peripherals remain available in
+  a separate tab; discrepancies/stock/composition suggestions have both a
+  global tab and per-system context. Organization auto-create policy moved to
+  **Settings -> Discovered-device policies** (owner/admin write, read-only
+  otherwise). Confirms use the Inventory lifecycle with explicit feedback.
+  Viewer writes are hidden; no global organization selector is introduced.
+- Asset card agent context (`AgentAssetContext.tsx`) shows linked agent,
+  latest snapshot/snapshot history, discrepancies, reconciliation proposals
+  and connected standalone peripherals with navigation to the discovered
+  system and agent card.
 
 All screens provide RU/EN, light/dark, keyboard focus and native dialogs,
 loading/empty/error states, one heading per page and at most one back control
@@ -1357,6 +1420,19 @@ Core tables and invariants:
   multiplicity matching, manual-link precedence/conflict and remove-confirm
   completeness/ignored presence checks. Replaces `primary_inventory` to honor
   `no_reuse` for acceptance of additional serial-less components.
+- **056 `inventory_pc_adoption`**: TMS #380. Adds virtual-NIC/peripheral
+  classification helpers and triggers, filters virtual NICs from material
+  identifiers/proposals/discrepancy & stock lists, extends `primary_inventory`
+  host fields (inventory number, accounting, directory references,
+  manufacturer/model/serial/source snapshot, origin), extends
+  `link_catalog` for host<->peripheral links, adds system-centric discovered
+  system/component lists, enriched discovered detail (components, agent,
+  linked asset, context discrepancies/stocks, candidates), adoption
+  preview/adopt functions with role/ACL/idempotency/version/audit, and
+  `mirv_inv.asset_agent_context` for the asset card. Existing tables are
+  extended in place; legacy observations, manual cards, links, history,
+  policies and raw snapshots are preserved and old snapshots are filtered at
+  query time without deletion.
 - **054 `agent_keyless_enrollment`**: TMS #352 (review round 2 adds
   challenge/TTL/atomic queue). Adds private
   `enrollments(id, identity_digest UNIQUE, public_key, hostname, os, arch,
@@ -1557,8 +1633,11 @@ hardware attestation.
 
 `prototype/agent/` is the standalone synthetic-data prototype opened locally;
 it never calls the server or persists. It remains the approved visual/UX
-record and includes the #222 discovered-device/matching/stock design screens
-that the production UI now implements. The production Agent
+record and includes the #222 discovered-device/matching/stock design screens;
+the #380 PC workflow is a corrective usability change verified directly in
+the production UI (`web/agent-pc-smoke.mjs`) and operator guide: system-centric
+list, full-page adoption form, readable configuration/peripherals, Settings
+policies and asset agent context. The prototype remains the #222 baseline. The production Agent
 workspace in `web/` (section 5.8) implements agents, registration keys,
 installation, agent card with changed-state history/raw snapshot
 viewer/download, schedules, addressed requests, offline JSON import and
@@ -1703,6 +1782,6 @@ release decision). The list below is the verification coverage map.
   builds all 11 artifacts, embeds the unsigned manifest/catalog and installers
   in the image, verifies the exact published image and publishes without
   publisher keys or GitHub signing secrets; branch pushes and ordinary CI
-  runs never publish a release. `v0.5.1` was published on 29.12.2026; `v0.5.2`
-  is prepared on `main` and requires the same owner approval, independent
-  review and green CI on the exact commit.
+  runs never publish a release. `v0.5.1` was published on 29.12.2026;
+  `v0.5.2` and the schema-56 `v0.5.3` branch work require the same owner
+  approval, independent review and green CI on the exact commit.

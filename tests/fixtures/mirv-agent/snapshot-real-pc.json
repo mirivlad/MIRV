@@ -1,0 +1,275 @@
+{
+  "schema_version": 1,
+  "sample_id": "62e6d15d-e507-47c5-8a59-98528ec9f693",
+  "source": "agent",
+  "agent_id": "3c7e9d5f-2a4b-4d6c-8f1e-7a9b0c2d4e6f",
+  "collected_at": "2026-12-19T09:20:00Z",
+  "agent_version": "1.0.0",
+  "collector_version": "1.0.0",
+  "host": {
+    "hostname": "mirv",
+    "domain": "office.kp.ru",
+    "fqdn": "mirv.office.kp.ru",
+    "timezone": "UTC"
+  },
+  "sections": {
+    "system": {
+      "hostname": "mirv",
+      "domain": null,
+      "arch": "amd64",
+      "boot_time": "2026-12-18T22:10:05Z",
+      "firmware_mode": "uefi",
+      "tpm": {
+        "present": true,
+        "version": "2.0"
+      },
+      "vendor": "Gigabyte Technology Co., Ltd.",
+      "model": "B650M K",
+      "version": "x.x"
+    },
+    "smbios": {
+      "manufacturer": "Gigabyte Technology Co., Ltd.",
+      "product_name": "B650M K",
+      "uuid": null,
+      "serial_number": null,
+      "sku": null,
+      "asset_tag": null,
+      "family": null
+    },
+    "bios": {
+      "vendor": "Example Firmware",
+      "version": "1.4.0",
+      "release_date": "2026-03-20"
+    },
+    "baseboard": {
+      "manufacturer": "Gigabyte Technology Co., Ltd.",
+      "product": "B650M K",
+      "version": "x.x",
+      "serial_number": null,
+      "asset_tag": null
+    },
+    "chassis": {
+      "manufacturer": null,
+      "type": "Desktop",
+      "serial_number": null,
+      "asset_tag": null
+    },
+    "cpu": {
+      "sockets": [
+        {
+          "socket": "CPU0",
+          "model": "AMD Ryzen 7 7700 8-Core Processor",
+          "vendor": "AuthenticAMD",
+          "cores": 8,
+          "threads": 16,
+          "frequency_mhz": 3800.0,
+          "serial_number": null,
+          "asset_tag": null
+        }
+      ],
+      "total_cores": 8,
+      "total_threads": 16
+    },
+    "memory": {
+      "total_bytes": 34359738368,
+      "modules": []
+    },
+    "disks": [
+      {
+        "model": "KINGSTON SA400S3",
+        "serial_number": null,
+        "asset_tag": null,
+        "size_bytes": 480103981056,
+        "media_type": "ssd",
+        "interface": "SCSI",
+        "firmware": "0101",
+        "volumes": [
+          {
+            "name": "/",
+            "file_system": "ext4",
+            "capacity_bytes": 479000000000
+          }
+        ]
+      },
+      {
+        "model": "MSI M450 500GB V1",
+        "serial_number": "MSI-M450-SERIAL-001",
+        "asset_tag": null,
+        "size_bytes": 500107862016,
+        "media_type": "nvme",
+        "interface": "NVMe",
+        "firmware": "EJFM",
+        "volumes": [
+          {
+            "name": "/data",
+            "file_system": "ext4",
+            "capacity_bytes": 499000000000
+          }
+        ]
+      }
+    ],
+    "gpus": [
+      {
+        "model": "AMD Raphael",
+        "vendor": "Advanced Micro Devices, Inc. [AMD/ATI]",
+        "pci_id": "1002:164e",
+        "serial_number": null,
+        "vbios_version": null
+      }
+    ],
+    "nics": [
+      {
+        "name": "eth0",
+        "mac": "00:11:22:33:44:55",
+        "permanent_mac": "00:11:22:33:44:55",
+        "type": "ethernet",
+        "virtual": false,
+        "ips": [
+          {
+            "address": "192.168.1.20",
+            "observed_at": "2026-12-30T02:50:00Z"
+          }
+        ]
+      },
+      {
+        "name": "veth13ab",
+        "mac": "aa:bb:cc:dd:ee:01",
+        "type": "ethernet",
+        "virtual": true,
+        "ips": [
+          {
+            "address": "172.17.0.2",
+            "observed_at": "2026-12-30T02:50:00Z"
+          }
+        ]
+      },
+      {
+        "name": "docker0",
+        "mac": "02:42:ac:11:00:01",
+        "type": "ethernet",
+        "virtual": true,
+        "ips": [
+          {
+            "address": "172.17.0.1",
+            "observed_at": "2026-12-30T02:50:00Z"
+          }
+        ]
+      },
+      {
+        "name": "br-0f31a2",
+        "mac": "02:42:55:11:22:33",
+        "type": "ethernet",
+        "virtual": true,
+        "ips": [
+          {
+            "address": "172.19.0.1",
+            "observed_at": "2026-12-30T02:50:00Z"
+          }
+        ]
+      }
+    ],
+    "monitors": [
+      {
+        "manufacturer": "LG",
+        "model": "24EA53",
+        "serial_number": "MON-LG-24EA53-1",
+        "product_code": "24AB",
+        "week": 12,
+        "year": 2024,
+        "diagonal_cm": 60.5,
+        "connector": "HDMI",
+        "edid_hash": "sha256:0161d8edb48759b0ac5311fe184bec190af55ad19cb189d5ed8b52fee40901e1"
+      },
+      {
+        "manufacturer": "Asus",
+        "model": "VE258",
+        "serial_number": "MON-ASUS-VE258-1",
+        "product_code": "258A",
+        "week": 20,
+        "year": 2023,
+        "diagonal_cm": 63.0,
+        "connector": "VGA",
+        "edid_hash": "sha256:f42428006ecf5e99ba79ed132d7f97d94757a256acc04b6ac2fa2f6a04da916d"
+      }
+    ],
+    "os": {
+      "name": "Debian GNU/Linux",
+      "version": "12",
+      "build": null,
+      "arch": "amd64",
+      "installation_id": "deb-install-example-001",
+      "machine_id": "deb-machine-example-001",
+      "installed_at": "2026-06-01"
+    },
+    "software": {
+      "packages": [
+        {
+          "name": "openssh-server",
+          "version": "1:9.2p1-2+deb12u3",
+          "publisher": "Debian",
+          "installed_at": "2026-06-01",
+          "architecture": "arm64",
+          "source": "dpkg",
+          "product_code": null
+        },
+        {
+          "name": "mirv-agent",
+          "version": "1.0.0",
+          "publisher": "MIRV",
+          "installed_at": "2026-12-18",
+          "architecture": "arm64",
+          "source": "dpkg",
+          "product_code": null
+        }
+      ],
+      "total": 2,
+      "truncated": false
+    },
+    "peripherals": [
+      {
+        "kind": "usb",
+        "name": "USB Keyboard",
+        "vendor_id": "046d",
+        "product_id": "c31c",
+        "serial_number": "KB-REAL-001",
+        "device_class": "HID",
+        "connected": true
+      },
+      {
+        "kind": "usb",
+        "name": "USB Mouse",
+        "vendor_id": "046d",
+        "product_id": "c077",
+        "serial_number": "MOUSE-REAL-001",
+        "device_class": "HID",
+        "connected": true
+      },
+      {
+        "kind": "printer",
+        "name": "HP LaserJet P1005",
+        "vendor_id": null,
+        "product_id": null,
+        "serial_number": null,
+        "device_class": "printer",
+        "connected": true
+      },
+      {
+        "kind": "usb",
+        "name": "ITE Device",
+        "vendor_id": "0bda",
+        "product_id": "0129",
+        "serial_number": null,
+        "device_class": "Vendor Specific",
+        "connected": true
+      }
+    ],
+    "virtualization": {
+      "hypervisor": null,
+      "virtualization_type": "physical",
+      "instance_id": null,
+      "provider": null
+    }
+  },
+  "warnings": [],
+  "errors": []
+}

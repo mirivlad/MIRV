@@ -32,7 +32,8 @@ func isPlaceholder(raw string) bool {
 	case "TO BE FILLED BY O.E.M.", "TO BE FILLED BY OEM", "DEFAULT STRING", "NONE", "N/A", "NA",
 		"UNKNOWN", "NOT SPECIFIED", "NOT AVAILABLE", "NOT APPLICABLE", "O.E.M.", "OEM",
 		"SYSTEM SERIAL NUMBER", "SYSTEM PRODUCT NAME", "SYSTEM MANUFACTURER", "SYSTEM VERSION",
-		"CHASSIS SERIAL NUMBER", "BASE BOARD SERIAL NUMBER", "BASEBOARD SERIAL NUMBER",
+		"CHASSIS SERIAL NUMBER", "CHASSIS MANUFACTURE", "CHASSIS MANUFACTURER",
+		"BASE BOARD SERIAL NUMBER", "BASEBOARD SERIAL NUMBER",
 		"NO ASSET TAG", "ASSET TAG", "INVALID", "UNINITIALIZED", "-", "--", "NO DIMM",
 		"0123456789", "123456789", "1234567890":
 		return true
@@ -92,6 +93,31 @@ func cleanText(raw string, maximum int) *string {
 }
 
 func cleanShort(raw string) *string { return cleanText(raw, 255) }
+
+// virtualInterfaceName recognizes common software/container network interfaces
+// when sysfs or WMI metadata is incomplete. Physical interfaces keep their own
+// names (eth*, enp*, wlp*, etc.) and are never filtered by this heuristic.
+func virtualInterfaceName(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if lower == "" || lower == "lo" || lower == "loopback" {
+		return true
+	}
+	for _, prefix := range []string{
+		"veth", "docker", "br-", "virbr", "vnet", "tun", "tap", "wg", "tailscale", "zt", "bond", "team",
+		"vlan", "vxlan", "dummy", "cni", "flannel", "calico", "cilium", "kube", "podman", "lxcbr", "lxdbr",
+		"isatap", "teredo", "pseudo", "vethernet", "vmware", "vbox", "hyper-v", "wsl",
+	} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	for _, fragment := range []string{"virtual", "docker", "veth", "vmware", "hyper-v", "loopback", "kernel debug", "wi-fi direct"} {
+		if strings.Contains(lower, fragment) {
+			return true
+		}
+	}
+	return false
+}
 
 func cleanMessage(raw string) string {
 	value := strings.Join(strings.Fields(strings.ReplaceAll(raw, "\x00", "")), " ")

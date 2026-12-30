@@ -6,12 +6,12 @@ security model and threat model are authoritative in [`agent.md`](agent.md)
 and [ADR 0021](adr/0021-mirv-agent.md). Verification evidence and the list of
 scenarios still awaiting a real target host are in
 [`agent-verification.md`](agent-verification.md). `v0.5.1` was published on
-29.12.2026 (tag `v0.5.1`, schema 53); the current `main` branch is prepared
-for patch release `v0.5.2` (schema 55) and is not published yet. The manual
-release workflow builds/embeds/verifies the unsigned artifact catalog; future
-publication remains an explicit owner approval step and branch pushes never
-publish releases. The configured MIRV server is the trust source; no
-publisher signing keys are used.
+29.12.2026 (tag `v0.5.1`, schema 53); the current branch is prepared for
+`v0.5.3` (schema 56) on top of the `v0.5.2` fixes and is not published yet.
+The manual release workflow builds/embeds/verifies the unsigned artifact
+catalog; future publication remains an explicit owner approval step and branch
+pushes never publish releases. The configured MIRV server is the trust source;
+no publisher signing keys are used.
 
 MIRV Agent is not MirvMon and has no remote activation or runtime integration
 with MirvMon. It installs disjoint paths, services, packages, keys and API
@@ -36,10 +36,10 @@ VM or test stand.
 ## Requirements
 
 - MIRV server with migrations through the current schema (published v0.5.1
-  schema 53; current `main`/v0.5.2 schema 55: agent foundation 035–048,
-  Inventory identity 049–050, unsigned artifact catalog 051, Inventory MCP
-  parity 052, Runbooks MCP parity 053, keyless enrollment 054 and inventory
-  status links 055) and a valid HTTPS public
+  schema 53; `v0.5.2` schema 55; current branch/`v0.5.3` schema 56: agent
+  foundation 035–048, Inventory identity 049–050, unsigned artifact catalog
+  051, Inventory MCP parity 052, Runbooks MCP parity 053, keyless enrollment
+  054, inventory status links 055 and PC adoption 056) and a valid HTTPS public
   origin
   (`MIRV_PUBLIC_ORIGIN`). The embedded artifact catalog must contain published
   artifacts before web/script/package downloads and updates can succeed; the
@@ -360,6 +360,64 @@ awaiting_restart → succeeded|failed|rolled_back`).
   agent credentials or raw secret values, and creating/rotating a secret
   through MCP is not allowed.
 
+### First PC inventory scenario (0.5.3)
+
+1. Open **Agents -> Installation**, download the server-configured package (or
+   use a registration-key command) and install it on the PC. Keyless
+   registration is the default: approve the pending agent in **Agents ->
+   Pending approval** and select its organization. Keep **Settings -> Agent
+   policies** automatic card creation off unless explicitly needed; it is
+   limited to systems with strong identifiers and is not required for this
+   scenario.
+2. After the snapshot is processed open **Agents -> Discovered devices ->
+   Systems**. One row represents a discovered computer/system grouped by its
+   stable observation, agent and organization, even when several PCs share a
+   hostname. Filter by organization, accounting state or search; lists are
+   paginated. Open the system card from the row (or from the agent card's
+   current inventory result; the result keeps its own snapshot link).
+3. Review the readable configuration: motherboard, CPU, total RAM (OS total is
+   shown; module details are honestly marked unavailable when the unprivileged
+   agent cannot read SMBIOS), disks, GPU, physical NICs and chassis when useful
+   data exists. Connected monitors, printers, keyboards/mice and other
+   peripherals are listed separately. Technical identifiers and raw facts are
+   collapsed under **Technical identifiers and raw data**. Virtual interfaces
+   (`veth*`, `docker0`, `br-*`, loopback and similar) are excluded from
+   material composition, proposals and state changes while remaining in the
+   raw technical snapshot.
+4. Click **Accept into accounting** for a new PC (or **Link to existing card**
+   when the card already exists). Fill the organization-scoped form: name
+   (prefilled), PC/server type, optional inventory number (entered here;
+   server-side uniqueness is checked), accounting state, employee from the
+   Staff directory, department, location and custodian as needed. Employee is
+   a directory record, not an asset. The preview shows the host, internal
+   components and peripheral actions before the single confirmation. Strong
+   identifier conflicts cannot be bypassed; a system without strong IDs shows
+   an explicit confirmation warning and binds securely to the agent and
+   observation. For existing cards use the preview/link action instead of
+   changing the card's accounting fields.
+5. The confirmation creates or links the PC and its internal components as
+   primary inventory without stock movements; no per-component clicks are
+   needed. Monitors/printers are standalone `peripheral` assets with optional
+   inventory numbers linked to the PC; reliable existing cards are reused (a
+   shared network printer is not duplicated per PC) and ambiguous candidates
+   require a choice. Keyboards, mice and other peripherals can stay observed or
+   be selected for accounting. Serial numbers are never invented.
+6. The UI goes straight to the asset card. Verify inventory number, employee,
+   location, internal composition, connected standalone peripherals, linked
+   agent, latest snapshot, snapshot/change history, discrepancies and
+   reconciliation proposals. Use **Back to systems** / **Open discovered
+   system** to return without losing context. An unchanged rescan creates no
+   duplicate snapshot, card or component; real component changes create
+   proposals and never move stock automatically. Reinstalling the agent or
+   re-registering it allows safe linking to the same card. A disk moved to
+   another PC produces a move proposal instead of a duplicate card.
+7. Organization policies are under **Settings -> Discovered-device policies**
+   (owner/admin write, read-only otherwise). Global discrepancies, stock
+   suggestions and composition reconciliation proposals remain available under
+   **Discovered devices -> Discrepancies and proposals**; per-system copies
+   are on the PC card and include filtered virtual-NIC junk from old snapshots
+   without deleting history.
+
 ### Schedules, requests and status
 
 Schedules have scopes `global < org < group < agent`; the highest-priority rule
@@ -535,20 +593,23 @@ matches, discrepancies, suggestions, policies and audit, but no plaintext
 registration keys or agent credentials. Protect backups accordingly.
 
 Before any schema upgrade, take a fresh dump and keep the Vault root-key backup
-separate. Migrations 035–055 are forward-only and additive (agent foundation
+separate. Migrations 035–056 are forward-only and additive (agent foundation
 035–048, Inventory identity 049–050, unsigned artifact catalog 051, Inventory
-MCP parity 052, Runbooks MCP parity 053, keyless enrollment 054 and inventory
-status links 055); never start an older binary on a newer schema. `v0.5.0` is
-schema 51; `v0.5.1` is schema 53; current `main`/`v0.5.2` is schema 55
-(054 adds the enrollments table/functions and observation normalization, 055
-replaces API functions without stored-data rewrite). Migration 051 removes publisher signing
+MCP parity 052, Runbooks MCP parity 053, keyless enrollment 054, inventory
+status links 055 and PC adoption 056); never start an older binary on a newer
+schema. `v0.5.0` is schema 51; `v0.5.1` is schema 53; `v0.5.2` is schema 55;
+current branch/`v0.5.3` is schema 56 (056 adds peripheral classification,
+virtual-NIC/CPU-frequency normalization, primary host accounting fields,
+system-centric discovered APIs, adoption preview/adopt functions and asset
+agent context; legacy data, cards, links, history and policies are preserved).
+Migration 051 removes publisher signing
 columns/functions and clears derived artifact rows for re-sync of the
 unsigned embedded catalog; existing agent records, credentials, snapshots and
 Inventory data are preserved. The supported rollback is restoring the pre-upgrade dump with the
 matching old image; do not downgrade in place.
-Upgrades from v0.4.0-rc.2 (schema 34), v0.5.0 (schema 51), v0.5.1 (schema 53)
-and earlier supported releases are covered by CI; the release workflow also
-checks the exact release image. The v0.5.0 regression populates Inventory, stock,
+Upgrades from v0.4.0-rc.2 (schema 34), v0.5.0 (schema 51), v0.5.1 (schema 53),
+schema-55 (v0.5.2) and earlier supported releases are covered by CI; the
+release workflow also checks the exact release image. The v0.5.0 regression populates Inventory, stock,
 Runbooks attachments and agent data, verifies preservation after migration to
 schema 53, re-runs the migration job, restarts the app and verifies MCP
 access. Restoring an older dump reverts agent records/credentials to
@@ -587,14 +648,17 @@ secret/state after revoking server-side.
 
 - Server: use the standard Docker Compose/Portainer migration job; it runs
   migrations through the current schema (v0.5.0 is schema 51; v0.5.1 is schema
-  53; current branch/v0.5.2 is schema 55) and then starts the app only after
-  readiness. Migration 054 adds keyless enrollments/challenges/functions
-  (single-use challenges, 24-hour stale-pending cleanup, atomic queue cap,
-  package-key metadata validation) and migration 055 adds request-specific
-  snapshot resolution and last-successful/current result fields without
-  rewriting stored data; existing agents, credentials, snapshots, keys,
-  Inventory/stock/Runbooks and audit are preserved. Verify `/healthz`, `/readyz`, agent auth,
-  and a scheduled/manual inventory request.
+  53; v0.5.2 is schema 55; current branch/v0.5.3 is schema 56) and then starts
+  the app only after readiness. Migration 054 adds keyless
+  enrollments/challenges/functions (single-use challenges, 24-hour
+  stale-pending cleanup, atomic queue cap, package-key metadata validation),
+  migration 055 adds request-specific snapshot resolution and
+  last-successful/current result fields, and migration 056 adds PC adoption
+  functions/classification without rewriting existing data; existing agents,
+  credentials, snapshots, keys, Inventory/stock/Runbooks and audit are
+  preserved. Verify `/healthz`, `/readyz`, agent auth, and a scheduled/manual
+  inventory request; for 0.5.3 also accept a discovered PC and check its asset
+  card/context.
 - Linux agent: install newer DEB/RPM or re-run `install.sh`/`mirv-agent
   install`; config/credentials are preserved and service restarts. Package
   removal preserves local data unless purge/revoke is explicit.

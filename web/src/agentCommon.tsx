@@ -1,4 +1,4 @@
-import {useEffect,useRef} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import type {ReactNode} from 'react';
 import type {Lang} from './i18n';
 
@@ -70,6 +70,9 @@ const errors:Record<string,[string,string]>={
  forbidden:['Недостаточно прав','Insufficient permissions'],
  not_found:['Запись недоступна','Record unavailable'],
  invalid_input:['Проверьте введённые данные','Check your input'],
+ invalid_parent:['Выбранная запись справочника недоступна в этой организации','The selected directory record is unavailable in this organization'],
+ duplicate_inventory_number:['Инвентарный номер уже используется в этой организации','Inventory number is already used in this organization'],
+ duplicate_serial_number:['Серийный номер уже используется в этой организации для этого типа и производителя','Serial number is already used in this organization for this type and manufacturer'],
  request_key_conflict:['Конфликт повторного запроса','Request conflict'],
  revision_conflict:['Данные изменились. Обновите и повторите.','Data changed. Refresh and retry.'],
  lifecycle_conflict:['Операция недоступна в текущем состоянии','Operation unavailable in the current state'],
@@ -110,6 +113,45 @@ export function Modal({open,title,onClose,busy,children}:{open:boolean;title:str
  const ref=useRef<HTMLDialogElement>(null);
  useEffect(()=>{const d=ref.current;if(!d)return;if(open){if(!d.open)d.showModal()}else if(d.open)d.close()},[open]);
  return <dialog ref={ref} aria-label={title} onCancel={e=>{e.preventDefault();if(!busy)onClose()}}><div className="agent-modal"><h2>{title}</h2>{children}</div></dialog>;
+}
+
+type DirectoryRow={id:string;name:string;code:string};
+export function DirectoryPicker({id,api,org,kind,value,label,lang,disabled,onChange}:{
+ id:string;api:Api;org:string;kind:'staff'|'department'|'location';value:string;label:string;lang:Lang;disabled?:boolean;onChange:(v:string)=>void;
+}){
+ const ru=lang==='ru';
+ const [rows,setRows]=useState<DirectoryRow[]>([]),[query,setQuery]=useState(''),[applied,setApplied]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState<unknown>(null);
+ useEffect(()=>{
+  if(!org){setRows([]);setError(null);return}
+  let alive=true;setBusy(true);setError(null);
+  const p=new URLSearchParams({org,kind,q:applied,offset:'0'});
+  api<DirectoryRow[]>('/directory?'+p.toString()).then(list=>{if(alive){setRows(list);setBusy(false)}})
+   .catch(e=>{if(alive){setBusy(false);setError(e)}});
+  return()=>{alive=false};
+ },[api,org,kind,applied]);
+ const missing=!!value&&!rows.some(r=>r.id===value);
+ return <div className="agent-directory-picker">
+  <label className="agent-field" htmlFor={id}><span>{label}</span>
+   <select id={id} value={value} disabled={disabled||busy||!org} onChange={e=>onChange(e.target.value)}>
+    <option value="">{ru?'— Не выбрано —':'— Not selected —'}</option>
+    {missing&&<option value={value}>{ru?'Текущее значение':'Current value'} · {value.slice(0,8)}</option>}
+    {rows.map(r=><option key={r.id} value={r.id}>{r.name}{r.code?' · '+r.code:''}</option>)}
+   </select>
+  </label>
+  {error?<small className="error" role="alert">{errText(error,lang)}</small>:<details className="agent-dir-search"><summary>{ru?'Найти в справочнике':'Search directory'}</summary>
+   <div className="agent-inline-form"><input value={query} maxLength={255} disabled={!org||disabled} aria-label={(ru?'Поиск: ':'Search: ')+label} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();setApplied(query.trim())}}}/>
+    <button type="button" disabled={!org||disabled||busy} onClick={()=>setApplied(query.trim())}>{ru?'Найти':'Find'}</button>
+    {busy&&<small className="muted" role="status">{ru?'Загрузка…':'Loading…'}</small>}
+   </div>
+  </details>}
+ </div>;
+}
+
+export function fmtBytes(value:number|null|undefined):string{
+ if(value==null||!Number.isFinite(value)||value<=0)return '—';
+ const units=['Б','КБ','МБ','ГБ','ТБ'];let v=value,i=0;
+ while(v>=1024&&i<units.length-1){v/=1024;i++}
+ return (i===0?String(Math.round(v)):v.toLocaleString(undefined,{maximumFractionDigits:1}))+' '+units[i];
 }
 
 export function downloadJSON(name:string,data:unknown){

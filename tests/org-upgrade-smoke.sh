@@ -105,7 +105,7 @@ fi
 export MIRV_IMAGE="$new"
 # Changing the image recreates app and migrate, while preserving the database.
 "${dc[@]}" up --no-build --pull never -d --wait --wait-timeout 120
-test "$(sql -c 'SELECT max(version) FROM public.mirv_schema_migrations')" = 55
+test "$(sql -c 'SELECT max(version) FROM public.mirv_schema_migrations')" = 56
 test "$(sql -c "SELECT count(*) FROM mirv.organizations WHERE name='Duplicate' AND archived_at IS NULL")" = 2
 test "$(sql -c 'SELECT count(*) FROM mirv.memberships')" = 2
 test "$(sql -c 'SELECT count(*) FROM mirv.audit_events')" = 2
@@ -150,7 +150,7 @@ curl -fsS "$MIRV_PUBLIC_ORIGIN/readyz" >/dev/null
 echo "PASS: actual $old upgrade preserves legacy duplicates, identifiers, memberships and audit"
 if [[ "$old_schema" -ge 51 ]]; then
   "${dc[@]}" run --rm --no-deps migrate >/dev/null
-  test "$(sql -c 'SELECT max(version) FROM public.mirv_schema_migrations')" = 55
+  test "$(sql -c 'SELECT max(version) FROM public.mirv_schema_migrations')" = 56
   test "$(sql -c 'SELECT count(*) FROM mirv_inv.assets')" = 2
   "${dc[@]}" restart app >/dev/null
   for _ in $(seq 1 30); do

@@ -13,7 +13,7 @@ import (
 func TestCleanTextPlaceholderAndRedaction(t *testing.T) {
 	placeholders := []string{
 		"", " ", "To Be Filled By O.E.M.", "Default string", "None", "N/A",
-		"System Serial Number", "No DIMM", "00000000-0000-0000-0000-000000000000",
+		"System Serial Number", "Chassis Manufacture", "No DIMM", "00000000-0000-0000-0000-000000000000",
 		"FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF",
 	}
 	for _, raw := range placeholders {

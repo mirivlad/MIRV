@@ -14,10 +14,12 @@ db_psql() {
 }
 admin_psql -c "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='mirv_runtime') THEN CREATE ROLE mirv_runtime LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS; END IF; END \$\$;" >/dev/null
 admin_psql -c "CREATE DATABASE $tmpdb OWNER mirv_owner" >/dev/null
-trap 'admin_psql -c "DROP DATABASE IF EXISTS $tmpdb WITH (FORCE)" >/dev/null 2>&1 || true' EXIT
+prev_exit_trap="$(trap -p EXIT || true)"
+cleanup_identity_upgrade() { admin_psql -c "DROP DATABASE IF EXISTS $tmpdb WITH (FORCE)" >/dev/null 2>&1 || true; }
+trap 'cleanup_identity_upgrade; if declare -F cleanup >/dev/null 2>&1; then cleanup; fi' EXIT
 for f in cmd/mirv/migrations/*.sql; do
   case "$f" in
-    *049_inventory_identity_uniqueness.sql|*050_inventory_identity_review_fixes.sql|*051_agent_unsigned_artifacts.sql|*052_inventory_mcp_parity.sql|*053_runbooks_mcp_parity.sql|*054_agent_keyless_enrollment.sql|*055_agent_inventory_status_links.sql) continue ;;
+    *049_inventory_identity_uniqueness.sql|*050_inventory_identity_review_fixes.sql|*051_agent_unsigned_artifacts.sql|*052_inventory_mcp_parity.sql|*053_runbooks_mcp_parity.sql|*054_agent_keyless_enrollment.sql|*055_agent_inventory_status_links.sql|*056_inventory_pc_adoption.sql) continue ;;
   esac
   "${dc[@]}" exec -T -e PGPASSWORD="$MIRV_DB_OWNER_PASSWORD" db \
     psql -X -q -h 127.0.0.1 -U mirv_owner -d "$tmpdb" -v ON_ERROR_STOP=1 < "$f"
@@ -196,3 +198,6 @@ BEGIN
 END $$;
 SQL
 echo 'PASS: migrations 049/050 preserve legacy duplicates, recalculate remaining conflict flags, backfill confirmed link facts, exclude disputed final-key groups and keep upgrade/repeat-snapshot safe'
+cleanup_identity_upgrade
+trap - EXIT
+if [[ -n "$prev_exit_trap" ]]; then eval "$prev_exit_trap"; fi

@@ -3,6 +3,7 @@ module github.com/mirivlad/MIRV
 go 1.26.12
 
 require (
+	filippo.io/edwards25519 v1.1.0
 	github.com/google/jsonschema-go v0.4.3
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1

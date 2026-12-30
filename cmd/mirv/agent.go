@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"filippo.io/edwards25519"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -457,7 +458,7 @@ func (s *identity) agentKeylessChallenge(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	publicKey, ok := decodeAgentIdentityToken(in.Identity.PublicKey, ed25519.PublicKeySize)
-	if !ok {
+	if !ok || !validAgentIdentityPublicKey(publicKey) {
 		failure(w, 400, "invalid_input")
 		return
 	}
@@ -481,6 +482,18 @@ func (s *identity) agentKeylessChallenge(w http.ResponseWriter, r *http.Request)
 		"challenge":  challenge,
 		"expires_at": expiresAt.UTC().Format(time.RFC3339Nano),
 	})
+}
+
+func validAgentIdentityPublicKey(publicKey []byte) bool {
+	if len(publicKey) != ed25519.PublicKeySize {
+		return false
+	}
+	point, err := new(edwards25519.Point).SetBytes(publicKey)
+	if err != nil || !bytes.Equal(point.Bytes(), publicKey) {
+		return false
+	}
+	reduced := new(edwards25519.Point).MultByCofactor(point)
+	return reduced.Equal(edwards25519.NewIdentityPoint()) == 0
 }
 
 func decodeAgentIdentityToken(value string, size int) ([]byte, bool) {
@@ -528,7 +541,7 @@ func (s *identity) agentKeylessEnroll(w http.ResponseWriter, r *http.Request, al
 		}
 	}
 	publicKey, ok := decodeAgentIdentityToken(publicKeyText, ed25519.PublicKeySize)
-	if !ok {
+	if !ok || !validAgentIdentityPublicKey(publicKey) {
 		s.keylessFailure(w, r, 400, "invalid_input")
 		return
 	}

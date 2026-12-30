@@ -39,7 +39,8 @@ inventory status links 055) and is prepared for `v0.5.2`.
   proof-of-possession with short-lived one-time challenges, replay before and
   after approval, parallel replay, signature-field/capabilities tampering,
   foreign challenge, simulated lost-response retry preserving agent_id,
-  revoked/rejected refusal, active credential preservation, foreign-public-key
+  revoked/rejected refusal, active credential preservation, weak/non-canonical
+  Ed25519 public-key rejection at challenge and enrollment, foreign-public-key
   challenge/invalid-signature/replay floods not consuming victim quota with
   legitimate registration afterwards, TCP-peer IP rate limits with spoofed
   forwarding headers ignored for untrusted peers, trusted reverse-proxy

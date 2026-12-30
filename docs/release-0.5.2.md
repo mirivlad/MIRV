@@ -27,9 +27,12 @@ release, not a production-readiness guarantee.
 - **Keyless registration with administrator approval (default).** A keyless
   install generates a persistent Ed25519 host identity in protected local
   state, obtains a 120-second single-use server challenge bound to the public
-  key and server origin, and registers into a pending approval queue. The
-  signature covers the challenge, origin, all identity fields and
-  capabilities using length-prefixed canonical encoding. Challenge expiry and
+  key and server origin, and registers into a pending approval queue. Public
+  keys must be canonical prime-order Ed25519 points; non-canonical encodings
+  and small-order/identity points are rejected at challenge and enrollment
+  before signature verification so weak keys cannot produce accepted forged
+  signatures. The signature covers the challenge, origin, all identity fields
+  and capabilities using length-prefixed canonical encoding. Challenge expiry and
   one-time consumption happen atomically in the same transaction as
   enrollment/credential issuance; replay (including after approval), expiry,
   foreign challenges and tampered fields fail without changing data or
@@ -140,6 +143,11 @@ release, not a production-readiness guarantee.
   enforcement near 500 pending entries, valid identity quota enforcement
   (240 allowed, 241st rejected) with replay not consuming attempts and two
   concurrent over-limit calls accepting exactly one.
+- Ed25519 weak-key regression: Go tests verify strict canonical point decoding
+  and rejection of all-zero, identity, non-canonical and known low-order public
+  keys; `tests/agent-smoke.py` rejects weak keys at challenge/enroll with
+  `400 invalid_input`; `tests/trusted-proxy-smoke.py` uses a deterministic
+  valid prime-order key with an invalid signature instead of a weak-key fixture.
 - Trusted-proxy and retry regressions: Go tests cover strict
   `MIRV_TRUSTED_PROXIES` parsing, peer-only default, IPv4/IPv6, trusted
   chains, malformed headers, spoofed XFF/unused headers, first challenge/enroll

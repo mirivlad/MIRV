@@ -572,6 +572,19 @@ name="mirv-installer-deb-$$"
 containers+=("$name")
 cat > "$repo/$work/e2e/deb-test.sh" <<'CONTAINER'
 set -eu
+diagnose() {
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "container script failed: exit $rc" >&2
+    for f in /tmp/install.log /tmp/upgrade.log /tmp/uninstall.log /tmp/revoke.log /tmp/deb-*.log /tmp/rpm-*.log /tmp/fake.log; do
+      if [ -f "$f" ]; then echo "===== $f" >&2; cat "$f" >&2; fi
+    done
+    ps -ef >&2 || true
+    ls -la /etc/init.d /etc/mirv-agent /opt/mirv-agent /var/lib/mirv-agent /run/mirv-agent* >&2 || true
+  fi
+  exit "$rc"
+}
+trap diagnose EXIT
 apt-get update -qq >/dev/null
 apt-get install -y -qq --no-install-recommends curl python3 ca-certificates passwd init-system-helpers procps dpkg >/dev/null
 W="/work/WORKDIR"
@@ -620,6 +633,19 @@ name="mirv-installer-rpm-$$"
 containers+=("$name")
 cat > "$repo/$work/e2e/rpm-test.sh" <<'CONTAINER'
 set -eu
+diagnose() {
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "container script failed: exit $rc" >&2
+    for f in /tmp/install.log /tmp/upgrade.log /tmp/uninstall.log /tmp/revoke.log /tmp/deb-*.log /tmp/rpm-*.log /tmp/fake.log; do
+      if [ -f "$f" ]; then echo "===== $f" >&2; cat "$f" >&2; fi
+    done
+    ps -ef >&2 || true
+    ls -la /etc/init.d /etc/mirv-agent /opt/mirv-agent /var/lib/mirv-agent /run/mirv-agent* >&2 || true
+  fi
+  exit "$rc"
+}
+trap diagnose EXIT
 apt-get update -qq >/dev/null
 apt-get install -y -qq --no-install-recommends curl python3 ca-certificates passwd init-system-helpers procps rpm >/dev/null
 # Debian's rpmdb does not know apt-installed ca-certificates; skip dependency

@@ -71,6 +71,7 @@ jobs:
           MIRV_UPGRADE_FROM=v0.4.0-rc.2 ./tests/org-upgrade-smoke.sh
           MIRV_UPGRADE_FROM=v0.5.0 ./tests/org-upgrade-smoke.sh
           MIRV_UPGRADE_FROM=v0.5.1 ./tests/org-upgrade-smoke.sh
+          MIRV_UPGRADE_FROM=v0.5.3 ./tests/org-upgrade-smoke.sh
           ./tests/agent-requests-upgrade-smoke.sh
   agent:
     name: Agent tests (${{ matrix.toolchain }})

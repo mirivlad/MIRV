@@ -11,11 +11,12 @@ architecture. The configured MIRV server is the trust source for installation
 and updates; publisher signing, embedded keys, key rotation and GitHub Actions
 signing secrets are not used. `v0.5.1` was published on 29.12.2026 (tag `v0.5.1`, schema 53); future release
 publication remains an explicit owner gate and branch pushes never publish
-releases. The current branch is schema 56 (agent foundation 035–048,
-Inventory identity 049–050, unsigned artifact catalog 051, Inventory MCP
-parity 052, Runbooks MCP parity 053, keyless enrollment approval 054,
-inventory status links 055 and PC adoption 056) and is prepared for `v0.5.3`
-on top of the `v0.5.2` fixes.
+releases. `v0.5.3` was published on 30.12.2026 (schema 56). The current branch
+is schema 57 (agent foundation 035–048, Inventory identity 049–050, unsigned
+artifact catalog 051, Inventory MCP parity 052, Runbooks MCP parity 053,
+keyless enrollment approval 054, inventory status links 055, PC adoption 056
+and peripheral review fixes 057) and is prepared for `v0.5.4` on top of
+`v0.5.3`.
 
 ## TMS #352 — 0.5.2 acceptance verification
 
@@ -189,6 +190,48 @@ on top of the `v0.5.2` fixes.
   unless supplied by other OS sources. No production data or service is
   touched by verification.
 
+## TMS #380 repeat-review rework — 0.5.4 verification
+
+- **Collectors:** `TestLinuxGPUCollectorDeduplicatesByPhysicalPCIBDF` covers
+  repeated DRM nodes of one physical GPU (deduplicated), two identical GPUs
+  in different PCI slots (both retained, including sysfs link fallback), and
+  no-BDF nodes remaining distinct instead of collapsing by vendor:device.
+  `TestWindowsDiskMatchingRequiresProvableUniqueSerial` covers reversed WMI
+  list order matched only by unique serial, missing/model-only identifiers,
+  duplicate serials on either list and untouched Win32_DiskDrive model/serial
+  fields. Existing `TestWindowsCollectorVirtualNICAndDiskFallback` now asserts
+  missing serial does not borrow MSI model/serial. Tests compile with Go
+  1.26.12 and legacy Go 1.20.14, Windows-tagged packages/cross-build and Linux
+  arm64 build.
+- **Migration 057 and upgrade from 0.5.3:** published 056 is unmodified.
+  `tests/schema-smoke.sh` checks schema 57/privileges/repeat/future refusal;
+  `tests/agent_pc_upgrade.sh` applies 056–057 to a populated schema-055 DB;
+  `tests/agent_pc_review_upgrade.sh` builds a populated schema-056 DB with an
+  erroneous same-model monitor link, applies 057, verifies existing cards,
+  serials and active links are untouched, exactly the conflicting link gets an
+  open `accounting` discrepancy (`reason=peripheral_link_review`,
+  `issue=strong_identifier_conflict`, observed/target serials), the detail API
+  exposes it, candidate search returns the exact-serial monitor only and
+  serial-less shared-printer name reuse still works. CI/release workflows run
+  `MIRV_UPGRADE_FROM=v0.5.3 ./tests/org-upgrade-smoke.sh`.
+- **API regressions (`tests/agent-pc-adoption-smoke.py`):** two PCs with LG
+  24EA53 serials `REVIEW-DISTINCT-1`/`REVIEW-DISTINCT-2` create two standalone
+  cards; repeat snapshot delivery creates no duplicate; same serial reuse and
+  same-key replay are idempotent; explicit conflicting monitor selection, wrong
+  type (printer), foreign-organization target (404/no leak) and viewer ACL are
+  rejected atomically without host/card/link writes; retry with the same key
+  succeeds; existing shared monitor/printer reuse tests remain green.
+- **UI/Playwright:** RU/EN discrepancy view explains
+  `peripheral_link_review` without hiding details; `web/agent-pc-smoke.mjs`
+  extends the real-agent full scenario with two 24EA53 serials creating
+  separate cards, a third PC with the first serial reusing its exact card and
+  no duplicate; Chromium/Firefox runs via `tests/agent-pc-e2e.sh`.
+- **Automated regression:** root/agent Go tests/vet/race, Windows-tagged
+  compilation/cross-build, Linux arm64 build, frontend check/build/audit,
+  schema/restore/upgrade smoke, full `tests/compose-smoke.sh`, and exact-SHA
+  CI before merge/release. Windows/arm64 runtime and unprivileged DMI
+  limitations remain declared below.
+
 Post-0.5.0 work on `main` (TMS #316–#318, #226, #351) added Inventory/Stock/
 Runbooks MCP parity, Runbook attachment deletion UI and an explicit validated
 `min_version` in release builds (`0.5.0` for `v0.5.1`, so installed `0.5.0`
@@ -344,8 +387,8 @@ but remain post-release owner practical tests:
 5. **PowerShell** if `pwsh` is unavailable: syntax/selector check is skipped
    locally when missing and runs in CI when available.
 6. **Release publication**: `v0.5.1` was published on 29.12.2026; owner must
-   approve future publication (`v0.5.2`/`v0.5.3` work is prepared and not
-   published yet); the manual
+   approve publication of the prepared `v0.5.4` (`v0.5.2`/`v0.5.3` are
+   published); the manual
    release workflow builds/verifies the unsigned catalog/image and requires no
    signing keys or secrets. Repository default catalog remains empty and
    fail-closed; branch pushes never publish. The release workflow requires the
@@ -384,7 +427,7 @@ vulnerability scan), reproducible builds for all four artifacts, installer
 packaging/unsigned update/Linux container e2e, and release build/exact image
 serving/install smoke (`agent-release`). CI result for the final commit is
 tracked in TMS #300/PR #10; task #225 remains a stage record. Current `main`
-and v0.5.2 PR CI additionally run the `v0.5.0`/`v0.5.1` upgrade regressions,
+and v0.5.4 PR CI additionally run the `v0.5.0`/`v0.5.1`/`v0.5.3` upgrade regressions,
 the explicit `min_version=0.5.0` release manifest checks and configured
 keyless/auto package e2e; no release is published until all required checks
 are green, independent review is complete and the owner approves publication

@@ -14,12 +14,14 @@ operator installation/operations/recovery is in
 [agent-operations.md](agent-operations.md) and configuration examples are in
 [`agent/examples/`](../agent/examples/README.md). The configured MIRV
 server is the trust source; no publisher signing keys or GitHub signing
-secrets are used. `v0.5.1` was published on 29.12.2026 (tag `v0.5.1`, schema
-53; see [release-0.5.1.md](release-0.5.1.md)). The current branch (schema 56,
-including keyless approval migration 054, inventory result/history migration
-055 and PC adoption/hardware quality migration 056) is prepared for
-`v0.5.3` ([release-0.5.3.md](release-0.5.3.md)) on top of the `v0.5.2` fixes
-([release-0.5.2.md](release-0.5.2.md)) and is not published yet. Keyless
+secrets are used. `v0.5.3` was published on 30.12.2026 (tag `v0.5.3`, schema 56,
+published after the 30.12.2026 `v0.5.2` release; see
+[release-0.5.3.md](release-0.5.3.md) and
+[release-0.5.2.md](release-0.5.2.md)). The current branch (schema 57, including
+keyless approval migration 054, inventory result/history migration 055, PC
+adoption/hardware quality migration 056 and the non-destructive peripheral
+review migration 057) is prepared for `v0.5.4`
+([release-0.5.4.md](release-0.5.4.md)) and is not published yet. Keyless
 registration with administrator approval is the default; optional
 registration keys remain as bootstrap-only automatic registration, and the
 server serves preconfigured packages with embedded server URL (and key only
@@ -818,7 +820,7 @@ error_message, timestamps and version.
   cascades into or deletes external objects. Media/snapshot evidence endpoints
   follow the same organization ACL and return only authorized summaries.
 
-### 5.10 System-centric PC adoption and peripherals (0.5.3)
+### 5.10 System-centric PC adoption and peripherals (0.5.3, review fixes in 0.5.4)
 
 Migration 056 extends the existing discovered/matching/Inventory service and
 keeps the legacy endpoints in section 5.5 compatible. Additional
@@ -871,6 +873,20 @@ session+CSRF endpoints:
   for an asset card: linked system observation, agent, latest snapshot and
   snapshot history, discrepancies, composition reconciliation proposals and
   connected standalone peripherals.
+
+  **0.5.4 review fixes (migration 057):** two same-model monitors with
+  distinct serials are distinct assets (name matching is disabled whenever the
+  observation has a strong identifier or the target card has a strong
+  identity), explicit target selection validates organization, kind/type,
+  manufacturer, strong-ID conflict and compatibility, and reliable
+  serial-less shared-printer reuse stays intact. Existing 0.5.3 links that
+  violate these rules are reported as open `accounting` discrepancies with
+  `details.reason=peripheral_link_review` and serial/issue context; cards,
+  links and history are not changed automatically. Linux GPU deduplication
+  uses physical PCI BDF (retaining identical GPUs in different slots while
+  deduplicating repeated DRM nodes), and Windows disk matching uses only a
+  non-placeholder serial that is unique on both WMI disk lists (no order,
+  model or size fallback; missing/ambiguous fields stay untouched).
 
 ### 5.6 Installation artifacts and offline import
 
@@ -1107,7 +1123,7 @@ runs in `tests/compose-smoke.sh` (Chromium and, when enabled, Firefox).
   validated `min_version` (`--min-version` in `build-release.sh`, and the
   `min_version` workflow input for `publish`, validated as semver not newer
   than the release tag); for `v0.5.1` the minimum compatible installed version
-  is `0.5.0` (recommended for `v0.5.2` as well). The image serves
+  is `0.5.0` (recommended for `v0.5.2` through `v0.5.4` as well). The image serves
   `/api/v1/mirv-agent/artifacts/manifest.json`, `install.sh`, `install.ps1`,
   `/{version}/{artifact}`, `install-options` and configured download packages
   from the exact verified build.
@@ -1148,7 +1164,7 @@ runs in `tests/compose-smoke.sh` (Chromium and, when enabled, Firefox).
   platform/version/min_version errors, unsafe staged file, replaced/corrupted
   install, service restart/health failure and `.previous` rollback for Linux
   amd64/arm64 and Windows modern/legacy builds, plus full unsigned catalog
-  build/serve/install/update e2e, generated `v0.5.2` manifests with
+  build/serve/install/update e2e, generated `v0.5.2`–`v0.5.4` manifests with
   `min_version=0.5.0`, configured keyless/auto package installs and the
   isolated `0.5.0 -> 0.5.1` update scenario plus `0.5.1 -> 0.5.2` upgrade
   coverage (server schema and agent update path).
@@ -1422,6 +1438,17 @@ Core tables and invariants:
   multiplicity matching, manual-link precedence/conflict and remove-confirm
   completeness/ignored presence checks. Replaces `primary_inventory` to honor
   `no_reuse` for acceptance of additional serial-less components.
+- **057 `inventory_pc_review_fixes`**: TMS #380 repeat-review fixes for 0.5.4.
+  Published migration 056 is not edited. Replaces peripheral candidate and
+  adoption compatibility helpers so strong identifiers (serial/inventory)
+  never fall back to model/name merging; name fallback is limited to
+  observations and cards without strong identities (keeping shared-printer
+  reuse); explicit targets verify type, organization, manufacturer, strong-ID
+  conflict and compatibility. Non-destructively scans existing active
+  peripheral links and creates open `accounting` discrepancies with
+  `details.reason=peripheral_link_review` (issue and observed/target serials)
+  without unlinking, deleting or rewriting cards or links; existing helper
+  privileges are revoked from runtime except `discovered_adopt`.
 - **056 `inventory_pc_adoption`**: TMS #380. Adds virtual-NIC/peripheral
   classification helpers and triggers, filters virtual NICs from material
   identifiers/proposals/discrepancy & stock lists, extends `primary_inventory`
@@ -1784,6 +1811,6 @@ release decision). The list below is the verification coverage map.
   builds all 11 artifacts, embeds the unsigned manifest/catalog and installers
   in the image, verifies the exact published image and publishes without
   publisher keys or GitHub signing secrets; branch pushes and ordinary CI
-  runs never publish a release. `v0.5.1` was published on 29.12.2026;
-  `v0.5.2` and the schema-56 `v0.5.3` branch work require the same owner
-  approval, independent review and green CI on the exact commit.
+  runs never publish a release. `v0.5.2` and `v0.5.3` were published on
+  29–30.12.2026; the schema-57 `v0.5.4` work requires the same owner approval,
+  independent review and green CI on the exact commit.

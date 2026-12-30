@@ -2,6 +2,7 @@ import {chromium,firefox} from 'playwright';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 
@@ -291,9 +292,76 @@ try{
  const linkedPeriphNames=linkedCtx.connected_peripherals.map(p=>p.name);
  assert.ok(linkedPeriphNames.some(n=>n.includes('24EA53'))&&linkedPeriphNames.some(n=>n.includes('HP LaserJet P1005')));
  assert.equal(await page.locator('.inv-component-list li').count()>0,true,'linked PC received internal components');
+
+ // 0.5.4 review regression through the real UI: two LG 24EA53 monitors with
+ // distinct serials must create distinct standalone cards; the same serial
+ // reuses its exact card. No weak model-name merge or duplicate is allowed.
+ const fixtureBase=JSON.parse(readFileSync('tests/fixtures/mirv-agent/snapshot-real-pc.json','utf8'));
+ function monitorSnapshot(host,serial){
+  const snap=structuredClone(fixtureBase);
+  snap.source='offline';snap.agent_id=null;snap.sample_id=crypto.randomUUID();
+  snap.host.hostname=host;snap.sections.system.hostname=host;
+  const mon=structuredClone(snap.sections.monitors.find(m=>m.model==='24EA53'));
+  mon.serial_number=serial;
+  mon.edid_hash='sha256:'+createHash('sha256').update(serial).digest('hex');
+  snap.sections.monitors=[mon];snap.sections.peripherals=[];
+  return snap;
+ }
+ async function importSnapshot(snap){await req('/agents/import',{org_id:orgId,snapshot:snap,request_key:crypto.randomUUID()},201)}
+ async function openDiscoveredSystem(host){
+  await page.locator('#nav-agent-discovered').click();
+  await page.locator('#agent-discovered-f-org').waitFor();
+  await page.locator('#agent-discovered-f-org').selectOption(orgId);
+  await page.locator('#agent-discovered-f-q').fill(host);
+  const row=page.locator('#agent-discovered-table tbody tr').filter({hasText:host});
+  await row.waitFor();
+  await row.locator('[data-discovered-open]').click();
+  await page.locator('.agent-detail-page').waitFor();
+  await page.locator('main h1').filter({hasText:host}).waitFor();
+ }
+ async function acceptMonitorPC(host,serial,inv,expectReuse){
+  await importSnapshot(monitorSnapshot(host,serial));
+  await openDiscoveredSystem(host);
+  await page.locator('#agent-accept-pc').click();
+  await page.locator('#agent-adopt-title').waitFor();
+  const monitorRow=page.locator('[data-peripheral-preview][data-kind="monitor"]');
+  await monitorRow.waitFor();
+  assert.equal(await monitorRow.locator('[data-peripheral-include]').isChecked(),true,'monitor selected by default');
+  const text=await monitorRow.innerText();
+  assert.ok(text.includes(serial),'monitor serial visible in adoption preview: '+text);
+  if(expectReuse){
+   assert.ok(text.includes('Existing card will be linked'),'same serial reuses existing card: '+text);
+  }else{
+   assert.ok(text.includes('A separate asset will be created'),'distinct serial creates a separate card: '+text);
+   assert.ok(!text.includes('Existing card will be linked'),'distinct serial must not reuse another serial: '+text);
+  }
+  await page.locator('#agent-adopt-inventory').fill(inv);
+  await page.locator('#agent-adopt-submit').click();
+  await page.locator('.inv-facts').waitFor();
+  await page.locator('#inv-open-discovered').waitFor();
+  const rows=await req('/inventory/assets?org='+orgId+'&offset=0');
+  return rows.find(a=>a.inventory_number===inv);
+ }
+ const monitorSerial1='REVIEW-DISTINCT-1',monitorSerial2='REVIEW-DISTINCT-2';
+ const pcMon1=await acceptMonitorPC('review-mon-pc1-'+suffix,monitorSerial1,'MON-UI-1-'+suffix,false);
+ let monitorCards=(await req('/inventory/assets?org='+orgId+'&offset=0')).filter(a=>a.kind==='peripheral'&&a.serial_number===monitorSerial1&&a.name.includes('24EA53'));
+ assert.equal(monitorCards.length,1,'first serial created one standalone monitor card');
+ const monitorCard1=monitorCards[0].id;
+ const pcMon2=await acceptMonitorPC('review-mon-pc2-'+suffix,monitorSerial2,'MON-UI-2-'+suffix,false);
+ let allAssets=await req('/inventory/assets?org='+orgId+'&offset=0');
+ monitorCards=allAssets.filter(a=>a.kind==='peripheral'&&[monitorSerial1,monitorSerial2].includes(a.serial_number));
+ assert.equal(monitorCards.length,2,'distinct monitor serials created two separate cards');
+ const monitorCard2=allAssets.find(a=>a.kind==='peripheral'&&a.serial_number===monitorSerial2&&a.name.includes('24EA53')).id;
+ assert.notEqual(monitorCard1,monitorCard2);
+ const pcMon3=await acceptMonitorPC('review-mon-pc3-'+suffix,monitorSerial1,'MON-UI-3-'+suffix,true);
+ allAssets=await req('/inventory/assets?org='+orgId+'&offset=0');
+ assert.equal(allAssets.filter(a=>a.kind==='peripheral'&&[monitorSerial1,monitorSerial2].includes(a.serial_number)).length,2,'repeated serial did not duplicate a monitor card');
+ const pcMon3Ctx=await req('/inventory/assets/'+pcMon3.id+'/agent');
+ assert.ok(pcMon3Ctx.connected_peripherals.some(p=>p.id===monitorCard1),'same serial linked the existing monitor card');
+ assert.ok(await page.locator('.inv-agent-context').innerText().then(t=>t.includes('24EA53')),'asset card shows connected monitor context');
  assert.deepEqual(await page.evaluate(()=>window.__agentCSP),[]);
  assert.deepEqual(errors,[]);
- console.log('PASS: real Linux agent install/registration, full PC discovery/adoption/asset card Playwright scenario, rescan, narrow/EN/dark, duplicate error, peripherals and link-existing checks');
+ console.log('PASS: real Linux agent install/registration, full PC discovery/adoption/asset card Playwright scenario, rescan, narrow/EN/dark, duplicate error, peripherals, link-existing and distinct-serial monitor identity checks');
  console.log('SCREENSHOTS: '+screenshotDir);
  await cleanup();
  orgId=null;

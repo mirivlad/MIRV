@@ -22,8 +22,14 @@ else
     "CGO_ENABLED=0 go build -trimpath -buildvcs=false -o /work/$work/mirv-agent ./cmd/mirv-agent"
 fi
 mkdir -p "${MIRV_PC_SCREENSHOT_DIR:-$repo/.work/agent-pc-screenshots}"
-MIRV_AGENT_BINARY="$repo/$work/mirv-agent" \
-MIRV_PC_TEMP_DIR="$repo/$work/tmp" \
-MIRV_PC_SCREENSHOT_DIR="${MIRV_PC_SCREENSHOT_DIR:-$repo/.work/agent-pc-screenshots}" \
-MIRV_AGENT_TEST_LABEL="$label" \
-node web/agent-pc-smoke.mjs
+engines=(chromium)
+if [[ "${MIRV_FIREFOX_SMOKE:-0}" = 1 ]]; then engines+=(firefox); fi
+for engine in "${engines[@]}"; do
+  echo "Running agent-pc Playwright scenario ($engine)"
+  MIRV_PC_ENGINE="$engine" \
+  MIRV_AGENT_BINARY="$repo/$work/mirv-agent" \
+  MIRV_PC_TEMP_DIR="$repo/$work/tmp" \
+  MIRV_PC_SCREENSHOT_DIR="${MIRV_PC_SCREENSHOT_DIR:-$repo/.work/agent-pc-screenshots}" \
+  MIRV_AGENT_TEST_LABEL="$label" \
+  node web/agent-pc-smoke.mjs
+done

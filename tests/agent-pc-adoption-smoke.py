@@ -1,6 +1,7 @@
 """End-to-end API checks for TMS #380: discovered PC workflow, grouped systems,
 adoption into primary inventory, standalone peripherals, conflicts and ACL."""
 import copy
+import hashlib
 import json
 import os
 import threading
@@ -648,6 +649,156 @@ assert not [a for a in assets(root, org_lm) if a["kind"] == "peripheral"]
 legacy_after = asset(root, legacy_monitor)
 assert legacy_after["kind"] == "component" and legacy_after["component_type"] == "monitor" and legacy_after["name"] == "Legacy LG 24EA53"
 print("PASS: legacy 0.5.2 monitor card is reused and linked without rewriting or duplication")
+
+# ---------------------------------------------------------------------------
+# 5c. 0.5.4 review regression: same model monitors with distinct serials are
+#     distinct assets; weak model names never merge them; explicit choice is
+#     validated for type/org/strong-ID conflict/compatibility; shared printer
+#     reuse (section 5) stays intact.
+# ---------------------------------------------------------------------------
+org_mon = new_org(root, "Monitor serial identity")
+
+def monitor_snapshot(host, serial):
+    snap = fixture("snapshot-real-pc.json")
+    snap["host"]["hostname"] = host
+    snap["sections"]["system"]["hostname"] = host
+    mon = copy.deepcopy(next(m for m in snap["sections"]["monitors"] if m["model"] == "24EA53"))
+    mon["serial_number"] = serial
+    mon["edid_hash"] = "sha256:" + hashlib.sha256(serial.encode()).hexdigest()
+    snap["sections"]["monitors"] = [mon]
+    snap["sections"]["peripherals"] = []
+    return snap
+
+# PC1 creates the first LG 24EA53 asset with REVIEW-DISTINCT-1.
+ag_m1, auth_m1 = enroll(root, org_mon, "mon-pc1-" + SUF)
+upload(ag_m1, auth_m1, monitor_snapshot("mon-pc1-" + SUF, "REVIEW-DISTINCT-1"))
+m1_det = system_detail(root, systems(root, org_mon)[0]["id"])
+m1_pv = preview(root, m1_det["id"])
+m1_mon = next(p for p in m1_pv["peripherals"] if p["peripheral_kind"] == "monitor")
+assert m1_mon["action"] == "create" and m1_mon["candidates"] == [], m1_mon
+m1_res = adopt(root, m1_det["id"], m1_det, {"name": "Monitor PC 1", "kind": "pc",
+     "inventory_number": "MON-PC1-" + SUF, "accounting": "booked"},
+     [{"observation_id": m1_mon["observation_id"], "include": True, "inventory_number": None, "asset_id": None}])
+assert m1_res["peripherals"][0]["status"] == "created"
+mon1 = m1_res["peripherals"][0]["asset_id"]
+mon1_asset = asset(root, mon1)
+assert mon1_asset["kind"] == "peripheral" and mon1_asset["serial_number"] == "REVIEW-DISTINCT-1"
+
+# PC2 has the same model but REVIEW-DISTINCT-2: must create a separate asset,
+# not reuse mon1 by weak model/name matching.
+ag_m2, auth_m2 = enroll(root, org_mon, "mon-pc2-" + SUF)
+snap_m2 = monitor_snapshot("mon-pc2-" + SUF, "REVIEW-DISTINCT-2")
+upload(ag_m2, auth_m2, snap_m2)
+m2_det = system_detail(root, next(r["id"] for r in systems(root, org_mon) if r["hostname"] == "mon-pc2-" + SUF))
+m2_pv = preview(root, m2_det["id"])
+m2_mon = next(p for p in m2_pv["peripherals"] if p["peripheral_kind"] == "monitor")
+assert m2_mon["action"] == "create" and m2_mon["candidates"] == [], m2_mon
+m2_res = adopt(root, m2_det["id"], m2_det, {"name": "Monitor PC 2", "kind": "pc",
+     "inventory_number": "MON-PC2-" + SUF, "accounting": "booked"},
+     [{"observation_id": m2_mon["observation_id"], "include": True, "inventory_number": None, "asset_id": None}])
+assert m2_res["peripherals"][0]["status"] == "created"
+mon2 = m2_res["peripherals"][0]["asset_id"]
+assert mon2 != mon1 and asset(root, mon2)["serial_number"] == "REVIEW-DISTINCT-2"
+monitor_assets = [a for a in assets(root, org_mon) if a["kind"] == "peripheral" and a["serial_number"] in ("REVIEW-DISTINCT-1", "REVIEW-DISTINCT-2")]
+assert len(monitor_assets) == 2, monitor_assets
+# Repeat snapshot delivery for PC2 remains unchanged and creates no duplicates.
+repeat = copy.deepcopy(snap_m2)
+repeat_up = upload(ag_m2, auth_m2, repeat)
+assert repeat_up["status"] == "accepted" and repeat_up.get("changed") is False, repeat_up
+assert len(admin(root, "/agents/" + ag_m2 + "/snapshots?offset=0")) == 1
+assert len([a for a in assets(root, org_mon) if a["kind"] == "peripheral" and a["serial_number"] in ("REVIEW-DISTINCT-1", "REVIEW-DISTINCT-2")]) == 2
+
+# A standalone manually-created generic peripheral card with the matching serial
+# is still reusable by the strong identifier (never by model alone).
+manual_monitor = admin(root, "/inventory/write", 200, "POST", {
+    "org_id": org_mon, "action": "create", "version": 0, "request_key": rkey("asset"),
+    "fields": {"name": "LG 24EA53 manual", "kind": "peripheral", "serial_number": "REVIEW-MANUAL-1"}})["id"]
+ag_mm, auth_mm = enroll(root, org_mon, "mon-manual-" + SUF)
+upload(ag_mm, auth_mm, monitor_snapshot("mon-manual-" + SUF, "REVIEW-MANUAL-1"))
+mm_det = system_detail(root, next(r["id"] for r in systems(root, org_mon) if r["hostname"] == "mon-manual-" + SUF))
+mm_mon = next(p for p in preview(root, mm_det["id"])["peripherals"] if p["peripheral_kind"] == "monitor")
+assert mm_mon["action"] == "reuse" and [c["asset_id"] for c in mm_mon["candidates"]] == [manual_monitor], mm_mon
+mm_res = adopt(root, mm_det["id"], mm_det, {"name": "Manual monitor PC", "kind": "pc",
+     "inventory_number": "MON-MAN-" + SUF, "accounting": "booked"},
+     [{"observation_id": mm_mon["observation_id"], "include": True, "inventory_number": None, "asset_id": manual_monitor}])
+assert mm_res["peripherals"][0]["asset_id"] == manual_monitor and mm_res["peripherals"][0]["status"] == "reused"
+
+# PC3 with the same serial REVIEW-DISTINCT-1 can explicitly select mon1; repeat
+# adoption is idempotent and keeps one card per serial.
+ag_m3, auth_m3 = enroll(root, org_mon, "mon-pc3-" + SUF)
+upload(ag_m3, auth_m3, monitor_snapshot("mon-pc3-" + SUF, "REVIEW-DISTINCT-1"))
+m3_det = system_detail(root, next(r["id"] for r in systems(root, org_mon) if r["hostname"] == "mon-pc3-" + SUF))
+m3_pv = preview(root, m3_det["id"])
+m3_mon = next(p for p in m3_pv["peripherals"] if p["peripheral_kind"] == "monitor")
+assert m3_mon["action"] == "reuse" and [c["asset_id"] for c in m3_mon["candidates"]] == [mon1], m3_mon
+m3_key = rkey("mon3")
+m3_body = {"name": "Monitor PC 3", "kind": "pc", "inventory_number": "MON-PC3-" + SUF, "accounting": "booked"}
+m3_periphs = [{"observation_id": m3_mon["observation_id"], "include": True, "inventory_number": None, "asset_id": mon1}]
+m3_res = adopt(root, m3_det["id"], m3_det, m3_body, m3_periphs, key=m3_key)
+assert m3_res["peripherals"][0]["asset_id"] == mon1 and m3_res["peripherals"][0]["status"] == "reused"
+m3_replay = adopt(root, m3_det["id"], m3_det, m3_body, m3_periphs, key=m3_key)
+assert m3_replay["asset_id"] == m3_res["asset_id"] and len([a for a in assets(root, org_mon) if a["kind"] == "peripheral" and a["serial_number"] in ("REVIEW-DISTINCT-1", "REVIEW-DISTINCT-2")]) == 2
+
+# PC4 wants REVIEW-DISTINCT-2 but explicitly selects mon1 (serial REVIEW-DISTINCT-1):
+# server rejects the strong-ID conflict and rolls back every write; retry with
+# the same key and no explicit card succeeds by reusing mon2.
+ag_m4, auth_m4 = enroll(root, org_mon, "mon-pc4-" + SUF)
+upload(ag_m4, auth_m4, monitor_snapshot("mon-pc4-" + SUF, "REVIEW-DISTINCT-2"))
+m4_det = system_detail(root, next(r["id"] for r in systems(root, org_mon) if r["hostname"] == "mon-pc4-" + SUF))
+m4_pv = preview(root, m4_det["id"])
+m4_mon = next(p for p in m4_pv["peripherals"] if p["peripheral_kind"] == "monitor")
+assert m4_mon["action"] == "reuse" and [c["asset_id"] for c in m4_mon["candidates"]] == [mon2], m4_mon
+before_assets = len(assets(root, org_mon))
+m4_key = rkey("mon4")
+conflict_payload = [{"observation_id": m4_mon["observation_id"], "include": True, "inventory_number": None, "asset_id": mon1}]
+adopt(root, m4_det["id"], m4_det, {"name": "Monitor PC 4", "kind": "pc", "inventory_number": "MON-PC4-" + SUF, "accounting": "booked"}, conflict_payload, key=m4_key, expected=409, error="lifecycle_conflict")
+assert len(assets(root, org_mon)) == before_assets
+m4_after_fail = system_detail(root, m4_det["id"])
+assert m4_after_fail["linked_asset"] is None and m4_after_fail["primary_adopted"] is False
+retry_payload = [{"observation_id": m4_mon["observation_id"], "include": True, "inventory_number": None, "asset_id": None}]
+m4_ok = adopt(root, m4_det["id"], m4_after_fail, {"name": "Monitor PC 4", "kind": "pc", "inventory_number": "MON-PC4-" + SUF, "accounting": "booked"}, retry_payload, key=m4_key)
+assert m4_ok["peripherals"][0]["asset_id"] == mon2 and m4_ok["peripherals"][0]["status"] == "reused"
+
+# Explicit type conflict: monitor observation selecting a printer card is rejected.
+printer_card = admin(root, "/inventory/write", 200, "POST", {
+    "org_id": org_mon, "action": "create", "version": 0, "request_key": rkey("asset"),
+    "fields": {"name": "HP LaserJet P1005", "kind": "peripheral"}})["id"]
+ag_m5, auth_m5 = enroll(root, org_mon, "mon-pc5-" + SUF)
+upload(ag_m5, auth_m5, monitor_snapshot("mon-pc5-" + SUF, "REVIEW-DISTINCT-5"))
+m5_det = system_detail(root, next(r["id"] for r in systems(root, org_mon) if r["hostname"] == "mon-pc5-" + SUF))
+m5_mon = next(p for p in preview(root, m5_det["id"])["peripherals"] if p["peripheral_kind"] == "monitor")
+before_assets = len(assets(root, org_mon))
+adopt(root, m5_det["id"], m5_det, {"name": "Monitor PC 5", "kind": "pc", "inventory_number": "MON-PC5-" + SUF, "accounting": "booked"},
+      [{"observation_id": m5_mon["observation_id"], "include": True, "inventory_number": None, "asset_id": printer_card}],
+      expected=409, error="lifecycle_conflict")
+assert len(assets(root, org_mon)) == before_assets and system_detail(root, m5_det["id"])["primary_adopted"] is False
+
+# Explicit target from another organization must not be accepted or leak data.
+org_other = new_org(root, "Other monitor org")
+other_card = admin(root, "/inventory/write", 200, "POST", {
+    "org_id": org_other, "action": "create", "version": 0, "request_key": rkey("asset"),
+    "fields": {"name": "24EA53", "kind": "peripheral", "manufacturer": "LG", "serial_number": "REVIEW-DISTINCT-6"}})["id"]
+ag_m6, auth_m6 = enroll(root, org_mon, "mon-pc6-" + SUF)
+upload(ag_m6, auth_m6, monitor_snapshot("mon-pc6-" + SUF, "REVIEW-DISTINCT-6"))
+m6_det = system_detail(root, next(r["id"] for r in systems(root, org_mon) if r["hostname"] == "mon-pc6-" + SUF))
+m6_mon = next(p for p in preview(root, m6_det["id"])["peripherals"] if p["peripheral_kind"] == "monitor")
+before_assets = len(assets(root, org_mon))
+adopt(root, m6_det["id"], m6_det, {"name": "Monitor PC 6", "kind": "pc", "inventory_number": "MON-PC6-" + SUF, "accounting": "booked"},
+      [{"observation_id": m6_mon["observation_id"], "include": True, "inventory_number": None, "asset_id": other_card}],
+      expected=404, error="not_found")
+assert len(assets(root, org_mon)) == before_assets and system_detail(root, m6_det["id"])["primary_adopted"] is False
+
+# Viewer ACL: read allowed, explicit adoption denied with no writes.
+mon_viewer_name = "mon-viewer-" + SUF
+admin(root, "/accounts", 200, "POST", {"username": mon_viewer_name, "display_name": "Monitor Viewer", "password": ADMIN_PW, "request_key": rkey("acc")})
+admin(root, "/organizations/" + org_mon + "/members", 200, "POST", {"username": mon_viewer_name, "role": "viewer", "expected": "none"})
+mon_viewer = new_client(mon_viewer_name)
+assert preview(mon_viewer, m5_det["id"])["can_create"] is True
+adopt(mon_viewer, m5_det["id"], m5_det, {"name": "Viewer PC", "kind": "pc", "inventory_number": "MON-V-" + SUF, "accounting": "unrecorded"},
+      [{"observation_id": m5_mon["observation_id"], "include": True, "inventory_number": None, "asset_id": None}],
+      expected=404, error="not_found")
+assert len(assets(root, org_mon)) == before_assets
+print("PASS: distinct monitor serials create separate assets; explicit target conflicts/type/org/ACL and idempotent retries are enforced")
 
 # ---------------------------------------------------------------------------
 # 6. Weak-ID manual acceptance, existing card reuse and safe relink after

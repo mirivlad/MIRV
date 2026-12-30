@@ -207,8 +207,11 @@ Content-Type: application/json
 ```
 Response `200` `{"challenge":"base64url raw 32-byte random","expires_at":"RFC3339"}`.
 The challenge is stored only as a hash with its identity digest, origin and
-expiry. Challenge creation is rate-limited by client IP (240 challenges per
-60 seconds per client), never by the supplied public key. The client IP is
+expiry. The supplied public key must be a canonical, prime-order Ed25519
+point: non-canonical encodings and small-order/identity points are rejected
+with `400 invalid_input` at challenge and enrollment before signature
+verification. Challenge creation is rate-limited by client IP (240 challenges
+per 60 seconds per client), never by the supplied public key. The client IP is
 the direct TCP peer (`RemoteAddr`) by default and forwarding headers are
 ignored. When `MIRV_TRUSTED_PROXIES` explicitly lists trusted reverse-proxy
 IPs/CIDRs, only a TCP peer in that list may supply `X-Forwarded-For`; the

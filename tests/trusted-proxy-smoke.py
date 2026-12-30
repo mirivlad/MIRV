@@ -1,4 +1,4 @@
-import base64, json, os, urllib.error, urllib.request
+import json, os, urllib.error, urllib.request
 
 BASE = os.environ["MIRV_TEST_BASE"]
 AP = BASE + "/api/v1/mirv-agent"
@@ -19,8 +19,15 @@ def post(path, payload, xff=None, extra=None):
         return error.code, json.loads(error.read())
 
 
-def public_key(byte):
-    return base64.urlsafe_b64encode(bytes([byte]) * 32).decode().rstrip("=")
+# Fixed canonical prime-order Ed25519 public keys for independent challenge clients.
+VALID_PUBLIC_KEYS = {
+    1: "ebVWLo_mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ",
+    2: "Q83AI9ItX54QfRoGk0V9NdHRDrfSHHIRkvVvXeQGZdM",
+}
+
+
+def public_key(index):
+    return VALID_PUBLIC_KEYS[index]
 
 
 def challenge(pub, xff=None, extra=None):
@@ -57,7 +64,13 @@ assert status == 429 and value.get("error") == "rate_limited", (status, value)
 status, _ = challenge(public_key(2), "203.0.113.12")
 assert status == 200, status
 
+# Weak/non-canonical Ed25519 keys are rejected before signature verification.
+status, value = challenge("A" * 43, "203.0.113.9")
+assert status == 400 and value.get("error") == "invalid_input", (status, value)
+
 # Invalid keyless signatures use the same trusted client IP selection.
+# The all-zero signature is deterministically invalid for this fixed valid
+# prime-order key and exercises the invalid-signature bucket.
 invalid = {
     "schema_version": 1,
     "binding": {"org_id": None, "department_id": None, "location_id": None},
@@ -68,7 +81,7 @@ invalid = {
     "capabilities": ["snapshot_v1"],
     "nonce": "nonce1234567890123456",
     "challenge": "A" * 43,
-    "identity": {"algorithm": "ed25519", "public_key": "A" * 43, "signature": "A" * 86},
+    "identity": {"algorithm": "ed25519", "public_key": VALID_PUBLIC_KEYS[1], "signature": "A" * 86},
 }
 bad_client = "198.51.100.30"
 for allowed in range(60):

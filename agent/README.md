@@ -252,7 +252,9 @@ never publish a release and the preview release workflow stays manual
 ## Tests
 
 Keyless enrollment uses a short-lived single-use server challenge bound to
-the persistent Ed25519 identity and server origin; challenge + signed fields
+the persistent Ed25519 identity and server origin; weak/small-order or
+non-canonical Ed25519 public keys are rejected before signature verification;
+challenge + signed fields
 (including capabilities) are verified/consumed atomically with registration
 or credential issuance, unauthenticated challenges and invalid keyless proofs
 are limited by client IP (TCP peer by default; forwarding headers honored

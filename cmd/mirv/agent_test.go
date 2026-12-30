@@ -4,6 +4,7 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -18,6 +19,8 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"filippo.io/edwards25519"
 )
 
 func agentFixture(t *testing.T, name string) map[string]any {
@@ -387,6 +390,39 @@ func TestAgentSnapshotRejectsInvalidInput(t *testing.T) {
 	if _, err := parseAgentSnapshot(marshalFixture(t, linux), "agent", agentID); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestAgentIdentityPublicKeyRejectsWeakEncodings(t *testing.T) {
+	privateKey := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize))
+	valid := privateKey.Public().(ed25519.PublicKey)
+	if !validAgentIdentityPublicKey(valid) {
+		t.Fatal("valid Ed25519 public key rejected")
+	}
+	if !validAgentIdentityPublicKey(edwards25519.NewGeneratorPoint().Bytes()) {
+		t.Fatal("Ed25519 base point rejected")
+	}
+	weak := map[string][]byte{
+		"all-zero":     make([]byte, ed25519.PublicKeySize),
+		"identity":     edwards25519.NewIdentityPoint().Bytes(),
+		"noncanonical": bytes.Repeat([]byte{0xff}, ed25519.PublicKeySize),
+		"order-two":    mustHex(t, "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"),
+		"low-order-1":  mustHex(t, "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05"),
+		"low-order-2":  mustHex(t, "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a"),
+	}
+	for name, key := range weak {
+		if validAgentIdentityPublicKey(key) {
+			t.Fatalf("weak/non-canonical public key accepted: %s", name)
+		}
+	}
+}
+
+func mustHex(t *testing.T, value string) []byte {
+	t.Helper()
+	raw, err := hex.DecodeString(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
 }
 
 func TestTrustedProxyConfiguration(t *testing.T) {

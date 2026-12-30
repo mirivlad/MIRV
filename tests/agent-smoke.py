@@ -195,6 +195,10 @@ def keyless_enroll(payload, expected, error=None):
 # Challenge request validation and pending replay before approval.
 kl1=keyless_identity(); host_kl1="keyless-"+SUF
 expect(ap+"/enroll/challenge",400,"POST",{"schema_version":1,"identity":{"algorithm":"ed25519","public_key":"bad"}},headers={"Content-Type":"application/json"},opener=agentop,error="invalid_input")
+# All-zero (small-order) Ed25519 public keys are rejected at challenge and enroll.
+weak_public="A"*43
+expect(ap+"/enroll/challenge",400,"POST",{"schema_version":1,"identity":{"algorithm":"ed25519","public_key":weak_public}},headers={"Content-Type":"application/json"},opener=agentop,error="invalid_input")
+keyless_enroll({"schema_version":1,"binding":{"org_id":None,"department_id":None,"location_id":None},"hostname":"weak-key-"+SUF,"os":"linux","arch":"amd64","agent_version":"1.0.0","capabilities":["snapshot_v1"],"nonce":"nonce1234567890123456","challenge":"A"*43,"identity":{"algorithm":"ed25519","public_key":weak_public,"signature":"A"*86}},400,"invalid_input")
 expect(ap+"/enroll/challenge",403,"POST",{"schema_version":1,"identity":{"algorithm":"ed25519","public_key":kl1[3]}},headers={"Content-Type":"application/json","Origin":"https://evil.example"},opener=agentop,error="origin_rejected")
 ch1=keyless_challenge(kl1)
 p1=keyless_payload(kl1,host_kl1,ch1)

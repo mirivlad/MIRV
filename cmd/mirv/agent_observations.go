@@ -156,6 +156,12 @@ func buildSnapshotObservations(data map[string]any) ([]snapshotObservation, []sn
 	}
 	factCopy(facts, osInfo, "version", "build", "arch", "installation_id", "machine_id")
 	factCopy(facts, virt, "hypervisor", "virtualization_type", "instance_id", "provider")
+	if memory := snapshotMap(sections["memory"]); memory != nil {
+		if total, ok := memory["total_bytes"]; ok && total != nil {
+			facts["memory_total_bytes"] = total
+		}
+		facts["memory_modules"] = len(snapshotList(memory["modules"]))
+	}
 	ids := []snapshotIdentifier{}
 	if serial := snapshotString(smbios["serial_number"]); serial != "" {
 		ids = appendIdentifier(ids, "serial", serial, "strong", "sections.smbios.serial_number")
@@ -180,7 +186,7 @@ func buildSnapshotObservations(data map[string]any) ([]snapshotObservation, []sn
 	}
 	for _, raw := range snapshotList(sections["nics"]) {
 		nic := snapshotMap(raw)
-		if nic == nil {
+		if nic == nil || snapshotVirtualNIC(nic) {
 			continue
 		}
 		if mac := snapshotString(nic["permanent_mac"]); mac != "" {
@@ -231,7 +237,11 @@ func buildSnapshotObservations(data map[string]any) ([]snapshotObservation, []sn
 		obs = append(obs, snapshotObservation{Kind: "component", Facts: f, Identifiers: cids})
 	}
 	for _, raw := range snapshotList(sections["nics"]) {
-		addComponent("nic", snapshotMap(raw), []string{"name", "mac", "permanent_mac", "type", "virtual"},
+		nic := snapshotMap(raw)
+		if nic == nil || snapshotVirtualNIC(nic) {
+			continue
+		}
+		addComponent("nic", nic, []string{"name", "mac", "permanent_mac", "type"},
 			[][3]string{{"permanent_mac", "mac", "weak"}, {"mac", "mac", "weak"}, {"name", "name", "weak"}})
 	}
 	for _, raw := range snapshotList(sections["disks"]) {
@@ -265,6 +275,34 @@ func buildSnapshotObservations(data map[string]any) ([]snapshotObservation, []sn
 			[][3]string{{"serial_number", "serial", "strong"}, {"asset_tag", "asset_tag", "weak"}, {"product", "model", "weak"}})
 	}
 	return obs, strong, nil
+}
+
+func snapshotVirtualNIC(nic map[string]any) bool {
+	if v, ok := nic["virtual"].(bool); ok && v {
+		return true
+	}
+	name := strings.ToLower(strings.TrimSpace(snapshotString(nic["name"])))
+	if name == "" {
+		return false
+	}
+	if name == "lo" || name == "loopback" {
+		return true
+	}
+	for _, prefix := range []string{
+		"veth", "docker", "br-", "virbr", "vnet", "tun", "tap", "wg", "tailscale", "zt", "bond", "team",
+		"vlan", "vxlan", "dummy", "cni", "flannel", "calico", "cilium", "kube", "podman", "lxcbr", "lxdbr",
+		"isatap", "teredo", "pseudo", "vethernet", "vmware", "vbox", "hyper-v", "wsl",
+	} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	for _, fragment := range []string{"virtual", "docker", "veth", "vmware", "hyper-v", "loopback", "kernel debug", "wi-fi direct"} {
+		if strings.Contains(name, fragment) {
+			return true
+		}
+	}
+	return false
 }
 
 func snapshotObservations(data map[string]any) (json.RawMessage, []snapshotIdentifier, error) {

@@ -703,6 +703,93 @@ func TestAgentObservationArraysNeverNull(t *testing.T) {
 	_ = obs
 }
 
+func TestAgentSnapshotVirtualNICPeripheralAndStateHash(t *testing.T) {
+	data := agentFixture(t, "snapshot-linux-agent.json")
+	agentID := data["agent_id"].(string)
+	sec := data["sections"].(map[string]any)
+	// Add virtual container interfaces and a keyboard/mouse/monitor. Virtual
+	// NICs stay in raw snapshot data but must not become material observations
+	// or system identifiers, and their MAC/IP volatility must not alter state.
+	sec["nics"] = append(sec["nics"].([]any),
+		map[string]any{"name": "veth13ab", "mac": "aa:bb:cc:dd:ee:01", "type": "ethernet", "virtual": true,
+			"ips": []any{map[string]any{"address": "172.17.0.2", "observed_at": "2026-12-19T09:19:58Z"}}},
+		map[string]any{"name": "docker0", "mac": "02:42:ac:11:00:01", "type": "ethernet", "virtual": true},
+		map[string]any{"name": "br-0f31a2", "mac": "02:42:55:11:22:33", "type": "ethernet", "virtual": true},
+	)
+	sec["memory"] = map[string]any{"total_bytes": int64(32 << 30), "modules": []any{}}
+	sec["peripherals"] = []any{
+		map[string]any{"kind": "usb", "name": "USB Keyboard", "serial_number": "KB-SER-1", "device_class": "HID", "connected": true},
+		map[string]any{"kind": "printer", "name": "HP LaserJet P1005", "device_class": "printer", "connected": true},
+	}
+	sec["monitors"] = []any{
+		map[string]any{"manufacturer": "LG", "model": "24EA53", "serial_number": "MON-SER-1", "edid_hash": "sha256:edid-test-1"},
+	}
+	obs, _, err := buildSnapshotObservations(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var system *snapshotObservation
+	var nicCount, peripheralCount, monitorCount int
+	for i := range obs {
+		o := &obs[i]
+		if o.Kind == "system" {
+			system = o
+			continue
+		}
+		if o.Facts["component"] == "nic" {
+			nicCount++
+			if o.Facts["name"] == "eth0" {
+				for _, id := range o.Identifiers {
+					if id.Kind == "mac" && id.Value == "aa:bb:cc:dd:ee:01" {
+						t.Fatalf("virtual NIC identifier retained: %+v", o)
+					}
+				}
+			}
+		}
+		if o.Facts["component"] == "peripheral" {
+			peripheralCount++
+		}
+		if o.Facts["component"] == "monitor" {
+			monitorCount++
+		}
+	}
+	if system == nil || system.Facts["memory_total_bytes"] == nil || system.Facts["memory_modules"] == nil {
+		t.Fatalf("system memory summary missing: %+v", system)
+	}
+	if nicCount != 1 || peripheralCount != 2 || monitorCount != 1 {
+		t.Fatalf("unexpected component observations: nic=%d peripheral=%d monitor=%d", nicCount, peripheralCount, monitorCount)
+	}
+	for _, id := range system.Identifiers {
+		if id.Value == "aa:bb:cc:dd:ee:01" || id.Value == "02:42:ac:11:00:01" || id.Value == "02:42:55:11:22:33" {
+			t.Fatalf("virtual NIC MAC leaked into system identifiers: %+v", id)
+		}
+	}
+	base, err := parseAgentSnapshot(marshalFixture(t, data), "agent", agentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	variant := agentFixture(t, "snapshot-linux-agent.json")
+	vsec := variant["sections"].(map[string]any)
+	vsec["memory"] = map[string]any{"total_bytes": int64(32 << 30), "modules": []any{}}
+	vsec["peripherals"] = sec["peripherals"]
+	vsec["monitors"] = sec["monitors"]
+	vsec["cpu"].(map[string]any)["sockets"].([]any)[0].(map[string]any)["frequency_mhz"] = 1234.5
+	vsec["nics"] = append(vsec["nics"].([]any),
+		map[string]any{"name": "veth99", "mac": "aa:bb:cc:dd:ee:99", "type": "ethernet", "virtual": true,
+			"ips": []any{map[string]any{"address": "172.17.0.99", "observed_at": "2026-12-20T09:19:58Z"}}},
+		map[string]any{"name": "docker0", "mac": "02:42:ac:11:00:99", "type": "ethernet", "virtual": true},
+	)
+	variant["sample_id"] = "8f3c2b1a-9d4e-4a6b-8c2d-1e5f7a9b0c3d"
+	variant["collected_at"] = "2026-12-20T09:19:58Z"
+	changed, err := parseAgentSnapshot(marshalFixture(t, variant), "agent", agentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(base.StateSHA256, changed.StateSHA256) {
+		t.Fatal("virtual NIC MAC/IP volatility changed material snapshot state")
+	}
+}
+
 func TestAgentObservationMatchingIdentifiers(t *testing.T) {
 	for _, placeholder := range []string{"", "To be filled by O.E.M.", "Default string", "None", "N/A",
 		"00000000-0000-0000-0000-000000000000", "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF",

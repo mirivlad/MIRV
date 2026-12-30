@@ -17,6 +17,7 @@ func (s *identity) registerInventory(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/inventory/software/expiring", s.softwareExpiring)
 	mux.HandleFunc("GET /api/v1/inventory/assets/{id}", s.inventoryDetail)
 	mux.HandleFunc("GET /api/v1/inventory/assets/{id}/history", s.inventoryDetail)
+	mux.HandleFunc("GET /api/v1/inventory/assets/{id}/agent", s.inventoryAgentContext)
 	mux.HandleFunc("POST /api/v1/inventory/write", s.inventoryWrite)
 	mux.HandleFunc("GET /api/v1/inventory/assets/{id}/components", s.inventoryRelated)
 	mux.HandleFunc("GET /api/v1/inventory/assets/{id}/targets", s.inventoryRelated)

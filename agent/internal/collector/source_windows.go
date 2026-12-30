@@ -135,10 +135,8 @@ func (windowsSource) netInterfaces() ([]interfaceInfo, error) {
 		if networkInterface.Flags&net.FlagLoopback != 0 {
 			continue
 		}
-		nameLower := strings.ToLower(networkInterface.Name)
 		var virtual *bool
-		if strings.Contains(nameLower, "vethernet") || strings.Contains(nameLower, "virtual") ||
-			strings.Contains(nameLower, "vmware") || strings.Contains(nameLower, "hyper-v") {
+		if virtualInterfaceName(networkInterface.Name) {
 			value := true
 			virtual = &value
 		}

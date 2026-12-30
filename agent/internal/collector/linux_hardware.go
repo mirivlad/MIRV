@@ -26,13 +26,16 @@ func collectLinuxDisks(source platformSource) (*[]protocol.Disk, bool) {
 		}
 		lower := strings.ToLower(name)
 		if strings.HasPrefix(lower, "loop") || strings.HasPrefix(lower, "ram") ||
-			strings.HasPrefix(lower, "zram") || strings.HasPrefix(lower, "fd") {
+			strings.HasPrefix(lower, "zram") || strings.HasPrefix(lower, "fd") ||
+			strings.HasPrefix(lower, "dm-") || strings.HasPrefix(lower, "md") ||
+			strings.HasPrefix(lower, "sr") || strings.HasPrefix(lower, "nbd") ||
+			strings.HasPrefix(lower, "rbd") || strings.HasPrefix(lower, "zd") {
 			continue
 		}
 		base := "/sys/block/" + name
 		disk := protocol.Disk{
-			Model:        cleanShort(firstSourceText(source, base+"/device/model", base+"/device/name")),
-			SerialNumber: cleanShort(firstSourceText(source, base+"/device/serial", base+"/serial")),
+			Model:        cleanShort(firstSourceText(source, base+"/device/model", base+"/device/name", base+"/device/product")),
+			SerialNumber: cleanShort(firstSourceText(source, base+"/device/serial", base+"/serial", base+"/device/wwid", base+"/device/unique_id")),
 			AssetTag:     cleanShort(firstSourceText(source, base+"/device/asset_tag")),
 			Interface:    cleanShort(firstSourceText(source, base+"/device/transport", base+"/device/interface")),
 			Firmware:     cleanShort(firstSourceText(source, base+"/device/firmware_rev", base+"/device/rev")),
@@ -193,6 +196,7 @@ func collectLinuxGPUs(source platformSource) (*[]protocol.GPU, bool) {
 		return nil, false
 	}
 	gpus := []protocol.GPU{}
+	seen := map[string]bool{}
 	for _, name := range names {
 		if len(gpus) >= 64 {
 			break
@@ -214,10 +218,27 @@ func collectLinuxGPUs(source platformSource) (*[]protocol.GPU, bool) {
 		if pciID == "" && vendorHex != "" && deviceHex != "" {
 			pciID = vendorHex + ":" + deviceHex
 		}
+		lookupKey := pciID
+		if lookupKey == "" && vendorHex != "" && deviceHex != "" {
+			lookupKey = vendorHex + ":" + deviceHex
+		}
+		if seen[lookupKey] && lookupKey != "" {
+			continue
+		}
+		pciVendor, pciDevice, _ := lookupPCIName(source, pciID)
 		vendorName := gpuVendorName(vendorHex)
+		if pciVendor != "" {
+			vendorName = &pciVendor
+		}
 		model := cleanShort(uevent["PRODUCT_NAME"])
+		if model == nil && pciDevice != "" {
+			model = cleanShort(pciDevice)
+		}
 		if pciID == "" && vendorName == nil && model == nil {
 			continue
+		}
+		if lookupKey != "" {
+			seen[lookupKey] = true
 		}
 		gpu := protocol.GPU{Model: model, PCIID: cleanShort(pciID), SerialNumber: cleanShort(uevent["SERIAL"]), VBIOSVersion: cleanShort(uevent["VBIOS_VERSION"])}
 		if vendorName != nil {
@@ -226,6 +247,51 @@ func collectLinuxGPUs(source platformSource) (*[]protocol.GPU, bool) {
 		gpus = append(gpus, gpu)
 	}
 	return &gpus, true
+}
+
+// lookupPCIName resolves a PCI vendor/device pair using the standard pci.ids
+// database when installed (provided by the lightweight pci.ids package). The
+// collector never invokes lspci and silently falls back to PCI numeric IDs.
+func lookupPCIName(source platformSource, pciID string) (vendor, device string, ok bool) {
+	pciID = strings.ToLower(strings.TrimSpace(pciID))
+	if len(pciID) != 9 || pciID[4] != ':' {
+		return "", "", false
+	}
+	vendorID, deviceID := pciID[:4], pciID[5:]
+	for _, path := range []string{"/usr/share/misc/pci.ids", "/usr/share/hwdata/pci.ids", "/usr/share/pci.ids"} {
+		data, err := source.readFile(path)
+		if err != nil || len(data) == 0 {
+			continue
+		}
+		var currentVendor string
+		vendorName := ""
+		for _, line := range strings.Split(string(data), "\n") {
+			if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "C ") {
+				continue
+			}
+			if line[0] != '\t' {
+				fields := strings.SplitN(line, "  ", 2)
+				if len(fields) != 2 {
+					continue
+				}
+				currentVendor = strings.ToLower(strings.TrimSpace(fields[0]))
+				if currentVendor != vendorID {
+					continue
+				}
+				vendorName = strings.TrimSpace(fields[1])
+				continue
+			}
+			if currentVendor != vendorID || strings.HasPrefix(line, "\t\t") {
+				continue
+			}
+			fields := strings.SplitN(strings.TrimPrefix(line, "\t"), "  ", 2)
+			if len(fields) != 2 || strings.ToLower(strings.TrimSpace(fields[0])) != deviceID {
+				continue
+			}
+			return vendorName, strings.TrimSpace(fields[1]), true
+		}
+	}
+	return "", "", false
 }
 
 func normalizeHexID(raw string) string {
@@ -282,7 +348,7 @@ func collectLinuxNICs(source platformSource, now time.Time) (*[]protocol.NIC, bo
 			nicType = stringPtr("wifi")
 		}
 		var virtual *bool
-		if source.exists("/sys/devices/virtual/net/" + name) {
+		if source.exists("/sys/devices/virtual/net/"+name) || virtualInterfaceName(name) {
 			virtual = boolPtr(true)
 		} else if source.exists(base + "/device") {
 			virtual = boolPtr(false)

@@ -28,7 +28,7 @@ func (collector Collector) collectWindowsHardware(ctx context.Context, source pl
 			}
 		}
 		disks := []protocol.Disk{}
-		for _, object := range objects {
+		for index, object := range objects {
 			if len(disks) >= 256 {
 				break
 			}
@@ -61,7 +61,26 @@ func (collector Collector) collectWindowsHardware(ctx context.Context, source pl
 					physical = physicalByModel[model]
 				}
 			}
+			if physical == nil && len(physicalObjects) == len(objects) && index < len(physicalObjects) {
+				physical = physicalObjects[index]
+			}
 			if physical != nil {
+				if disk.Model == nil {
+					disk.Model = cleanShort(windowsText(physical, "FriendlyName"))
+				} else if physicalModel := cleanShort(windowsText(physical, "FriendlyName")); disk.Model != nil && physicalModel != nil {
+					// Keep the more descriptive model when Win32_DiskDrive only returned a generic alias.
+					if strings.Contains(strings.ToLower(*disk.Model), "disk drive") {
+						disk.Model = physicalModel
+					}
+				}
+				if disk.SerialNumber == nil {
+					disk.SerialNumber = cleanShort(windowsText(physical, "SerialNumber"))
+				}
+				if disk.SizeBytes == nil {
+					if size := windowsUint(physical, "Size"); size > 0 && size <= 1<<62 {
+						disk.SizeBytes = int64Ptr(int64(size))
+					}
+				}
 				switch windowsUint(physical, "BusType") {
 				case 7:
 					if disk.Interface == nil {
@@ -205,6 +224,9 @@ func (collector Collector) collectWindowsHardware(ctx context.Context, source pl
 						nicType = "usb"
 					}
 				}
+			}
+			if virtual == nil && virtualInterfaceName(item.Name) {
+				virtual = boolPtr(true)
 			}
 			nic := protocol.NIC{
 				Name:         name,

@@ -135,7 +135,7 @@ func (collector Collector) collectLinux(ctx context.Context, source platformSour
 		if chassis.AssetTag == nil {
 			chassis.AssetTag = cleanShort(readSourceText(source, "/sys/class/dmi/id/chassis_asset_tag"))
 		}
-		if chassis.Manufacturer != nil || chassis.Type != nil || chassis.SerialNumber != nil || chassis.AssetTag != nil {
+		if chassis.Manufacturer != nil || chassis.SerialNumber != nil || chassis.AssetTag != nil {
 			snapshot.Sections.Chassis = chassis
 		}
 	}
@@ -347,6 +347,7 @@ func parseProcCPUInfo(source platformSource) ([]protocol.CPUSocket, map[string]b
 	}
 	flush()
 	socketIndex := map[string]int{}
+	stabledFrequency := map[string]float64{}
 	var sockets []procCPUSocket
 	for _, block := range blocks {
 		fields := block.fields
@@ -378,9 +379,28 @@ func parseProcCPUInfo(source platformSource) ([]protocol.CPUSocket, map[string]b
 				}
 			}
 		}
+		// Current /proc/cpuinfo MHz fluctuates with frequency scaling. Prefer
+		// the kernel's stable maximum frequency for that logical CPU when exposed.
+		if processorID := fields["processor"]; processorID != "" {
+			if maxMHz, known := stabledFrequency[processorID]; known {
+				if maxMHz > socket.mhz {
+					socket.mhz = maxMHz
+				}
+			} else if raw := strings.TrimSpace(readSourceText(source, "/sys/devices/system/cpu/cpu"+processorID+"/cpufreq/cpuinfo_max_freq")); raw != "" {
+				if khz, ok := parseUnsigned(raw); ok && khz > 0 && khz <= 100_000_000 {
+					maxMHz := float64(khz) / 1000
+					stabledFrequency[processorID] = maxMHz
+					if maxMHz > socket.mhz {
+						socket.mhz = maxMHz
+					}
+					goto frequencyDone
+				}
+			}
+		}
 		if mhz := parseFloat(fields["cpu mhz"]); mhz > socket.mhz {
 			socket.mhz = mhz
 		}
+	frequencyDone:
 		socket.threads++
 		if value, ok := parseUnsigned(fields["cpu cores"]); ok && int(value) > socket.cores {
 			socket.cores = int(value)

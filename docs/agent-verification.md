@@ -11,10 +11,11 @@ architecture. The configured MIRV server is the trust source for installation
 and updates; publisher signing, embedded keys, key rotation and GitHub Actions
 signing secrets are not used. `v0.5.1` was published on 29.12.2026 (tag `v0.5.1`, schema 53); future release
 publication remains an explicit owner gate and branch pushes never publish
-releases. The current `main` branch is schema 55 (agent foundation 035–048,
+releases. The current branch is schema 56 (agent foundation 035–048,
 Inventory identity 049–050, unsigned artifact catalog 051, Inventory MCP
-parity 052, Runbooks MCP parity 053, keyless enrollment approval 054 and
-inventory status links 055) and is prepared for `v0.5.2`.
+parity 052, Runbooks MCP parity 053, keyless enrollment approval 054,
+inventory status links 055 and PC adoption 056) and is prepared for `v0.5.3`
+on top of the `v0.5.2` fixes.
 
 ## TMS #352 — 0.5.2 acceptance verification
 
@@ -101,6 +102,93 @@ inventory status links 055) and is prepared for `v0.5.2`.
   independent review, green CI on the exact commit and explicit owner
   approval. No release was published by this task.
 
+## TMS #380 — 0.5.3 first PC inventory and hardware quality verification
+
+- Collector quality (`agent/internal/collector/hardware_quality_test.go` and
+  existing collector tests): virtual NIC/block-device filtering, placeholder
+  chassis/vendor filtering, stable CPU maximum frequency and state-hash
+  insensitivity to frequency scaling, disk model/serial fallbacks (including
+  `/dev/disk` identifiers), optional `pci.ids` GPU naming without `lspci` or
+  new runtime dependencies, and Windows physical-disk fallback/virtual-NIC
+  classification. No privilege escalation or cryptographic registration/update
+  changes. Linux collection was exercised by the real-agent e2e container;
+  Windows-tagged packages compile with both pinned toolchains and Windows
+  runtime remains explicitly unverified on `tomas`.
+- Server/observations (`cmd/mirv/agent_test.go`): virtual NICs excluded from
+  weak identifiers/material observations, memory total/modules facts,
+  CPU-frequency and virtual-NIC state-hash normalization; existing snapshot
+  tests updated and passing. Migration 056 adds classification/triggers,
+  in-place primary host fields, host<->peripheral links, adoption
+  preview/adopt functions and asset agent context with schema/RLS/privilege
+  checks in `tests/schema-smoke.sh`.
+- API acceptance (`tests/agent-pc-adoption-smoke.py`, invoked by
+  `tests/compose-smoke.sh`): real working-PC fixture with B650M K, Ryzen 7
+  7700, KINGSTON/MSI disks, GPUs, monitors (24EA53/VE258), HP LaserJet P1005,
+  keyboard/mouse/ITE/VITA virtual NICs and no strong IDs/no RAM modules;
+  system grouping and readable details; preview and one-confirmation adoption
+  with inventory number and employee; internal components as primary inventory
+  without stock movements; standalone monitor/printer links (optional
+  inventory numbers), observed/selected keyboards/mice, shared-card reuse,
+  ambiguity handling and no invented serials; unchanged rescan no duplicates;
+  weak-ID manual warning/durable binding and safe reinstall/relink; strong-ID
+  match/conflict refusal; duplicate idempotent and concurrent adoption;
+  rollback on invalid inventory number/conflict; SSD move proposal without
+  duplicate card; >100 systems pagination; org isolation/ACL (viewer/foreign
+  org); old-snapshot virtual NIC filtering without history deletion.
+- UI/Playwright (`tests/agent-pc-e2e.sh` + `web/agent-pc-smoke.mjs`, invoked by
+  `tests/compose-smoke.sh`): real Linux agent native `mirv-agent install`
+  inside an isolated unprivileged container, registration, snapshot delivery,
+  agent card request result -> snapshot and discovered system, one-PC card
+  with readable configuration/peripherals, one-step acceptance with inventory
+  number/employee/department/location/custodian, direct asset card with
+  composition, employee/location, connected agent context and snapshot
+  history, navigation back to the system and forward, unchanged rescan
+  keeping one snapshot/card/component set, RU/EN, desktop and 390px narrow
+  viewport with no horizontal overflow, CSP/console errors clean. Screenshots
+  `01-before-accept.png`, `02-accept-form.png`, `03-after-accept.png`,
+  `04-narrow-asset.png` and `05-narrow-adoption-form.png` are produced by the
+  test (default gitignored `.work/agent-pc-screenshots`).
+- Independent review hardening (2026-12-30, owner-authorized self-verification
+  before merge/release): adversarial API checks on a fresh isolated stack
+  covered session/CSRF/Origin negatives, viewer/editor/foreign-org ACL,
+  archived-org denial, directory scope/kind/archive validation, mandatory
+  optimistic `version >= 1`, atomic rollback (including duplicate peripheral
+  inventory numbers and retry with the same failed key), strong-match/wrong
+  target/link guards, ambiguous peripheral explicit choice, concurrent
+  same-key/different-key adoption, competing inventory-number race, shared
+  peripheral reuse race, changed-rescan reconciliation proposals, audit without
+  secrets, legacy 0.5.2 monitor-card reuse, schema-055 upgrade and real v0.5.1
+  upgrade. Two defects were found and fixed before publication: `version=0`
+  could bypass optimistic checks, and legacy component-typed monitor cards were
+  offered as reuse candidates but rejected on adopt (now reused via
+  `mirv_inv.links` without rewriting the card; legacy component monitor/
+  peripheral cards remain outside internal reconciliation). Preview reload now
+  disables submit while loading. Playwright additionally verifies duplicate
+  inventory UI error/rollback, fixture readable configuration/peripherals,
+  optional peripheral selection, narrow adoption form, EN/dark link-existing
+  flow, physical-only NIC display and asset-card context; it passes in
+  Chromium and Firefox. The schema-055 upgrade test now also reuses and links a
+  legacy monitor card and verifies asset context.
+- Upgrade/compatibility (`tests/agent_pc_upgrade.sh`, `tests/schema-smoke.sh`,
+  `tests/inventory_identity_upgrade.sh`): populated schema-055 (0.5.2)
+  database upgraded to 056 preserves existing manual/primary cards, links,
+  history, policies, observations/snapshots and audit; old snapshots filter
+  virtual NICs and legacy PC adoption works through the new service. Existing
+  `tests/org-upgrade-smoke.sh` paths were updated for schema 56.
+- Regression checks: `go test ./...` (server + agent via pinned Docker Go
+  1.26.12), agent `go vet`/race where available, Windows-tagged compilation,
+  frontend `npm run check && npm run build`, schema/RLS/migration smoke,
+  existing `agent-smoke.py`/`agent-matching-smoke.py`/browser tests,
+  restore/upgrade smoke and full `tests/compose-smoke.sh`. Final commit SHA,
+  CI status and PR link are recorded in TMS #380/PR checks; this task leaves
+  TMS #380 open and publishes no release.
+- Declared limitations: Windows runtime and arm64 runtime installation are
+  unavailable on `tomas` (cross-compilation/package inspection and
+  Windows-tagged test compilation only); unprivileged Linux agents do not read
+  SMBIOS DMI, so RAM module details/DMI serials remain honestly unavailable
+  unless supplied by other OS sources. No production data or service is
+  touched by verification.
+
 Post-0.5.0 work on `main` (TMS #316–#318, #226, #351) added Inventory/Stock/
 Runbooks MCP parity, Runbook attachment deletion UI and an explicit validated
 `min_version` in release builds (`0.5.0` for `v0.5.1`, so installed `0.5.0`
@@ -175,7 +263,7 @@ cross-compile, matching CI):
   releases (e.g. `v0.4.0-rc.2` schema 34, `v0.5.0` schema 51 and `v0.5.1` schema 53 to current schema 55 and `v0.5.0`
   schema 51 to 53 with populated Inventory/stock/Runbooks attachments/agent
   data, repeated migration, restart and MCP reads in CI and release workflow)
-  and browser UX (`web/agents-smoke.mjs`, Chromium/Firefox in CI).
+  and browser UX (`web/agents-smoke.mjs`, Chromium/Firefox in CI; `web/agent-pc-smoke.mjs` for TMS #380).
 
 ### 3. Installers, release catalog and unsigned update E2E
 
@@ -256,7 +344,8 @@ but remain post-release owner practical tests:
 5. **PowerShell** if `pwsh` is unavailable: syntax/selector check is skipped
    locally when missing and runs in CI when available.
 6. **Release publication**: `v0.5.1` was published on 29.12.2026; owner must
-   approve future publication (`v0.5.2` is prepared and not published yet); the manual
+   approve future publication (`v0.5.2`/`v0.5.3` work is prepared and not
+   published yet); the manual
    release workflow builds/verifies the unsigned catalog/image and requires no
    signing keys or secrets. Repository default catalog remains empty and
    fail-closed; branch pushes never publish. The release workflow requires the
@@ -278,10 +367,14 @@ node tests/agent-prototype-smoke.mjs
 ./tests/agent-installer-smoke.sh   # unsigned install/update/rollback/coexistence e2e
 ./tests/agent-unsigned-upgrade-smoke.sh # migration 051 compatibility/unsigned catalog
 ./tests/agent-release-smoke.sh     # 11-artifact v0.5.2/min_version=0.5.0 build, exact image serve/install, configured package e2e, negatives
-./tests/compose-smoke.sh           # schema/agent/matching/restore/upgrade/browser smoke
+./tests/compose-smoke.sh           # schema/agent/matching/PC adoption/restore/upgrade/browser smoke
 MIRV_UPGRADE_FROM=v0.5.0 ./tests/org-upgrade-smoke.sh # filled v0.5.0 schema 51->55 regression
 MIRV_UPGRADE_FROM=v0.5.1 ./tests/org-upgrade-smoke.sh # filled v0.5.1 schema 53->55 regression
 ```
+
+For TMS #380 the targeted scripts are `tests/agent_pc_upgrade.sh`,
+`tests/agent-pc-adoption-smoke.py`, `tests/agent-pc-e2e.sh` and
+`web/agent-pc-smoke.mjs` in addition to the regression commands above.
 
 CI on PR #10 (branch `agent-0.5-control`) runs:
 `prototype`, `foundation` (frontend build/audit, root Go test/vet/race/vuln,

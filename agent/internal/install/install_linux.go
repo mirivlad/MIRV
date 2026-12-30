@@ -193,7 +193,8 @@ func writeLinuxTemplates() error {
 	if err := os.MkdirAll(initDir, 0755); err != nil {
 		return errors.New("create init directory failed")
 	}
-	for _, name := range []string{"mirv-agent.service", "mirv-agent-update.path", "mirv-agent-update.service"} {
+	for _, name := range []string{"mirv-agent.service", "mirv-agent-update.path", "mirv-agent-update.service",
+		"mirv-agent-smbios.path", "mirv-agent-smbios.service"} {
 		data, err := packaging.LinuxTemplate(name)
 		if err != nil {
 			return errors.New("load service template failed")
@@ -205,7 +206,7 @@ func writeLinuxTemplates() error {
 			return errors.New("protect service template failed")
 		}
 	}
-	for _, name := range []string{"mirv-agent.init", "mirv-agent-updater.init"} {
+	for _, name := range []string{"mirv-agent.init", "mirv-agent-updater.init", "mirv-agent-smbios.init"} {
 		data, err := packaging.LinuxTemplate(name)
 		if err != nil {
 			return errors.New("load service template failed")
@@ -226,7 +227,7 @@ func configureLinuxService(start bool) error {
 		if err := runCommand("systemctl", "daemon-reload"); err != nil {
 			return errors.New("systemd daemon-reload failed")
 		}
-		if err := runCommand("systemctl", "enable", "mirv-agent.service", "mirv-agent-update.path"); err != nil {
+		if err := runCommand("systemctl", "enable", "mirv-agent.service", "mirv-agent-update.path", "mirv-agent-smbios.path"); err != nil {
 			return errors.New("enable MIRV Agent service failed")
 		}
 		if start {
@@ -235,6 +236,9 @@ func configureLinuxService(start bool) error {
 			}
 			if err := runCommand("systemctl", "restart", "mirv-agent-update.path"); err != nil {
 				return errors.New("start MIRV Agent update watcher failed")
+			}
+			if err := runCommand("systemctl", "restart", "mirv-agent-smbios.path"); err != nil {
+				return errors.New("start MIRV Agent SMBIOS watcher failed")
 			}
 			if err := runCommand("systemctl", "is-active", "--quiet", "mirv-agent.service"); err != nil {
 				return errors.New("MIRV Agent service is not active")
@@ -245,11 +249,14 @@ func configureLinuxService(start bool) error {
 	if commandExists("update-rc.d") {
 		_ = runCommand("update-rc.d", "mirv-agent", "defaults")
 		_ = runCommand("update-rc.d", "mirv-agent-updater", "defaults")
+		_ = runCommand("update-rc.d", "mirv-agent-smbios", "defaults")
 	} else if commandExists("chkconfig") {
 		_ = runCommand("chkconfig", "--add", "mirv-agent")
 		_ = runCommand("chkconfig", "--add", "mirv-agent-updater")
+		_ = runCommand("chkconfig", "--add", "mirv-agent-smbios")
 		_ = runCommand("chkconfig", "mirv-agent", "on")
 		_ = runCommand("chkconfig", "mirv-agent-updater", "on")
+		_ = runCommand("chkconfig", "mirv-agent-smbios", "on")
 	}
 	if !start {
 		return nil
@@ -259,6 +266,37 @@ func configureLinuxService(start bool) error {
 	}
 	if err := runCommand(linuxPath("/etc/init.d/mirv-agent-updater"), "restart"); err != nil {
 		return errors.New("start MIRV Agent update watcher failed")
+	}
+	if err := runCommand(linuxPath("/etc/init.d/mirv-agent-smbios"), "restart"); err != nil {
+		return errors.New("start MIRV Agent SMBIOS watcher failed")
+	}
+	return nil
+}
+
+// RefreshLinuxRuntime rewrites the embedded service templates and ensures the
+// fixed privileged SMBIOS watcher is active. It is used after a self-update
+// whose older apply-update helper did not yet know the new templates.
+func RefreshLinuxRuntime() error {
+	if os.Geteuid() != 0 {
+		return errors.New("host integration refresh must run as root")
+	}
+	if err := writeLinuxTemplates(); err != nil {
+		return err
+	}
+	if err := configureLinuxService(false); err != nil {
+		return err
+	}
+	if linuxUsesSystemd() {
+		if err := runCommand("systemctl", "restart", "mirv-agent-smbios.path"); err != nil {
+			return errors.New("start MIRV Agent SMBIOS watcher failed")
+		}
+		return nil
+	}
+	smbiosInit := linuxPath("/etc/init.d/mirv-agent-smbios")
+	if regularFile(smbiosInit) {
+		if err := runCommand(smbiosInit, "restart"); err != nil {
+			return errors.New("start MIRV Agent SMBIOS watcher failed")
+		}
 	}
 	return nil
 }
@@ -279,6 +317,13 @@ func Uninstall(_ context.Context, options Options) error {
 	if err := removeLinuxTemplates(); err != nil {
 		return err
 	}
+	if err := os.Remove(linuxPath(paths.LinuxSmbiosResult)); err != nil && !os.IsNotExist(err) {
+		return errors.New("remove smbios helper result failed")
+	}
+	if err := os.Remove(linuxPath(paths.LinuxSmbiosFallbackResult)); err != nil && !os.IsNotExist(err) {
+		return errors.New("remove smbios fallback result failed")
+	}
+	_ = os.Remove(linuxPath(paths.LinuxSmbiosResultDir))
 	if normalized.Credentials == CredentialsRevoke {
 		for _, path := range []string{
 			normalized.ConfigPath,
@@ -293,6 +338,7 @@ func Uninstall(_ context.Context, options Options) error {
 			filepath.Join(linuxStateDir, "update-handoff"),
 			filepath.Join(linuxStateDir, "update-staged"),
 			filepath.Join(linuxStateDir, "update-helper"),
+			paths.LinuxSmbiosRequest,
 		} {
 			if err := os.Remove(linuxPath(path)); err != nil && !os.IsNotExist(err) {
 				return errors.New("remove agent credentials or state failed")
@@ -311,7 +357,8 @@ func Uninstall(_ context.Context, options Options) error {
 
 func stopLinuxService() error {
 	if linuxUsesSystemd() {
-		for _, unit := range []string{"mirv-agent-update.path", "mirv-agent-update.service", "mirv-agent.service"} {
+		for _, unit := range []string{"mirv-agent-smbios.path", "mirv-agent-smbios.service",
+			"mirv-agent-update.path", "mirv-agent-update.service", "mirv-agent.service"} {
 			if regularFile(linuxPath("/etc/systemd/system", unit)) {
 				if err := runCommand("systemctl", "disable", "--now", unit); err != nil {
 					return errors.New("disable MIRV Agent unit failed")
@@ -325,6 +372,12 @@ func stopLinuxService() error {
 		}
 		return nil
 	}
+	smbiosInit := linuxPath("/etc/init.d/mirv-agent-smbios")
+	if regularFile(smbiosInit) {
+		if err := runCommand(smbiosInit, "stop"); err != nil {
+			return errors.New("stop MIRV Agent SMBIOS watcher failed")
+		}
+	}
 	updaterInit := linuxPath("/etc/init.d/mirv-agent-updater")
 	if regularFile(updaterInit) {
 		if err := runCommand(updaterInit, "stop"); err != nil {
@@ -337,36 +390,30 @@ func stopLinuxService() error {
 			return errors.New("stop MIRV Agent service failed")
 		}
 	}
-	if !regularFile(agentInit) && !regularFile(updaterInit) {
+	if !regularFile(agentInit) && !regularFile(updaterInit) && !regularFile(smbiosInit) {
 		return nil
 	}
 	if commandExists("update-rc.d") {
-		if err := runCommand("update-rc.d", "-f", "mirv-agent", "remove"); err != nil {
-			return errors.New("remove MIRV Agent SysV service links failed")
-		}
-		if err := runCommand("update-rc.d", "-f", "mirv-agent-updater", "remove"); err != nil {
-			return errors.New("remove MIRV Agent SysV watcher links failed")
+		for _, service := range []string{"mirv-agent", "mirv-agent-updater", "mirv-agent-smbios"} {
+			_ = runCommand("update-rc.d", "-f", service, "remove")
 		}
 	} else if commandExists("chkconfig") {
-		for _, service := range []string{"mirv-agent", "mirv-agent-updater"} {
-			if err := runCommand("chkconfig", service, "off"); err != nil {
-				return errors.New("disable MIRV Agent SysV service failed")
-			}
-			if err := runCommand("chkconfig", "--del", service); err != nil {
-				return errors.New("remove MIRV Agent SysV service failed")
-			}
+		for _, service := range []string{"mirv-agent", "mirv-agent-updater", "mirv-agent-smbios"} {
+			_ = runCommand("chkconfig", service, "off")
+			_ = runCommand("chkconfig", "--del", service)
 		}
 	}
 	return nil
 }
 
 func removeLinuxTemplates() error {
-	for _, name := range []string{"mirv-agent.service", "mirv-agent-update.path", "mirv-agent-update.service"} {
+	for _, name := range []string{"mirv-agent.service", "mirv-agent-update.path", "mirv-agent-update.service",
+		"mirv-agent-smbios.path", "mirv-agent-smbios.service"} {
 		if err := os.Remove(linuxPath("/etc/systemd/system", name)); err != nil && !os.IsNotExist(err) {
 			return errors.New("remove systemd unit failed")
 		}
 	}
-	for _, name := range []string{"mirv-agent", "mirv-agent-updater"} {
+	for _, name := range []string{"mirv-agent", "mirv-agent-updater", "mirv-agent-smbios"} {
 		if err := os.Remove(linuxPath("/etc/init.d", name)); err != nil && !os.IsNotExist(err) {
 			return errors.New("remove SysV init script failed")
 		}

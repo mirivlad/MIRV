@@ -1,0 +1,27 @@
+[Unit]
+Description=MIRV Agent privileged SMBIOS memory collector
+ConditionPathExists=/var/lib/mirv-agent/smbios-request
+
+[Service]
+Type=oneshot
+User=root
+Group=mirv-agent
+RuntimeDirectory=mirv-agent-smbios
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+ExecStart=/opt/mirv-agent/mirv-agent smbios-collect
+UMask=0027
+NoNewPrivileges=true
+PrivateDevices=true
+PrivateTmp=true
+PrivateNetwork=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/run/mirv-agent-smbios
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE
+AmbientCapabilities=CAP_CHOWN CAP_DAC_OVERRIDE

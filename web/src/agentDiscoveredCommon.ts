@@ -116,11 +116,11 @@ export function componentSubtitle(c:Component,lang:Lang):string{
   if(bits.length)parts.push(bits.join(' · '));
   const vendor=factText(f,['manufacturer','vendor']);if(vendor)parts.push(vendor);
  } else if(kind==='memory_module'){
-  const size=Number(f.size_bytes);if(size>0)parts.push(`${(size/1073741824).toLocaleString(undefined,{maximumFractionDigits:1})} ГБ`);
+  const size=Number(f.size_bytes);if(size>0)parts.push(`${(size/1073741824).toLocaleString(undefined,{maximumFractionDigits:1})} ${lang==='ru'?'ГБ':'GB'}`);
   const type=factText(f,'type');if(type)parts.push(type);const speed=factText(f,'speed_mts');if(speed)parts.push(speed+' МТ/с');
   const loc=factText(f,'locator');if(loc)parts.push(loc);const mfr=factText(f,'manufacturer');if(mfr)parts.push(mfr);
  } else if(kind==='disk'){
-  const size=Number(f.size_bytes);if(size>0)parts.push(`${(size/1073741824).toLocaleString(undefined,{maximumFractionDigits:1})} ГБ`);
+  const size=Number(f.size_bytes);if(size>0)parts.push(`${(size/1073741824).toLocaleString(undefined,{maximumFractionDigits:1})} ${lang==='ru'?'ГБ':'GB'}`);
   const iface=factText(f,'interface');if(iface)parts.push(iface);const media=factText(f,'media_type');if(media)parts.push(media.toUpperCase());
   const serial=factText(f,'serial_number');if(serial)parts.push((lang==='ru'?'S/N ':'Serial ')+serial);
   const fw=factText(f,'firmware');if(fw)parts.push('FW '+fw);

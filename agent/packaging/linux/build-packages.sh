@@ -77,12 +77,14 @@ if [ "${1:-}" = "purge" ]; then
   rm -f /etc/systemd/system/mirv-agent.service \
     /etc/systemd/system/mirv-agent-update.path \
     /etc/systemd/system/mirv-agent-update.service \
-    /etc/init.d/mirv-agent /etc/init.d/mirv-agent-updater
+    /etc/systemd/system/mirv-agent-smbios.path \
+    /etc/systemd/system/mirv-agent-smbios.service \
+    /etc/init.d/mirv-agent /etc/init.d/mirv-agent-updater /etc/init.d/mirv-agent-smbios
   if command -v systemctl >/dev/null 2>&1; then
-    systemctl disable --now mirv-agent.service mirv-agent-update.path >/dev/null 2>&1 || true
+    systemctl disable --now mirv-agent.service mirv-agent-update.path mirv-agent-smbios.path >/dev/null 2>&1 || true
     systemctl daemon-reload >/dev/null 2>&1 || true
   fi
-  rm -rf /etc/mirv-agent /var/lib/mirv-agent
+  rm -rf /etc/mirv-agent /var/lib/mirv-agent /run/mirv-agent-smbios
   if id -u mirv-agent >/dev/null 2>&1; then
     userdel mirv-agent >/dev/null 2>&1 || true
   fi
@@ -192,11 +194,14 @@ if [ "\$1" -eq 0 ]; then
   rm -f /etc/systemd/system/mirv-agent.service \
     /etc/systemd/system/mirv-agent-update.path \
     /etc/systemd/system/mirv-agent-update.service \
-    /etc/init.d/mirv-agent /etc/init.d/mirv-agent-updater
+    /etc/systemd/system/mirv-agent-smbios.path \
+    /etc/systemd/system/mirv-agent-smbios.service \
+    /etc/init.d/mirv-agent /etc/init.d/mirv-agent-updater /etc/init.d/mirv-agent-smbios
   if command -v systemctl >/dev/null 2>&1; then
-    systemctl disable --now mirv-agent.service mirv-agent-update.path >/dev/null 2>&1 || true
+    systemctl disable --now mirv-agent.service mirv-agent-update.path mirv-agent-smbios.path >/dev/null 2>&1 || true
     systemctl daemon-reload >/dev/null 2>&1 || true
   fi
+  rm -rf /run/mirv-agent-smbios
   if [ "\${MIRV_AGENT_UNINSTALL_CREDENTIALS:-preserve}" = "revoke" ]; then
     rm -rf /etc/mirv-agent /var/lib/mirv-agent
   fi

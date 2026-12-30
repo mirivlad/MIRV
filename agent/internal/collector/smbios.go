@@ -31,21 +31,29 @@ func parseSMBIOSTable(table []byte) smbiosFacts {
 		stringsStart := offset + length
 		var strings []string
 		cursor := stringsStart
-		for cursor < len(table) {
-			end := cursor
-			for end < len(table) && table[end] != 0 {
-				end++
+		if cursor < len(table) && table[cursor] == 0 {
+			// A structure without strings is terminated by two NUL bytes.
+			cursor++
+			if cursor < len(table) && table[cursor] == 0 {
+				cursor++
 			}
-			if end == cursor {
+		} else {
+			for cursor < len(table) {
+				end := cursor
+				for end < len(table) && table[end] != 0 {
+					end++
+				}
+				if end == cursor {
+					cursor = end + 1
+					break
+				}
+				if end >= len(table) {
+					cursor = len(table)
+					break
+				}
+				strings = append(strings, string(table[cursor:end]))
 				cursor = end + 1
-				break
 			}
-			if end >= len(table) {
-				cursor = len(table)
-				break
-			}
-			strings = append(strings, string(table[cursor:end]))
-			cursor = end + 1
 		}
 		next := cursor
 		if next <= offset {
@@ -149,17 +157,37 @@ func parseSMBIOSTable(table []byte) smbiosFacts {
 			}
 		case 17:
 			if len(formatted) > 0x1A && len(facts.MemoryModules) < 256 {
-				sizeMB := uint64(binary.LittleEndian.Uint16(formatted[0x0C:0x0E]))
-				if sizeMB == 0 {
+				sizeCode := binary.LittleEndian.Uint16(formatted[0x0C:0x0E])
+				if sizeCode == 0 {
+					// Empty DIMM slot.
 					break
 				}
-				if sizeMB == 0x7fff && len(formatted) >= 0x20 {
-					sizeMB = uint64(binary.LittleEndian.Uint32(formatted[0x1C:0x20]) & 0x7fffffff)
-				} else if sizeMB == 0xffff {
-					sizeMB = 0
-				}
-				if sizeMB > 1<<20 {
-					break
+				var sizeBytes *int64
+				validSize := false
+				switch {
+				case sizeCode == 0xffff:
+					// Unknown size; keep a real module if it has identity fields.
+				case sizeCode == 0x7fff:
+					if len(formatted) >= 0x20 {
+						if extended := uint64(binary.LittleEndian.Uint32(formatted[0x1C:0x20]) & 0x7fffffff); extended > 0 && extended <= 1<<20 {
+							if bytes := extended * 1024 * 1024; bytes <= 1<<62 {
+								sizeBytes = int64Ptr(int64(bytes))
+								validSize = true
+							}
+						}
+					}
+				case sizeCode&0x8000 != 0:
+					if kib := uint64(sizeCode & 0x7fff); kib > 0 && kib*1024 <= 1<<62 {
+						sizeBytes = int64Ptr(int64(kib * 1024))
+						validSize = true
+					}
+				default:
+					if mb := uint64(sizeCode); mb > 0 && mb <= 1<<20 {
+						if bytes := mb * 1024 * 1024; bytes <= 1<<62 {
+							sizeBytes = int64Ptr(int64(bytes))
+							validSize = true
+						}
+					}
 				}
 				module := protocol.MemoryModule{
 					Locator:      cleanShort(getString(formatted[0x10])),
@@ -169,12 +197,7 @@ func parseSMBIOSTable(table []byte) smbiosFacts {
 					SerialNumber: cleanShort(getString(formatted[0x18])),
 					AssetTag:     cleanShort(getString(formatted[0x19])),
 					PartNumber:   cleanShort(getString(formatted[0x1A])),
-				}
-				if sizeMB > 0 {
-					sizeBytes := sizeMB * 1024 * 1024
-					if sizeBytes <= 1<<62 {
-						module.SizeBytes = int64Ptr(int64(sizeBytes))
-					}
+					SizeBytes:    sizeBytes,
 				}
 				if speed := binary.LittleEndian.Uint16(formatted[0x15:0x17]); speed > 0 {
 					module.SpeedMTS = int64Ptr(int64(speed))
@@ -183,7 +206,12 @@ func parseSMBIOSTable(table []byte) smbiosFacts {
 						module.SpeedMTS = int64Ptr(int64(speed))
 					}
 				}
-				facts.MemoryModules = append(facts.MemoryModules, module)
+				hasFields := module.Locator != nil || module.Bank != nil || module.Type != nil ||
+					module.Manufacturer != nil || module.SerialNumber != nil || module.AssetTag != nil ||
+					module.PartNumber != nil || module.SpeedMTS != nil
+				if validSize || hasFields {
+					facts.MemoryModules = append(facts.MemoryModules, module)
+				}
 			}
 		}
 		offset = next

@@ -387,6 +387,17 @@ func (wrapper *contextSource) env(name string) (string, bool) {
 	return value, ok
 }
 
+func (wrapper *contextSource) nativeHost() bool {
+	if native, ok := wrapper.source.(interface{ nativeHost() bool }); ok {
+		return native.nativeHost()
+	}
+	return false
+}
+
+func (source *fileSource) nativeHost() bool {
+	return source.Root == "" || source.Root == "/"
+}
+
 // readBoundedSubKeyNames applies the x/sys/windows/registry contract for
 // ReadSubKeyNames(n): when the key has fewer than n names it returns the
 // complete partial slice together with io.EOF. Accept that partial result,

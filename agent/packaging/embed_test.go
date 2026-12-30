@@ -9,8 +9,8 @@ import (
 
 func TestLinuxTemplatesMatchSourceAndAreComplete(t *testing.T) {
 	names := LinuxTemplateNames()
-	if len(names) != 5 {
-		t.Fatalf("template count = %d, want 5", len(names))
+	if len(names) != 8 {
+		t.Fatalf("template count = %d, want 8", len(names))
 	}
 	for _, name := range names {
 		embedded, err := LinuxTemplate(name)

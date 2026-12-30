@@ -60,8 +60,12 @@ if [ "$uninstall" -eq 1 ]; then
     "$agent_bin" uninstall --credentials "$credentials" --remove-binary || fail "uninstall failed"
   else
     if command -v systemctl >/dev/null 2>&1; then
-      systemctl disable --now mirv-agent.service mirv-agent-update.path >/dev/null 2>&1 || true
+      systemctl disable --now mirv-agent.service mirv-agent-update.path mirv-agent-smbios.path >/dev/null 2>&1 || true
       systemctl stop mirv-agent-update.service >/dev/null 2>&1 || true
+      systemctl stop mirv-agent-smbios.service >/dev/null 2>&1 || true
+    fi
+    if [ -x /etc/init.d/mirv-agent-smbios ]; then
+      /etc/init.d/mirv-agent-smbios stop >/dev/null 2>&1 || fail "stop SMBIOS watcher failed"
     fi
     if [ -x /etc/init.d/mirv-agent-updater ]; then
       /etc/init.d/mirv-agent-updater stop >/dev/null 2>&1 || fail "stop update watcher failed"
@@ -72,7 +76,10 @@ if [ "$uninstall" -eq 1 ]; then
     rm -f /etc/systemd/system/mirv-agent.service \
       /etc/systemd/system/mirv-agent-update.path \
       /etc/systemd/system/mirv-agent-update.service \
-      /etc/init.d/mirv-agent /etc/init.d/mirv-agent-updater
+      /etc/systemd/system/mirv-agent-smbios.path \
+      /etc/systemd/system/mirv-agent-smbios.service \
+      /etc/init.d/mirv-agent /etc/init.d/mirv-agent-updater /etc/init.d/mirv-agent-smbios
+    rm -rf /run/mirv-agent-smbios
     if command -v systemctl >/dev/null 2>&1; then
       systemctl daemon-reload >/dev/null 2>&1 || true
     fi
@@ -82,7 +89,8 @@ if [ "$uninstall" -eq 1 ]; then
         /var/lib/mirv-agent/last-collection.json /var/lib/mirv-agent/snapshot-delivery.json \
         /var/lib/mirv-agent/update-state.json /var/lib/mirv-agent/update-request.json \
         /var/lib/mirv-agent/update-handoff /var/lib/mirv-agent/update-staged \
-        /var/lib/mirv-agent/update-helper
+        /var/lib/mirv-agent/update-helper /var/lib/mirv-agent/smbios-request \
+        /var/lib/mirv-agent/smbios-result.json
     fi
   fi
   if [ "$credentials" = revoke ]; then

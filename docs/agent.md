@@ -14,14 +14,15 @@ operator installation/operations/recovery is in
 [agent-operations.md](agent-operations.md) and configuration examples are in
 [`agent/examples/`](../agent/examples/README.md). The configured MIRV
 server is the trust source; no publisher signing keys or GitHub signing
-secrets are used. `v0.5.4` was published on 30.12.2026 (tag `v0.5.4`, schema 57,
-after the 30.12.2026 `v0.5.2` and `v0.5.3` releases; see
-[release-0.5.4.md](release-0.5.4.md), [release-0.5.3.md](release-0.5.3.md) and
-[release-0.5.2.md](release-0.5.2.md)). The current branch (schema 58, including
-keyless approval migration 054, inventory result/history migration 055, PC
-adoption/hardware quality migration 056, peripheral review migration 057 and
-explicit peripheral identity migration 058) is prepared for `v0.5.5`
-([release-0.5.5.md](release-0.5.5.md)) and is not published yet. Keyless
+secrets are used. `v0.5.5` was published on 30.12.2026 (tag `v0.5.5`, schema 58, see
+[release-0.5.5.md](release-0.5.5.md)), after `v0.5.2` and `v0.5.3`; earlier
+notes are in [release-0.5.4.md](release-0.5.4.md), [release-0.5.3.md](release-0.5.3.md)
+and [release-0.5.2.md](release-0.5.2.md). The current branch (schema 59,
+including keyless approval migration 054, inventory result/history migration
+055, PC adoption/hardware quality migration 056, peripheral review migration
+057, explicit peripheral identity migration 058 and Linux memory facts
+recovery/helper integration migration 059) is prepared for `v0.5.6`
+([release-0.5.6.md](release-0.5.6.md)) and is not published yet. Keyless
 registration with administrator approval is the default; optional
 registration keys remain as bootstrap-only automatic registration, and the
 server serves preconfigured packages with embedded server URL (and key only
@@ -1142,7 +1143,7 @@ runs in `tests/compose-smoke.sh` (Chromium and, when enabled, Firefox).
   validated `min_version` (`--min-version` in `build-release.sh`, and the
   `min_version` workflow input for `publish`, validated as semver not newer
   than the release tag); for `v0.5.1` the minimum compatible installed version
-  is `0.5.0` (recommended for `v0.5.2` through `v0.5.5` as well). The image serves
+  is `0.5.0` (recommended for `v0.5.2` through `v0.5.6` as well). The image serves
   `/api/v1/mirv-agent/artifacts/manifest.json`, `install.sh`, `install.ps1`,
   `/{version}/{artifact}`, `install-options` and configured download packages
   from the exact verified build.
@@ -1183,10 +1184,11 @@ runs in `tests/compose-smoke.sh` (Chromium and, when enabled, Firefox).
   platform/version/min_version errors, unsafe staged file, replaced/corrupted
   install, service restart/health failure and `.previous` rollback for Linux
   amd64/arm64 and Windows modern/legacy builds, plus full unsigned catalog
-  build/serve/install/update e2e, generated `v0.5.2`–`v0.5.5` manifests with
-  `min_version=0.5.0`, configured keyless/auto package installs and the
-  isolated `0.5.0 -> 0.5.1` update scenario plus `0.5.1 -> 0.5.2` upgrade
-  coverage (server schema and agent update path).
+  build/serve/install/update e2e, generated `v0.5.2`–`v0.5.6` manifests with
+  `min_version=0.5.0`, configured keyless/auto package installs, the
+  isolated `0.5.0 -> 0.5.1` update scenario, `0.5.1 -> 0.5.2` upgrade
+  coverage and the `0.5.2 -> 0.5.5 -> 0.5.6` upgrade chain with automatic
+  privileged SMBIOS helper integration (server schema and agent update path).
   Compatibility with earlier signed-build
   agents/bootstrap files and migration 051 are described in
   [agent-operations.md](agent-operations.md).
@@ -1458,6 +1460,13 @@ Core tables and invariants:
   completeness/ignored presence checks. Replaces `primary_inventory` to honor
   `no_reuse` for acceptance of additional serial-less components.
 - **058 `inventory_pc_identity_fixes`**: TMS #380 0.5.5 review fixes.
+- **059 `agent_linux_memory_facts`**: TMS #381 0.5.6 Linux SMBIOS memory facts
+  recovery, PC+slot module identity, unavailable-DMI carry-forward and
+  unchanged/duplicate snapshot fact merge; published earlier migrations are
+  not edited. The Linux agent uses a fixed-interface root-only oneshot helper
+  (`mirv-agent smbios-collect`) activated by `mirv-agent-smbios.path`/`.service`
+  (or SysV `mirv-agent-smbios`) to read only the fixed DMI table and write
+  atomic root:mirv-agent results; the main agent service stays unprivileged.
   Published migrations 056/057 are not edited. Restricts automatic peripheral
   strong matching to serial/inventory identifiers (excluding EDID hash as
   automatic proof), adds the card's normalized `inventory_number` to
@@ -1839,6 +1848,6 @@ release decision). The list below is the verification coverage map.
   builds all 11 artifacts, embeds the unsigned manifest/catalog and installers
   in the image, verifies the exact published image and publishes without
   publisher keys or GitHub signing secrets; branch pushes and ordinary CI
-  runs never publish a release. `v0.5.2`–`v0.5.4` were published on
-  30.12.2026; the schema-58 `v0.5.5` work requires the same owner approval,
+  runs never publish a release. `v0.5.2`–`v0.5.5` were published on
+  30.12.2026; the schema-59 `v0.5.6` work requires the same owner approval,
   independent review and green CI on the exact commit.

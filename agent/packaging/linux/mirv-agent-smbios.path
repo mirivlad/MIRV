@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch for MIRV Agent SMBIOS collection requests
+
+[Path]
+PathChanged=/var/lib/mirv-agent/smbios-request
+PathExists=/var/lib/mirv-agent/smbios-request
+Unit=mirv-agent-smbios.service
+
+[Install]
+WantedBy=multi-user.target

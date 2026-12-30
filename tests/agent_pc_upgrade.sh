@@ -22,7 +22,7 @@ cleanup_upgrade() { admin_psql -c "DROP DATABASE IF EXISTS $tmpdb WITH (FORCE)" 
 trap 'cleanup_upgrade; if declare -F cleanup >/dev/null 2>&1; then cleanup; fi' EXIT
 for f in cmd/mirv/migrations/*.sql; do
   case "$f" in
-    *056_inventory_pc_adoption.sql|*057_inventory_pc_review_fixes.sql|*058_inventory_pc_identity_fixes.sql) continue ;;
+    *056_inventory_pc_adoption.sql|*057_inventory_pc_review_fixes.sql|*058_inventory_pc_identity_fixes.sql|*059_agent_linux_memory_facts.sql) continue ;;
   esac
   "${dc[@]}" exec -T -e PGPASSWORD="$MIRV_DB_OWNER_PASSWORD" db \
     psql -X -q -h 127.0.0.1 -U mirv_owner -d "$tmpdb" -v ON_ERROR_STOP=1 < "$f"
@@ -112,7 +112,7 @@ SQL
 
 # Apply migrations 056-058 with the new image against the populated schema-055 DB.
 "${dc[@]}" run --rm --no-deps -e MIRV_DB_NAME="$tmpdb" migrate >/dev/null
-test "$(db_psql -c 'SELECT max(version) FROM public.mirv_schema_migrations')" = 58
+test "$(db_psql -c 'SELECT max(version) FROM public.mirv_schema_migrations')" = 59
 test "$(db_psql -c 'SELECT count(*) FROM mirv_inv.assets')" = 3
 test "$(db_psql -c 'SELECT count(*) FROM mirv_inv.history')" = 2
 test "$(db_psql -c "SELECT count(*) FROM mirv_inv.links WHERE asset_id='e8000000-0000-4000-8000-000000000001' AND target_asset_id='e8000000-0000-4000-8000-000000000003'")" = 1

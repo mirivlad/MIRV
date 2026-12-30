@@ -51,10 +51,20 @@ var (
 
 func execute(arguments []string, stdout, stderr io.Writer) int {
 	if len(arguments) == 0 {
-		fmt.Fprintln(stderr, "usage: mirv-agent <run|check|once|enroll|collect|install|uninstall|apply-update|version>")
+		fmt.Fprintln(stderr, "usage: mirv-agent <run|check|once|enroll|collect|install|uninstall|apply-update|smbios-collect|version>")
 		return exitInvalid
 	}
 	switch arguments[0] {
+	case "smbios-collect":
+		if len(arguments) != 1 {
+			fmt.Fprintln(stderr, "invalid smbios-collect arguments")
+			return exitInvalid
+		}
+		if code := collector.RunSMBIOSCollector(); code != exitSuccess {
+			fmt.Fprintln(stderr, "smbios collection failed")
+			return code
+		}
+		return exitSuccess
 	case "version":
 		if len(arguments) != 1 {
 			fmt.Fprintln(stderr, "usage: mirv-agent version")
@@ -234,7 +244,24 @@ func executeApplyUpdate(arguments []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "invalid configuration")
 		return exitInvalid
 	}
+	if hostIntegrationRequested(*requestPath) {
+		if err := refreshHostIntegration(*requestPath); err != nil {
+			fmt.Fprintln(stderr, "host integration refresh failed")
+			update.RemoveHandoff(*requestPath)
+			return exitRuntime
+		}
+		update.RemoveHandoff(*requestPath)
+		return exitSuccess
+	}
 	if _, err := update.ReadHandoff(*requestPath); err != nil {
+		if handled, code := collector.RunSMBIOSCollectorFallback(); handled {
+			update.RemoveHandoff(*requestPath)
+			if code != exitSuccess {
+				fmt.Fprintln(stderr, "smbios collection failed")
+				return exitRuntime
+			}
+			return exitSuccess
+		}
 		update.RemoveHandoff(*requestPath)
 		_ = recoverUpdateHandoff(*installedPath, *parentPID)
 		fmt.Fprintln(stderr, "invalid update request")
@@ -258,6 +285,7 @@ func executeApplyUpdate(arguments []string, stderr io.Writer) int {
 }
 
 func configureRunner(configuration config.Config, configPath string) (*runner.Runner, error) {
+	ensureHostIntegration(configuration)
 	persistentSnapshot, err := snapshot.Open(configuration.QueuePath)
 	if err != nil {
 		return nil, errors.New("snapshot store unavailable")

@@ -450,6 +450,29 @@ try{
  assert.equal(seriallessCards.length,seriallessBase+4,'explicit create_new created a second weak serial-less monitor card');
  const weakCtx=await req('/inventory/assets/'+weakCreated.id+'/agent');
  assert.ok(weakCtx.connected_peripherals.some(p=>p.serial_number===''&&p.name.includes('24EA53')),'explicit create_new monitor linked to its PC');
+
+ // Memory-only snapshot: RAM section stays visible with real modules even
+ // without any other components, shows installed total vs OS MemTotal
+ // separately, and never renders unknown total as zero.
+ const memoryHost='memory-only-'+suffix;
+ const memorySnap=structuredClone(fixtureBase);
+ memorySnap.source='offline';memorySnap.agent_id=null;memorySnap.sample_id=crypto.randomUUID();
+ memorySnap.host.hostname=memoryHost;
+ memorySnap.sections={system:structuredClone(memorySnap.sections.system),memory:{total_bytes:null,modules:[
+  {locator:'DIMM_A1',size_bytes:8*1024*1024*1024,type:'DDR5'},
+  {locator:'DIMM_B1',size_bytes:8*1024*1024*1024,type:'DDR5'}]}};
+ memorySnap.sections.system.hostname=memoryHost;
+ await importSnapshot(memorySnap);
+ await openDiscoveredSystem(memoryHost);
+ const memorySection=page.locator('[data-memory-section]');
+ await memorySection.waitFor();
+ const memoryText=await memorySection.innerText();
+ assert.ok(memoryText.includes('16 GB'),'installed total shown from real modules: '+memoryText);
+ assert.ok(memoryText.includes('DIMM_A1')&&memoryText.includes('DIMM_B1'),'real slots shown without vendor/serial: '+memoryText);
+ assert.ok(memoryText.includes('Unknown'),'unknown OS total shown as unknown, not zero: '+memoryText);
+ assert.ok(memoryText.includes('OS available memory'),'OS MemTotal row shown separately: '+memoryText);
+ assert.ok(!/(^|\D)0\s*(B|Б|GB|ГБ)/.test(memoryText),'unknown total must not render zero: '+memoryText);
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'no overflow on memory-only card');
  assert.deepEqual(await page.evaluate(()=>window.__agentCSP),[]);
  assert.deepEqual(errors,[]);
  console.log('PASS: real Linux agent install/registration, full PC discovery/adoption/asset card Playwright scenario, rescan, narrow/EN/dark, duplicate error, peripherals, link-existing, distinct-serial and serial-less monitor identity, and explicit shared-printer choice checks');

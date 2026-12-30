@@ -1,6 +1,6 @@
 import {useState} from 'react';
 import type {Lang} from './i18n';
-import {errCode,errText,fmtDate,fmtBytes,isWriter,newKey,orgById,Pill} from './agentCommon';
+import {errCode,errText,fmtDate,isWriter,newKey,orgById,Pill} from './agentCommon';
 import type {Api,Org} from './agentCommon';
 import {AgentAdoptionForm} from './AgentAdoptionForm';
 import {accountingLabel,componentLabel,componentSubtitle,componentTitle,discrepancyKindLabel,discrepancyNote,discrepancyStatusLabel,matchStateLabel,operationLabel,peripheralLabel,suggestionStatusLabel,sourceLabel} from './agentDiscoveredCommon';
@@ -11,7 +11,7 @@ const labels={
   openAsset:'Открыть карточку актива',accept:'Принять на учёт',linkExisting:'Привязать к существующей карточке',ignore:'Не учитывать',unlink:'Отменить привязку',
   openAgent:'Карточка агента',linkedAsset:'Связанный актив',inventoryNumber:'Инв. №',serial:'S/N',accounting:'Учёт',employee:'Сотрудник',location:'Помещение',department:'Подразделение',
   configuration:'Конфигурация ПК',motherboard:'Системная плата',cpu:'Процессор',memory:'Оперативная память',disks:'Накопители',gpus:'Видеоадаптеры',nics:'Физические сетевые адаптеры',chassis:'Корпус',otherComponents:'Прочие комплектующие',
-  totalMemory:'Всего памяти',memoryModules:'Модули памяти',memoryUnavailable:'Детали модулей недоступны: для чтения SMBIOS нужны права, которых нет у агента. Показан общий объём из ОС.',
+  totalMemory:'Всего памяти (установлено)',osMemory:'Доступно ОС (MemTotal)',memoryModules:'Модули памяти',memoryUnknown:'Неизвестно',memoryUnavailable:'Детали модулей памяти недоступны: SMBIOS не прочитан или модули не указаны. Показан доступный ОС объём памяти, если он известен.',
   noComponents:'Комплектующие не обнаружены',peripherals:'Подключённая периферия',noPeripherals:'Подключённая периферия не обнаружена',observed:'Наблюдается',linkedCard:'Учтено карточкой',possibleCard:'Возможная карточка',
   discrepancies:'Расхождения',noDiscrepancies:'Расхождений по этому ПК нет',resolveAck:'Принять к сведению',resolveIgnore:'Игнорировать',resolveOpen:'Открыть снова',
   reconciliation:'Предложения сверки состава',noReconciliation:'Предложений сверки нет',confirmSugg:'Подтвердить',rejectSugg:'Отклонить',
@@ -27,7 +27,7 @@ const labels={
   openAsset:'Open asset card',accept:'Accept into accounting',linkExisting:'Link to existing card',ignore:'Ignore',unlink:'Unlink',
   openAgent:'Agent card',linkedAsset:'Linked asset',inventoryNumber:'Inv. no.',serial:'Serial',accounting:'Accounting',employee:'Employee',location:'Location',department:'Department',
   configuration:'PC configuration',motherboard:'Motherboard',cpu:'Processor',memory:'Memory',disks:'Storage',gpus:'Graphics adapters',nics:'Physical network adapters',chassis:'Chassis',otherComponents:'Other components',
-  totalMemory:'Total memory',memoryModules:'Memory modules',memoryUnavailable:'Module details are unavailable: reading SMBIOS requires privileges the agent does not have. The OS total is shown.',
+  totalMemory:'Total memory (installed)',osMemory:'OS available memory (MemTotal)',memoryModules:'Memory modules',memoryUnknown:'Unknown',memoryUnavailable:'Module details are unavailable: SMBIOS data was not read or modules were not reported. The OS-available total is shown when known.',
   noComponents:'No components discovered',peripherals:'Connected peripherals',noPeripherals:'No connected peripherals discovered',observed:'Observed',linkedCard:'Accounted as card',possibleCard:'Possible card',
   discrepancies:'Discrepancies',noDiscrepancies:'No discrepancies for this PC',resolveAck:'Acknowledge',resolveIgnore:'Ignore',resolveOpen:'Reopen',
   reconciliation:'Composition reconciliation proposals',noReconciliation:'No reconciliation proposals',confirmSugg:'Confirm',rejectSugg:'Reject',
@@ -97,8 +97,13 @@ export function AgentSystemDetail({api,orgs,lang,detail,loading,error,onRetry,on
   <div><strong>{componentTitle(c,lang)}</strong>{componentSubtitle(c,lang)&&<div className="agent-sub">{componentSubtitle(c,lang)}</div>}</div>
   <Pill state={c.manual_action==='ignored'||c.match_state==='ignored'?'pending':c.match_state} label={c.manual_action==='ignored'||c.match_state==='ignored'?t.observed:matchStateLabel(c.match_state,lang)}/>
  </li>;
- const memoryTotal=detail.facts?.memory_total_bytes;
+ const memoryTotalRaw=detail.facts?.memory_total_bytes;
+ const memoryTotal=typeof memoryTotalRaw==='number'?memoryTotalRaw:Number(memoryTotalRaw);
+ const memoryTotalKnown=Number.isFinite(memoryTotal)&&memoryTotal>0;
  const modules=byKind('memory_module');
+ const moduleSizes=modules.map(m=>Number(m.facts?.size_bytes));
+ const modulesTotalKnown=moduleSizes.length>0&&moduleSizes.every(n=>Number.isFinite(n)&&n>0);
+ const installedMemory=modulesTotalKnown?moduleSizes.reduce((a,b)=>a+b,0):null;
  return <div className="agents-page agent-detail-page">
   <button className="agent-back" id="agent-detail-back" onClick={onBack}>← {t.back}</button>
   <div className="agent-page-head"><div><h1>{detail.hostname||detail.facts?.hostname as string||t.detailsUnknown}</h1>
@@ -139,19 +144,21 @@ export function AgentSystemDetail({api,orgs,lang,detail,loading,error,onRetry,on
     {linked?.location_name&&<><dt>{t.location}</dt><dd>{linked.location_name}</dd></>}
    </dl></section>
    <section className="panel padded agent-configuration"><h2>{t.configuration}</h2>
-    {internal.length===0?<p className="muted">{t.noComponents}</p>:<div className="agent-config-groups">
-     {byKind('baseboard').length>0&&<div><h3>{t.motherboard}</h3><ul className="agent-config-list">{byKind('baseboard').map(renderComp)}</ul></div>}
-     {byKind('cpu').length>0&&<div><h3>{t.cpu}</h3><ul className="agent-config-list">{byKind('cpu').map(renderComp)}</ul></div>}
-     {(Number(memoryTotal)>0||modules.length>0)&&<div><h3>{t.memory}</h3>
-      <p><strong>{t.totalMemory}:</strong> {Number(memoryTotal)>0?fmtSize(memoryTotal,lang):fmtBytes(Number(memoryTotal))}</p>
+    <div className="agent-config-groups">
+     {isSystem&&<div data-memory-section><h3>{t.memory}</h3>
+      <p><strong>{t.totalMemory}:</strong> {installedMemory!==null?fmtSize(installedMemory,lang):t.memoryUnknown}</p>
+      <p><strong>{t.osMemory}:</strong> {memoryTotalKnown?fmtSize(memoryTotal,lang):t.memoryUnknown}</p>
       {modules.length>0?<ul className="agent-config-list">{modules.map(renderComp)}</ul>:<p className="muted">{t.memoryUnavailable}</p>}
      </div>}
+     {byKind('baseboard').length>0&&<div><h3>{t.motherboard}</h3><ul className="agent-config-list">{byKind('baseboard').map(renderComp)}</ul></div>}
+     {byKind('cpu').length>0&&<div><h3>{t.cpu}</h3><ul className="agent-config-list">{byKind('cpu').map(renderComp)}</ul></div>}
      {byKind('disk').length>0&&<div><h3>{t.disks}</h3><ul className="agent-config-list">{byKind('disk').map(renderComp)}</ul></div>}
      {byKind('gpu').length>0&&<div><h3>{t.gpus}</h3><ul className="agent-config-list">{byKind('gpu').map(renderComp)}</ul></div>}
      {byKind('nic').length>0&&<div><h3>{t.nics}</h3><ul className="agent-config-list">{byKind('nic').map(renderComp)}</ul><p className="muted agent-hint">{t.physicalNicsInfo}</p></div>}
      {byKind('chassis').length>0&&<div><h3>{t.chassis}</h3><ul className="agent-config-list">{byKind('chassis').map(renderComp)}</ul></div>}
      {others.length>0&&<div><h3>{t.otherComponents}</h3><ul className="agent-config-list">{others.map(renderComp)}</ul></div>}
-    </div>}
+     {internal.filter(c=>String(c.facts?.component||'')!=='memory_module').length===0&&<p className="muted">{t.noComponents}</p>}
+    </div>
    </section>
   </div>
   {isSystem&&<section className="panel padded agent-peripherals-section"><h2>{t.peripherals}</h2>

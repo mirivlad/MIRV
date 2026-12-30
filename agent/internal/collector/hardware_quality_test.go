@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/mirivlad/MIRV/agent/internal/protocol"
 )
 
 func TestLinuxCollectorHardwareQualityAndVirtualNICFiltering(t *testing.T) {
@@ -207,7 +209,110 @@ func TestWindowsCollectorVirtualNICAndDiskFallback(t *testing.T) {
 		t.Fatalf("unexpected Windows disks: %+v", snapshot.Sections.Disks)
 	}
 	disk := (*snapshot.Sections.Disks)[0]
-	if derefString(disk.Model) != "MSI M450 500GB V1" || derefString(disk.SerialNumber) != "MSI-WIN-SERIAL-001" {
-		t.Fatalf("Windows physical disk fallback failed: %+v", disk)
+	// Win32_DiskDrive has no serial here; MSFT_PhysicalDisk data must NOT be
+	// joined by WMI list order/model alone.
+	if derefString(disk.SerialNumber) != "" {
+		t.Fatalf("Windows disk borrowed foreign serial without matching identity: %+v", disk)
+	}
+	if derefString(disk.Model) != "Disk drive" {
+		t.Fatalf("Windows disk borrowed foreign model without matching identity: %+v", disk)
+	}
+}
+
+func TestWindowsDiskMatchingRequiresProvableUniqueSerial(t *testing.T) {
+	collector, source := windowsFixtureCollector("amd64")
+
+	// Reversed WMI order: identity must come from unique serial, not index.
+	source.addWMI("disks", `[{"Model":"Disk drive","SerialNumber":"SER-A","Size":1000,"InterfaceType":"","MediaType":"Fixed hard disk media","FirmwareRevision":"","PNPDeviceID":"SCSI\\A","Volumes":[]},{"Model":"Disk drive","SerialNumber":"SER-B","Size":2000,"InterfaceType":"","MediaType":"Fixed hard disk media","FirmwareRevision":"","PNPDeviceID":"SCSI\\B","Volumes":[]}]`)
+	source.addWMI("physical_disks", `[{"FriendlyName":"Model B","SerialNumber":"SER-B","MediaType":3,"BusType":11,"Size":2000},{"FriendlyName":"Model A","SerialNumber":"SER-A","MediaType":4,"BusType":17,"Size":1000}]`)
+	snapshot, err := collector.Collect(context.Background(), "offline", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Sections.Disks == nil || len(*snapshot.Sections.Disks) != 2 {
+		t.Fatalf("unexpected reversed disks: %+v", snapshot.Sections.Disks)
+	}
+	bySerial := map[string]protocol.Disk{}
+	for _, disk := range *snapshot.Sections.Disks {
+		bySerial[derefString(disk.SerialNumber)] = disk
+	}
+	if derefString(bySerial["SER-A"].Model) != "Model A" || derefString(bySerial["SER-A"].Interface) != "NVMe" || derefString(bySerial["SER-A"].MediaType) != "ssd" {
+		t.Fatalf("serial SER-A matched wrong physical disk: %+v", bySerial["SER-A"])
+	}
+	if derefString(bySerial["SER-B"].Model) != "Model B" || derefString(bySerial["SER-B"].Interface) != "SATA" || derefString(bySerial["SER-B"].MediaType) != "hdd" {
+		t.Fatalf("serial SER-B matched wrong physical disk: %+v", bySerial["SER-B"])
+	}
+
+	// Missing, model-only and ambiguous identifiers must leave Win32_DiskDrive
+	// data untouched instead of borrowing another disk's serial/model/size.
+	source.addWMI("disks", `[{"Model":"Disk drive","SerialNumber":"","Size":111,"InterfaceType":"","MediaType":"Fixed hard disk media","FirmwareRevision":"","PNPDeviceID":"SCSI\\NONE","Volumes":[]},{"Model":"Generic 333","SerialNumber":"","Size":333,"InterfaceType":"","MediaType":"Fixed hard disk media","FirmwareRevision":"","PNPDeviceID":"SCSI\\MODEL","Volumes":[]},{"Model":"Disk drive","SerialNumber":"DUP-SER","Size":222,"InterfaceType":"","MediaType":"Fixed hard disk media","FirmwareRevision":"","PNPDeviceID":"SCSI\\DUP","Volumes":[]},{"Model":"Disk drive","SerialNumber":"REPEAT-SER","Size":444,"InterfaceType":"","MediaType":"Fixed hard disk media","FirmwareRevision":"","PNPDeviceID":"SCSI\\REP1","Volumes":[]},{"Model":"Disk drive","SerialNumber":"REPEAT-SER","Size":445,"InterfaceType":"","MediaType":"Fixed hard disk media","FirmwareRevision":"","PNPDeviceID":"SCSI\\REP2","Volumes":[]}]`)
+	source.addWMI("physical_disks", `[{"FriendlyName":"Phantom None","SerialNumber":"PHYS-NONE","MediaType":4,"BusType":17,"Size":999},{"FriendlyName":"Same Model","SerialNumber":"PHYS-MODEL","MediaType":3,"BusType":11,"Size":998},{"FriendlyName":"Phantom Dup A","SerialNumber":"DUP-SER","MediaType":4,"BusType":17,"Size":901},{"FriendlyName":"Phantom Dup B","SerialNumber":"DUP-SER","MediaType":3,"BusType":11,"Size":902},{"FriendlyName":"Phantom Repeat","SerialNumber":"REPEAT-SER","MediaType":4,"BusType":17,"Size":903}]`)
+	ambiguous, err := collector.Collect(context.Background(), "offline", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ambiguous.Sections.Disks == nil || len(*ambiguous.Sections.Disks) != 5 {
+		t.Fatalf("unexpected ambiguous disks: %+v", ambiguous.Sections.Disks)
+	}
+	disksBySize := map[int64]protocol.Disk{}
+	for _, disk := range *ambiguous.Sections.Disks {
+		disksBySize[*disk.SizeBytes] = disk
+	}
+	for _, size := range []int64{111, 333, 222, 444, 445} {
+		disk, ok := disksBySize[size]
+		if !ok {
+			t.Fatalf("disk with size %d missing: %+v", size, *ambiguous.Sections.Disks)
+		}
+		if derefString(disk.Model) == "Phantom None" || derefString(disk.Model) == "Phantom Dup A" || derefString(disk.Model) == "Phantom Dup B" || derefString(disk.Model) == "Phantom Repeat" {
+			t.Fatalf("disk %d borrowed ambiguous/missing-ID model: %+v", size, disk)
+		}
+	}
+	if derefString(disksBySize[111].SerialNumber) != "" || derefString(disksBySize[333].SerialNumber) != "" {
+		t.Fatalf("disk without serial borrowed foreign serial: %+v %+v", disksBySize[111], disksBySize[333])
+	}
+	if derefString(disksBySize[333].Model) != "Generic 333" {
+		t.Fatalf("disk with empty serial borrowed model by model name: %+v", disksBySize[333])
+	}
+	if derefString(disksBySize[222].Model) != "Disk drive" || derefString(disksBySize[444].Model) != "Disk drive" || derefString(disksBySize[445].Model) != "Disk drive" {
+		t.Fatalf("ambiguous duplicate serial borrowed model: %+v %+v %+v", disksBySize[222], disksBySize[444], disksBySize[445])
+	}
+}
+
+func TestLinuxGPUCollectorDeduplicatesByPhysicalPCIBDF(t *testing.T) {
+	source := newFixtureSource()
+	source.addDir("/sys/class/drm", "card0", "card1", "card2", "card3", "card4", "card5", "card6")
+	uevent := func(slot string) string {
+		value := "PCI_ID=10DE:2684\nPCI_VENDOR_ID=10DE\nPCI_DEVICE_ID=2684\nPRODUCT_NAME=NVIDIA Test GPU\n"
+		if slot != "" {
+			value = "PCI_SLOT_NAME=" + slot + "\n" + value
+		}
+		return value
+	}
+	// Repeated DRM nodes for the same physical GPU (same PCI_SLOT_NAME).
+	source.addText("/sys/class/drm/card0/device/uevent", uevent("0000:01:00.0"))
+	source.addText("/sys/class/drm/card1/device/uevent", uevent("0000:01:00.0"))
+	// A second identical GPU in another slot, with one node resolved only via
+	// the sysfs device symlink and no PCI_SLOT_NAME in uevent.
+	source.addText("/sys/class/drm/card2/device/uevent", uevent("0000:02:00.0"))
+	source.addText("/sys/class/drm/card3/device/uevent", uevent(""))
+	source.addLink("/sys/class/drm/card3/device", "../../../0000:02:00.0")
+	// A third identical GPU in a third slot must remain distinct.
+	source.addText("/sys/class/drm/card4/device/uevent", uevent("0000:03:00.0"))
+	// Without any PCI BDF, vendor/device equality must not deduplicate.
+	source.addText("/sys/class/drm/card5/device/uevent", uevent(""))
+	source.addText("/sys/class/drm/card6/device/uevent", uevent(""))
+
+	gpus, ok := collectLinuxGPUs(source)
+	if !ok || gpus == nil {
+		t.Fatal("GPU collector unavailable or missing")
+	}
+	// card0/card1 -> 1, card2/card3 -> 1, card4 -> 1, card5 -> 1, card6 -> 1.
+	if len(*gpus) != 5 {
+		t.Fatalf("expected 5 distinct physical/no-BDF GPU sources, got %d: %+v", len(*gpus), *gpus)
+	}
+	for _, gpu := range *gpus {
+		if derefString(gpu.Model) != "NVIDIA Test GPU" || derefString(gpu.PCIID) != "10de:2684" {
+			t.Fatalf("unexpected GPU model/PCI ID: %+v", gpu)
+		}
 	}
 }

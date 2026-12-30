@@ -122,6 +122,7 @@ jobs:
           MIRV_UPGRADE_FROM=v0.4.0-rc.2 MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/org-upgrade-smoke.sh
           MIRV_UPGRADE_FROM=v0.5.0 MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/org-upgrade-smoke.sh
           MIRV_UPGRADE_FROM=v0.5.1 MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/org-upgrade-smoke.sh
+          MIRV_UPGRADE_FROM=v0.5.3 MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/org-upgrade-smoke.sh
       - name: Publish image
         if: inputs.operation == 'publish'
         env:

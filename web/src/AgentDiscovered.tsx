@@ -3,7 +3,7 @@ import type {Lang} from './i18n';
 import {errCode,errText,fmtDate,isWriter,newKey,orgById,OrgFilter,Pill} from './agentCommon';
 import type {Api,Org} from './agentCommon';
 import {AgentSystemDetail} from './AgentSystemDetail';
-import {accountingLabel,componentLabel,discrepancyKindLabel,discrepancyStatusLabel,matchStateLabel,operationLabel,peripheralLabel,sourceLabel,suggestionStatusLabel} from './agentDiscoveredCommon';
+import {accountingLabel,componentLabel,discrepancyKindLabel,discrepancyNote,discrepancyStatusLabel,matchStateLabel,operationLabel,peripheralLabel,sourceLabel,suggestionStatusLabel} from './agentDiscoveredCommon';
 import type {ComponentRow,Detail,Disc,InvSugg,SystemRow,Sugg} from './agentDiscoveredCommon';
 import './agent.css';
 
@@ -212,7 +212,7 @@ export function AgentDiscovered({api,orgs,lang,onSessionLost,initialId,onOpenAss
    <section className="panel padded" aria-labelledby="agent-disc-heading"><h2 id="agent-disc-heading">{t.discrepancies}</h2>
     {discError?<p className="error" role="alert">{errText(discError,lang)}</p>:discLoading&&!disc.length?<p role="status">{t.loading}</p>:!disc.length?<p className="muted">{t.noDisc}</p>:
      <div className="agent-list">{disc.map(d=>{const admin=isWriter(orgById(orgs,d.org_id));return <div className="agent-list-item" key={d.id} data-discrepancy-id={d.id}>
-      <div><strong>{discrepancyKindLabel(d.kind,lang)}</strong>{d.component?` · ${componentLabel(d.component,lang)}`:''}{d.hostname?` · ${d.hostname}`:''}<div className="agent-sub"><Pill state={d.status} label={discrepancyStatusLabel(d.status,lang)}/>{d.asset_name?` · ${d.asset_name}`:''}</div></div>
+      <div><strong>{discrepancyKindLabel(d.kind,lang)}</strong>{d.component?` · ${componentLabel(d.component,lang)}`:''}{d.hostname?` · ${d.hostname}`:''}{discrepancyNote(d,lang)&&<div className="agent-sub" data-discrepancy-note={d.id}>{discrepancyNote(d,lang)}</div>}<div className="agent-sub"><Pill state={d.status} label={discrepancyStatusLabel(d.status,lang)}/>{d.asset_name?` · ${d.asset_name}`:''}</div></div>
       {admin&&<div className="agent-row-actions">{d.status==='open'&&<><button type="button" data-discrepancy-action="acknowledge" data-discrepancy-id={d.id} onClick={()=>void resolveDisc(d,'acknowledge')}>{t.acknowledge}</button><button type="button" data-discrepancy-action="ignore" data-discrepancy-id={d.id} onClick={()=>void resolveDisc(d,'ignore')}>{t.discIgnore}</button></>}{d.status!=='open'&&<button type="button" data-discrepancy-action="open" data-discrepancy-id={d.id} onClick={()=>void resolveDisc(d,'open')}>{t.reopen}</button>}</div>}
      </div>})}</div>}
    </section>

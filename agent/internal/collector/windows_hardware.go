@@ -14,21 +14,39 @@ import (
 
 var windowsPCIPattern = regexp.MustCompile(`(?i)VEN_([0-9a-f]{4})&DEV_([0-9a-f]{4})`)
 
+func windowsDiskSerialKey(object map[string]any) string {
+	serial := cleanText(windowsText(object, "SerialNumber"), 128)
+	if serial == nil {
+		return ""
+	}
+	return strings.ToUpper(strings.TrimSpace(*serial))
+}
+
 func (collector Collector) collectWindowsHardware(ctx context.Context, source platformSource, now time.Time, snapshot *protocol.Snapshot, diags *diagnostics) {
 	if objects, ok := collector.windowsWMI(ctx, source, "disks", diags); ok {
 		physicalObjects, _ := collector.windowsWMI(ctx, source, "physical_disks", diags)
+		// Match Win32_DiskDrive to MSFT_PhysicalDisk only by a non-placeholder
+		// serial that is unique on both sides. Model, size and WMI list order are
+		// not identity: assigning another disk's serial/model on ambiguity would
+		// corrupt inventory. Missing/ambiguous IDs keep only Win32_DiskDrive data.
 		physicalBySerial := map[string]map[string]any{}
-		physicalByModel := map[string]map[string]any{}
+		physicalSerialCounts := map[string]int{}
 		for _, physical := range physicalObjects {
-			if serial := strings.ToUpper(cleanWindowsText(windowsText(physical, "SerialNumber"))); serial != "" {
-				physicalBySerial[serial] = physical
+			if serial := windowsDiskSerialKey(physical); serial != "" {
+				physicalSerialCounts[serial]++
+				if physicalSerialCounts[serial] == 1 {
+					physicalBySerial[serial] = physical
+				}
 			}
-			if model := strings.ToLower(cleanWindowsText(windowsText(physical, "FriendlyName"))); model != "" {
-				physicalByModel[model] = physical
+		}
+		diskSerialCounts := map[string]int{}
+		for _, object := range objects {
+			if serial := windowsDiskSerialKey(object); serial != "" {
+				diskSerialCounts[serial]++
 			}
 		}
 		disks := []protocol.Disk{}
-		for index, object := range objects {
+		for _, object := range objects {
 			if len(disks) >= 256 {
 				break
 			}
@@ -53,16 +71,9 @@ func (collector Collector) collectWindowsHardware(ctx context.Context, source pl
 				}
 			}
 			var physical map[string]any
-			if serial := strings.ToUpper(cleanWindowsText(windowsText(object, "SerialNumber"))); serial != "" {
+			if serial := windowsDiskSerialKey(object); serial != "" &&
+				diskSerialCounts[serial] == 1 && physicalSerialCounts[serial] == 1 {
 				physical = physicalBySerial[serial]
-			}
-			if physical == nil {
-				if model := strings.ToLower(cleanWindowsText(windowsText(object, "Model"))); model != "" {
-					physical = physicalByModel[model]
-				}
-			}
-			if physical == nil && len(physicalObjects) == len(objects) && index < len(physicalObjects) {
-				physical = physicalObjects[index]
 			}
 			if physical != nil {
 				if disk.Model == nil {

@@ -218,11 +218,15 @@ func collectLinuxGPUs(source platformSource) (*[]protocol.GPU, bool) {
 		if pciID == "" && vendorHex != "" && deviceHex != "" {
 			pciID = vendorHex + ":" + deviceHex
 		}
-		lookupKey := pciID
-		if lookupKey == "" && vendorHex != "" && deviceHex != "" {
-			lookupKey = vendorHex + ":" + deviceHex
+		// Deduplicate DRM device nodes by physical PCI bus/device/function.
+		// Vendor/device IDs are shared by identical GPUs and must not collapse
+		// two cards installed in different PCI slots. Repeated DRM nodes for the
+		// same physical GPU (same BDF) still deduplicate.
+		dedupeKey := pciBDFForDRM(source, name)
+		if dedupeKey == "" {
+			dedupeKey = "drm:" + strings.ToLower(name)
 		}
-		if seen[lookupKey] && lookupKey != "" {
+		if seen[dedupeKey] {
 			continue
 		}
 		pciVendor, pciDevice, _ := lookupPCIName(source, pciID)
@@ -237,9 +241,7 @@ func collectLinuxGPUs(source platformSource) (*[]protocol.GPU, bool) {
 		if pciID == "" && vendorName == nil && model == nil {
 			continue
 		}
-		if lookupKey != "" {
-			seen[lookupKey] = true
-		}
+		seen[dedupeKey] = true
 		gpu := protocol.GPU{Model: model, PCIID: cleanShort(pciID), SerialNumber: cleanShort(uevent["SERIAL"]), VBIOSVersion: cleanShort(uevent["VBIOS_VERSION"])}
 		if vendorName != nil {
 			gpu.Vendor = cleanShort(*vendorName)
@@ -247,6 +249,43 @@ func collectLinuxGPUs(source platformSource) (*[]protocol.GPU, bool) {
 		gpus = append(gpus, gpu)
 	}
 	return &gpus, true
+}
+
+var linuxPCIAddressPattern = regexp.MustCompile(`^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$`)
+
+func normalizePCIAddress(raw string) string {
+	value := strings.ToLower(strings.TrimSpace(raw))
+	if linuxPCIAddressPattern.MatchString(value) {
+		return value
+	}
+	return ""
+}
+
+func pciAddressFromPath(raw string) string {
+	for _, part := range strings.Split(strings.ReplaceAll(raw, "\\", "/"), "/") {
+		if address := normalizePCIAddress(part); address != "" {
+			return address
+		}
+	}
+	return ""
+}
+
+// pciBDFForDRM returns the physical PCI address of a DRM card from the PCI
+// uevent (PCI_SLOT_NAME) or, when unavailable, from the device symlink target.
+// The kernel exposes PCI_SLOT_NAME in /sys/class/drm/cardN/device/uevent and
+// resolves /sys/class/drm/cardN/device to the PCI device directory.
+func pciBDFForDRM(source platformSource, card string) string {
+	base := "/sys/class/drm/" + card + "/device"
+	uevent := parseUevent(readSourceText(source, base+"/uevent"))
+	if address := normalizePCIAddress(uevent["PCI_SLOT_NAME"]); address != "" {
+		return address
+	}
+	if target, err := source.readlink(base); err == nil {
+		if address := pciAddressFromPath(target); address != "" {
+			return address
+		}
+	}
+	return ""
 }
 
 // lookupPCIName resolves a PCI vendor/device pair using the standard pci.ids

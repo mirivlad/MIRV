@@ -3,7 +3,7 @@ import type {Lang} from './i18n';
 import {errCode,errText,fmtDate,fmtBytes,isWriter,newKey,orgById,Pill} from './agentCommon';
 import type {Api,Org} from './agentCommon';
 import {AgentAdoptionForm} from './AgentAdoptionForm';
-import {accountingLabel,componentLabel,componentSubtitle,componentTitle,discrepancyKindLabel,discrepancyStatusLabel,matchStateLabel,operationLabel,peripheralLabel,suggestionStatusLabel,sourceLabel} from './agentDiscoveredCommon';
+import {accountingLabel,componentLabel,componentSubtitle,componentTitle,discrepancyKindLabel,discrepancyNote,discrepancyStatusLabel,matchStateLabel,operationLabel,peripheralLabel,suggestionStatusLabel,sourceLabel} from './agentDiscoveredCommon';
 import type {Component,Detail,Disc,InvSugg,Sugg} from './agentDiscoveredCommon';
 
 const labels={
@@ -172,6 +172,7 @@ export function AgentSystemDetail({api,orgs,lang,detail,loading,error,onRetry,on
     {(detail.context_discrepancies||[]).length===0?<p className="muted">{t.noDiscrepancies}</p>:<div className="agent-list">
      {(detail.context_discrepancies||[]).map(d=><div className="agent-list-item" key={d.id} data-discrepancy-id={d.id}>
       <div><strong>{discrepancyKindLabel(d.kind,lang)}</strong> {d.component?`· ${componentLabel(d.component,lang)}`:d.hostname?`· ${d.hostname}`:''}
+       {discrepancyNote(d,lang)&&<div className="agent-sub" data-discrepancy-note={d.id}>{discrepancyNote(d,lang)}</div>}
        <div className="agent-sub"><Pill state={d.status} label={discrepancyStatusLabel(d.status,lang)}/> {fmtDate(d.created_at,lang)}</div></div>
       {writer&&<div className="agent-row-actions">
        {d.status==='open'&&<><button type="button" disabled={busy} onClick={()=>void resolveDisc(d,'acknowledge')}>{t.resolveAck}</button><button type="button" disabled={busy} onClick={()=>void resolveDisc(d,'ignore')}>{t.resolveIgnore}</button></>}

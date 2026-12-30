@@ -74,6 +74,29 @@ export function discrepancyStatusLabel(status:string,lang:Lang):string{
  const m:Record<string,[string,string]>={open:['Открыто','Open'],acknowledged:['Принято к сведению','Acknowledged'],ignored:['Игнорируется','Ignored']};
  return m[status]?.[lang==='ru'?0:1]||status;
 }
+
+export function discrepancyNote(d:Disc,lang:Lang):string{
+ if(d.details?.reason!=='peripheral_link_review')return '';
+ const ru=lang==='ru';
+ const issue=String(d.details.issue||'');
+ const issues:Record<string,[string,string]>={
+  organization_or_target_missing:['карточка недоступна или относится к другой организации','the card is missing or belongs to another organization'],
+  invalid_target_type:['неподходящий тип карточки','the card has an incompatible type'],
+  target_identifier_conflict:['конфликт идентификаторов карточки','the card has an identifier conflict'],
+  type_incompatible:['тип периферии не совпадает','the peripheral type does not match'],
+  manufacturer_incompatible:['производитель не совпадает','the manufacturer does not match'],
+  strong_identifier_conflict:['сильный идентификатор не совпадает','the strong identifier conflicts'],
+  strong_identifier_unverified:['сильный идентификатор не подтверждён','the strong identifier is not confirmed'],
+  weak_identity_unverified:['слабая идентификация не подтверждена','the weak identity is not confirmed']
+ };
+ const reason=issues[issue]?.[ru?0:1]||(ru?'связь требует ручной проверки':'the link requires manual review');
+ const observed=String(d.details.observed_serial||''),target=String(d.details.target_serial||'');
+ const serials=observed||target?(ru?` (наблюдение: ${observed||'—'}, карточка: ${target||'—'})`:` (observed: ${observed||'—'}, card: ${target||'—'})`):'';
+ return ru
+  ?`Ранее созданная связь периферии требует проверки: ${reason}${serials}. Карточка и связь автоматически не изменены; примите расхождение к сведению или исправьте вручную.`
+  :`A previously created peripheral link needs review: ${reason}${serials}. The card and link were not changed automatically; acknowledge the discrepancy or resolve it manually.`;
+}
+
 export function factText(facts:Record<string,unknown>,keys:string|string[]):string{
  const list=Array.isArray(keys)?keys:[keys];
  for(const key of list){const v=facts[key];if(typeof v==='string'&&v.trim())return v.trim();if(typeof v==='number'&&Number.isFinite(v))return String(v)}

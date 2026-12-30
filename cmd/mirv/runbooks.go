@@ -57,6 +57,12 @@ func kbError(w http.ResponseWriter, err error) {
 		case "M0038":
 			failure(w, 429, "rate_limited")
 			return
+		case "M0042":
+			failure(w, 401, "invalid_enrollment_challenge")
+			return
+		case "M0043":
+			failure(w, 400, "organization_required")
+			return
 		case "M0015":
 			failure(w, 410, "request_unavailable")
 			return

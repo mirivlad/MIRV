@@ -110,6 +110,7 @@ jobs:
           MIRV_EXPECT_AGENT_MANIFEST: ${{ github.workspace }}/.work/release/agent/manifest.json
         run: |
           MIRV_COMMIT="$RELEASE_SHA" MIRV_FIREFOX_SMOKE=1 MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" MIRV_EXPECT_VERSION="$TAG" ./tests/compose-smoke.sh
+          MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" MIRV_EXPECT_VERSION="$TAG" ./tests/agent-install-packages-smoke.sh
           MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/vault-web-smoke.sh
           MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/vault-managed-smoke.sh
           MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/org-upgrade-smoke.sh
@@ -120,6 +121,7 @@ jobs:
           MIRV_UPGRADE_FROM=v0.3.0 MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/org-upgrade-smoke.sh
           MIRV_UPGRADE_FROM=v0.4.0-rc.2 MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/org-upgrade-smoke.sh
           MIRV_UPGRADE_FROM=v0.5.0 MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/org-upgrade-smoke.sh
+          MIRV_UPGRADE_FROM=v0.5.1 MIRV_TEST_IMAGE="$IMAGE_REPO:$TAG" ./tests/org-upgrade-smoke.sh
       - name: Publish image
         if: inputs.operation == 'publish'
         env:

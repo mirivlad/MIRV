@@ -39,6 +39,11 @@ esac
 mkdir -p "$output"
 work=$(mktemp -d "${TMPDIR:-/tmp}/mirv-agent-packages.XXXXXX")
 trap 'rm -rf "$work"' EXIT HUP INT TERM
+placeholder="$work/embedded-bootstrap.json"
+marker='MIRV-BOOTSTRAP-PLACEHOLDER-V1'
+{ printf '%s' "$marker"; dd if=/dev/zero bs=1 count=$((768-${#marker})) 2>/dev/null | tr '\0' ' '; } > "$placeholder"
+[ "$(wc -c < "$placeholder" | tr -d ' ')" = 768 ] || { echo "invalid bootstrap placeholder size" >&2; exit 1; }
+chmod 0600 "$placeholder"
 
 write_scripts() {
   dir=$1
@@ -50,9 +55,12 @@ AGENT=/opt/mirv-agent/mirv-agent
 [ -x "$AGENT" ] || exit 0
 if [ -f /etc/mirv-agent/bootstrap.json ]; then
   "$AGENT" install --bootstrap /etc/mirv-agent/bootstrap.json
+elif [ -f /etc/mirv-agent/embedded-bootstrap.json ] && ! grep -q '^MIRV-BOOTSTRAP-PLACEHOLDER-V1' /etc/mirv-agent/embedded-bootstrap.json; then
+  "$AGENT" install --bootstrap /etc/mirv-agent/embedded-bootstrap.json
 else
   "$AGENT" install
 fi
+rm -f /etc/mirv-agent/embedded-bootstrap.json
 SCRIPT
   cat > "$dir/prerm" <<'SCRIPT'
 #!/bin/sh
@@ -91,8 +99,9 @@ build_deb() {
   binary=$2
   deb_arch=$3
   root="$work/deb-$deb_arch"
-  mkdir -p "$root/DEBIAN" "$root/opt/mirv-agent"
+  mkdir -p "$root/DEBIAN" "$root/opt/mirv-agent" "$root/etc/mirv-agent"
   install -m 0755 "$binary" "$root/opt/mirv-agent/mirv-agent"
+  install -m 0600 "$placeholder" "$root/etc/mirv-agent/embedded-bootstrap.json"
   write_scripts "$root/DEBIAN"
   cat > "$root/DEBIAN/control" <<EOF
 Package: mirv-agent
@@ -107,7 +116,7 @@ Description: MIRV Agent - outbound inventory agent
 EOF
   out="$output/mirv-agent_${version}_${deb_arch}.deb"
   if command -v dpkg-deb >/dev/null 2>&1; then
-    dpkg-deb --build --root-owner-group "$root" "$out" >/dev/null
+    dpkg-deb -Zgzip --build --root-owner-group "$root" "$out" >/dev/null
   else
     echo "dpkg-deb is required to build DEB packages" >&2
     exit 1
@@ -130,8 +139,9 @@ build_rpm() {
       ;;
   esac
   top="$work/rpm-$rpm_arch"
-  mkdir -p "$top/BUILD" "$top/RPMS" "$top/SOURCES" "$top/SPECS" "$top/SRPMS" "$top/root/opt/mirv-agent"
+  mkdir -p "$top/BUILD" "$top/RPMS" "$top/SOURCES" "$top/SPECS" "$top/SRPMS" "$top/root/opt/mirv-agent" "$top/root/etc/mirv-agent"
   install -m 0755 "$binary" "$top/root/opt/mirv-agent/mirv-agent"
+  install -m 0600 "$placeholder" "$top/root/etc/mirv-agent/embedded-bootstrap.json"
   write_scripts "$top/scripts"
   cat > "$top/SPECS/mirv-agent.spec" <<EOF
 Name: mirv-agent
@@ -150,16 +160,20 @@ Independent MIRV inventory agent with no inbound listeners.
 %build
 
 %install
-mkdir -p %{buildroot}/opt/mirv-agent
+mkdir -p %{buildroot}/opt/mirv-agent %{buildroot}/etc/mirv-agent
 install -m 0755 $top/root/opt/mirv-agent/mirv-agent %{buildroot}/opt/mirv-agent/mirv-agent
+install -m 0600 $top/root/etc/mirv-agent/embedded-bootstrap.json %{buildroot}/etc/mirv-agent/embedded-bootstrap.json
 
 %post
 if [ -x /opt/mirv-agent/mirv-agent ]; then
   if [ -f /etc/mirv-agent/bootstrap.json ]; then
     /opt/mirv-agent/mirv-agent install --bootstrap /etc/mirv-agent/bootstrap.json
+  elif [ -f /etc/mirv-agent/embedded-bootstrap.json ] && ! grep -q '^MIRV-BOOTSTRAP-PLACEHOLDER-V1' /etc/mirv-agent/embedded-bootstrap.json; then
+    /opt/mirv-agent/mirv-agent install --bootstrap /etc/mirv-agent/embedded-bootstrap.json
   else
     /opt/mirv-agent/mirv-agent install
   fi
+  rm -f /etc/mirv-agent/embedded-bootstrap.json
 fi
 
 %preun
@@ -190,12 +204,13 @@ fi
 
 %files
 /opt/mirv-agent/mirv-agent
+/etc/mirv-agent/embedded-bootstrap.json
 EOF
   if ! command -v rpmbuild >/dev/null 2>&1; then
     echo "rpmbuild is required to build RPM packages" >&2
     exit 1
   fi
-  rpmbuild --target "$rpm_arch" --define "_topdir $top" --define "__os_install_post %{nil}" --define "__strip /bin/true" \
+  rpmbuild --target "$rpm_arch" --define "_topdir $top" --define "_binary_payload w9.gzdio" --define "__os_install_post %{nil}" --define "__strip /bin/true" \
     -bb "$top/SPECS/mirv-agent.spec" >/dev/null 2>&1 || {
       echo "rpmbuild failed for $rpm_arch" >&2
       exit 1

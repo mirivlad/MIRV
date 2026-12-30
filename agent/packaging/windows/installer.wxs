@@ -11,9 +11,10 @@
     <Property Id="DEPARTMENT" />
     <Property Id="LOCATION" />
     <Property Id="BOOTSTRAP" />
+    <Property Id="EMBEDDED_BOOTSTRAP" Value="$(var.EmbeddedBootstrap)" />
     <Property Id="REVOKE" />
     <Property Id="CREDENTIALS" />
-    <Property Id="MsiHiddenProperties" Value="KEY;BOOTSTRAP;CREDENTIALS;REVOKE;CustomActionData;InstallAgentBootstrap;InstallAgentProperties;SetInstallAgentBootstrap;SetInstallAgentProperties" />
+    <Property Id="MsiHiddenProperties" Value="KEY;BOOTSTRAP;EMBEDDED_BOOTSTRAP;CREDENTIALS;REVOKE;CustomActionData;InstallAgentBootstrap;InstallAgentProperties;InstallAgentEmbedded;SetInstallAgentBootstrap;SetInstallAgentProperties;SetInstallAgentEmbedded" />
 
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="ProgramFiles64Folder">
@@ -44,6 +45,11 @@
     <CustomAction Id="InstallAgentProperties" FileKey="mirvAgentExe"
       ExeCommand="[CustomActionData]"
       Execute="deferred" Return="check" Impersonate="no" />
+    <CustomAction Id="SetInstallAgentEmbedded" Property="InstallAgentEmbedded"
+      Value="install --bootstrap-base64 &quot;[EMBEDDED_BOOTSTRAP]&quot;" />
+    <CustomAction Id="InstallAgentEmbedded" FileKey="mirvAgentExe"
+      ExeCommand="[CustomActionData]"
+      Execute="deferred" Return="check" Impersonate="no" />
     <CustomAction Id="InstallAgentExisting" FileKey="mirvAgentExe"
       ExeCommand="install"
       Execute="deferred" Return="check" Impersonate="no" />
@@ -59,10 +65,12 @@
       <Custom Action="UninstallAgentRevoke" Sequence="3400">REMOVE~="ALL" AND (REVOKE="1" OR CREDENTIALS="revoke")</Custom>
       <Custom Action="UninstallAgentPreserve" Sequence="3401">REMOVE~="ALL" AND NOT (REVOKE="1" OR CREDENTIALS="revoke")</Custom>
       <Custom Action="SetInstallAgentBootstrap" Sequence="4098">BOOTSTRAP AND (NOT Installed OR REINSTALL)</Custom>
-      <Custom Action="SetInstallAgentProperties" Sequence="4099">NOT BOOTSTRAP AND URL AND KEY AND (NOT Installed OR REINSTALL)</Custom>
-      <Custom Action="InstallAgentBootstrap" Sequence="4100">BOOTSTRAP AND (NOT Installed OR REINSTALL)</Custom>
+      <Custom Action="InstallAgentBootstrap" Sequence="4099">BOOTSTRAP AND (NOT Installed OR REINSTALL)</Custom>
+      <Custom Action="SetInstallAgentProperties" Sequence="4100">NOT BOOTSTRAP AND URL AND KEY AND (NOT Installed OR REINSTALL)</Custom>
       <Custom Action="InstallAgentProperties" Sequence="4101">NOT BOOTSTRAP AND URL AND KEY AND (NOT Installed OR REINSTALL)</Custom>
-      <Custom Action="InstallAgentExisting" Sequence="4102">NOT BOOTSTRAP AND NOT (URL AND KEY) AND (NOT Installed OR REINSTALL)</Custom>
+      <Custom Action="SetInstallAgentEmbedded" Sequence="4102">NOT BOOTSTRAP AND NOT (URL AND KEY) AND NOT Installed AND EMBEDDED_BOOTSTRAP</Custom>
+      <Custom Action="InstallAgentEmbedded" Sequence="4103">NOT BOOTSTRAP AND NOT (URL AND KEY) AND NOT Installed AND EMBEDDED_BOOTSTRAP</Custom>
+      <Custom Action="InstallAgentExisting" Sequence="4104">NOT BOOTSTRAP AND NOT (URL AND KEY) AND (Installed OR NOT EMBEDDED_BOOTSTRAP) AND (NOT Installed OR REINSTALL)</Custom>
     </InstallExecuteSequence>
   </Product>
 </Wix>

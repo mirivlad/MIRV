@@ -1,7 +1,7 @@
 import {chromium,firefox} from 'playwright';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {randomUUID} from 'node:crypto';
+import {generateKeyPairSync,randomUUID,sign} from 'node:crypto';
 import {resolve} from 'node:path';
 
 const engine=process.env.MIRV_AGENT_ENGINE||'chromium';
@@ -61,6 +61,7 @@ try{
  // Create two isolated organizations for local filter and role checks.
  const orgA=(await req('/organizations',{name:orgAName,request_key:randomUUID()})).id;
  const orgB=(await req('/organizations',{name:orgBName,request_key:randomUUID()})).id;
+ const orgC=(await req('/organizations',{name:'UI Agent C '+slug,request_key:randomUUID()})).id;
  const viewerAccount=await req('/accounts',{username:viewerName,display_name:'UI Viewer '+suffix,password,request_key:randomUUID()});
  await req('/organizations/'+orgA+'/members',{username:viewerName,role:'viewer',expected:'none'});
  await p.reload();await p.locator('#logout').waitFor();
@@ -131,10 +132,31 @@ try{
  assert.equal(up2.status,'accepted');assert.equal(up2.changed,true);
  assert.equal(up3.status,'accepted');assert.equal(up3.changed,false,'unchanged snapshot not stored');
 
- // Install screen reuses the one-time key in generated commands and tabs.
+ // Install screen shows ready package download links and extra shell/PowerShell commands.
  await p.locator('#agent-key-goto-install').click();
  await p.locator('main h1').filter({hasText:'Установка'}).waitFor();
- for(const tab of ['shell','deb','rpm','exe','msi','powershell']){
+ await p.locator('#agent-install-extra').waitFor();
+ assert.equal(await p.locator('main').getByText('manifest.json').count(),0);
+ assert.equal(await p.locator('main').getByText('SHA-256').count(),0);
+ assert.equal(await p.locator('#agent-install-extra').count(),1);
+ const pendingDownloads=p.locator('#agent-install-pending [data-install-download]');
+ const downloadCount=await pendingDownloads.count();
+ if(downloadCount){
+  assert.equal(downloadCount,7,'keyless package links for all platforms');
+  assert.equal(await p.locator('#agent-install-auto button[data-install-download]').count(),7);
+  for(const link of await pendingDownloads.all()){
+   const href=await link.getAttribute('href');
+   assert.ok(href&&href.includes('/api/v1/mirv-agent/install-packages/')&&!href.includes(keySecret)&&!href.includes('?'));
+  }
+  const dlPromise=p.waitForEvent('download');
+  await p.locator('#agent-install-auto [data-install-download="linux-deb-amd64"]').click();
+  const dl=await dlPromise;
+  assert.ok(dl.suggestedFilename().includes('linux-deb-amd64-auto.deb'));
+  assert.ok(!dl.suggestedFilename().includes(keySecret));
+ } else {
+  assert.ok((await p.locator('main').innerText()).includes('Пакеты ещё не опубликованы'));
+ }
+ for(const tab of ['shell','powershell']){
   await p.locator('#agent-install-tab-'+tab).click();
   assert.equal(await p.locator('#agent-install-tab-'+tab).getAttribute('aria-selected'),'true');
   const cmd=await p.locator('#agent-install-command').innerText();
@@ -162,40 +184,193 @@ try{
  await p.locator('#agent-key-notice').filter({hasText:'Ключ отозван'}).waitFor();
  await keyRow.filter({hasText:'Отозван'}).waitFor();
 
+ // Existing active key can be entered again after reload and used for auto packages.
+ const installOrigin=process.env.MIRV_PUBLIC_ORIGIN||new URL(base).origin;
+ const reusableKey=await req('/agents/registration-keys',{scope:'org',org_id:orgA,label:'UI existing '+slug,binding:{},request_key:randomUUID()});
+ const reusableSecret=reusableKey.secret;
+ let instanceSecret='';
+ if(!downloadCount){
+  const mockVariants=[['linux-deb-amd64','linux','amd64','deb'],['linux-deb-arm64','linux','arm64','deb'],['linux-rpm-amd64','linux','amd64','rpm'],['linux-rpm-arm64','linux','arm64','rpm'],['windows-exe','windows','amd64','exe'],['windows-msi-modern','windows','amd64','msi'],['windows-msi-legacy','windows','amd64','msi']];
+  const mockOptions={server_url:installOrigin,version:'0.5.2',downloads:mockVariants.map(([id,os,arch,format])=>({id,os,arch,format,available:true,version:'0.5.2',href:'/api/v1/mirv-agent/install-packages/'+id}))};
+  await p.route('**/api/v1/mirv-agent/install-options',route=>route.fulfill({status:200,contentType:'application/json',headers:{'Cache-Control':'no-store'},body:JSON.stringify(mockOptions)}));
+  await p.route('**/api/v1/agents/install-packages',async route=>{
+   const body=JSON.parse(route.request().postData()||'{}');
+   const key=String(body.key||''),org=String(body.org_id||'');
+   const fail=(status,code)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify({error:code})});
+   if(key===reusableSecret){if(org&&org!==orgA)return fail(400,'invalid_input');return route.fulfill({status:200,headers:{'Content-Type':'application/octet-stream','Cache-Control':'no-store','Content-Disposition':'attachment; filename="mirv-agent-0.5.2-linux-deb-amd64-auto.deb"'},body:Buffer.from('mock package')});}
+   else if(key===instanceSecret){if(!org)return fail(400,'organization_required');return route.fulfill({status:200,headers:{'Content-Type':'application/octet-stream','Cache-Control':'no-store','Content-Disposition':'attachment; filename="mirv-agent-0.5.2-linux-deb-amd64-auto.deb"'},body:Buffer.from('mock package')});}
+   return fail(401,'invalid_registration_key');
+  });
+ }
+ await nav(p,'nav-agent-install');
+ await p.locator('main h1').filter({hasText:'Установка'}).waitFor();
+ await p.locator('#agent-install-extra').waitFor();
+ const existingInput=p.locator('#agent-install-existing-key');
+ await existingInput.waitFor();
+ assert.equal(await existingInput.getAttribute('type'),'password');
+ assert.equal(await existingInput.inputValue(),'');
+ await existingInput.fill(reusableSecret);
+ await p.reload();
+ await p.locator('main h1').filter({hasText:'Установка'}).waitFor();
+ await p.locator('#agent-install-extra').waitFor();
+ await p.locator('#agent-install-existing-key').waitFor();
+ assert.equal(await p.locator('#agent-install-existing-key').inputValue(),'','key not retained after reload');
+ assert.ok(!p.url().includes(reusableSecret),'key never placed in URL');
+ const stored=await p.evaluate(()=>JSON.stringify(localStorage)+JSON.stringify(sessionStorage));
+ assert.ok(!stored.includes(reusableSecret),'key not stored in browser storage');
+ await p.locator('#agent-install-existing-key').fill(reusableSecret);
+ let autoDlPromise=p.waitForEvent('download');
+ await p.locator('#agent-install-auto [data-install-download="linux-deb-amd64"]').click();
+ let autoDl=await autoDlPromise;
+ assert.ok(autoDl.suggestedFilename().includes('linux-deb-amd64-auto.deb'));
+ assert.ok(!autoDl.suggestedFilename().includes(reusableSecret));
+ assert.ok(!(await p.locator('main').innerText()).includes(reusableSecret),'secret not rendered as text');
+ // Organization mismatch uses the existing POST validation and stays an error.
+ await p.locator('#agent-install-existing-org').selectOption(orgB);
+ await p.locator('#agent-install-auto [data-install-download="linux-deb-amd64"]').click();
+ await p.locator('#agent-install-download-error').filter({hasText:'Проверьте введённые данные'}).waitFor();
+ await p.locator('#agent-install-existing-org').selectOption('');
+ // Invalid, revoked and exhausted keys are rejected without leaking the secret.
+ await p.locator('#agent-install-existing-key').fill('mirvk_'+'A'.repeat(43));
+ await p.locator('#agent-install-auto [data-install-download="linux-deb-amd64"]').click();
+ await p.locator('#agent-install-download-error').filter({hasText:'Ключ регистрации недействителен'}).waitFor();
+ const revokedKey=await req('/agents/registration-keys',{scope:'org',org_id:orgA,label:'UI revoked install '+slug,binding:{},request_key:randomUUID()});
+ await req('/agents/registration-keys/'+revokedKey.id+'/revoke',{request_key:randomUUID()});
+ await p.locator('#agent-install-existing-key').fill(revokedKey.secret);
+ await p.locator('#agent-install-auto [data-install-download="linux-deb-amd64"]').click();
+ await p.locator('#agent-install-download-error').filter({hasText:'Ключ регистрации недействителен'}).waitFor();
+ const exhaustedKey=await req('/agents/registration-keys',{scope:'org',org_id:orgC,label:'UI exhausted install '+slug,binding:{},max_uses:1,request_key:randomUUID()});
+ await nodeAgent('/enroll','POST',null,{schema_version:1,registration_key:exhaustedKey.secret,binding:{org_id:orgC},hostname:'exhaust-'+slug,os:'linux',arch:'amd64',agent_version:'1.0.0',capabilities:['snapshot_v1','self_update_v1'],nonce:randomUUID().replaceAll('-','')},201);
+ await p.locator('#agent-install-existing-key').fill(exhaustedKey.secret);
+ await p.locator('#agent-install-auto [data-install-download="linux-deb-amd64"]').click();
+ await p.locator('#agent-install-download-error').filter({hasText:'Ключ регистрации недействителен'}).waitFor();
+ // Unbound instance key requires an explicit organization selection.
+ const instanceKey=await req('/agents/registration-keys',{scope:'instance',label:'UI instance install '+slug,binding:{},request_key:randomUUID()});
+ instanceSecret=instanceKey.secret;
+ await p.locator('#agent-install-existing-key').fill(instanceKey.secret);
+ await p.locator('#agent-install-existing-org').selectOption('');
+ await p.locator('#agent-install-auto [data-install-download="linux-deb-amd64"]').click();
+ await p.locator('#agent-install-download-error').filter({hasText:'Для ключа экземпляра выберите организацию'}).waitFor();
+ await p.locator('#agent-install-existing-org').selectOption(orgB);
+ autoDlPromise=p.waitForEvent('download');
+ await p.locator('#agent-install-auto [data-install-download="linux-deb-amd64"]').click();
+ autoDl=await autoDlPromise;
+ assert.ok(autoDl.suggestedFilename().includes('linux-deb-amd64-auto.deb'));
+ for(let i=errors.length-1;i>=0;i--)if(errors[i].includes('status of 400 (Bad Request)'))errors.splice(i,1);
+ if(!downloadCount){await p.unroute('**/api/v1/mirv-agent/install-options');await p.unroute('**/api/v1/agents/install-packages');}
+
+ // Keyless enrollments appear in the pending approval queue and are approved/rejected from UI.
+ const origin=process.env.MIRV_PUBLIC_ORIGIN||new URL(base).origin;
+ const signKeyless=(challenge,nonce,host,version,publicText,capabilities)=>{
+  const fields=[origin,challenge,nonce,host,'linux','amd64',version,publicText];
+  let message='mirv-agent-enroll-v2|';
+  for(const value of fields)message+=Buffer.byteLength(value,'utf8')+':'+value+'|';
+  message+=capabilities.length+'|';
+  for(const capability of capabilities)message+=Buffer.byteLength(capability,'utf8')+':'+capability+'|';
+  return Buffer.from(message,'utf8');
+ };
+ const makeKeyless=async host=>{
+  const {publicKey,privateKey}=generateKeyPairSync('ed25519');
+  const pub=publicKey.export({type:'spki',format:'der'}).subarray(-32);
+  const publicText=pub.toString('base64url');
+  const capabilities=['snapshot_v1','offline_collect','self_update_v1'];
+  const challengeRes=await nodeAgent('/enroll/challenge','POST',null,{schema_version:1,identity:{algorithm:'ed25519',public_key:publicText}},200);
+  const challenge=challengeRes.challenge;
+  assert.ok(typeof challenge==='string'&&challenge.length>0,'server challenge issued');
+  const nonce='nonce'+randomUUID().replaceAll('-','');
+  const signatureText=sign(null,signKeyless(challenge,nonce,host,'1.0.0',publicText,capabilities),privateKey).toString('base64url');
+  return {schema_version:1,binding:{org_id:null,department_id:null,location_id:null},hostname:host,os:'linux',arch:'amd64',agent_version:'1.0.0',
+   capabilities,nonce,challenge,identity:{algorithm:'ed25519',public_key:publicText,signature:signatureText}};
+ };
+ const keylessHost='keyless-'+slug,rejectHost='reject-'+slug;
+ await nodeAgent('/enroll','POST',null,await makeKeyless(keylessHost),202);
+ await nodeAgent('/enroll','POST',null,await makeKeyless(rejectHost),202);
+ const enrollments=await req('/agents/enrollments?offset=0');
+ const keylessPending=enrollments.find(e=>e.hostname===keylessHost);
+ const rejectPending=enrollments.find(e=>e.hostname===rejectHost);
+ assert.ok(keylessPending&&rejectPending,'keyless pending registrations visible');
  // Agents list: local org filter defaults to all accessible orgs, search/status filters, no global selector.
  await nav(p,'nav-agents');
  await p.locator('main h1').filter({hasText:'Агенты'}).waitFor();
  await p.locator('#agent-f-status').waitFor();
+ await p.locator('#agent-pending').waitFor();
+ await p.locator(`[data-pending-id="${keylessPending.id}"] select`).selectOption(orgC);
+ await p.locator(`[data-approve-enrollment="${keylessPending.id}"]`).click();
+ await p.locator('#agent-pending .notice').filter({hasText:'Агент одобрен'}).waitFor();
+ await p.locator(`[data-pending-id="${keylessPending.id}"]`).waitFor({state:'detached'});
+ await p.locator(`[data-pending-id="${rejectPending.id}"] [data-reject-enrollment]`).click();
+ await p.locator('dialog[open]').waitFor();
+ await p.locator('dialog[open] button[type=submit]').click();
+ await p.locator('#agent-pending .notice').filter({hasText:'Регистрация отклонена'}).waitFor();
+ await p.locator(`[data-pending-id="${rejectPending.id}"]`).waitFor({state:'detached'});
+ // Pending queue pagination is independent from the registered agents list.
+ await p.waitForFunction(()=>{const b=document.querySelector('#agent-pending-next');return !b||!b.disabled||document.querySelectorAll('#agent-pending tbody tr').length===0});
+ if(await p.locator('#agent-pending-next').count()&&await p.locator('#agent-pending-next').isEnabled()){
+  const page2=await req('/agents/enrollments?offset=100');
+  const page2Paged=page2.filter(e=>e.hostname?.startsWith('paged-pending-'));
+  assert.ok(page2Paged.length>0,'page 2 contains seeded pending rows');
+  await p.locator('#agent-pending-next').click();
+  const page2Ids=new Set(page2.map(e=>e.id));
+  await p.waitForFunction(ids=>{
+   const rows=Array.from(document.querySelectorAll('#agent-pending tbody tr'));
+   return rows.length>0&&rows.length<=ids.length&&rows.every(r=>ids.includes(r.getAttribute('data-pending-id')));
+  },[...page2Ids]);
+  const pagedId=page2Paged[0].id;
+  const pagedRow=p.locator(`#agent-pending tbody tr[data-pending-id="${pagedId}"]`);
+  await pagedRow.locator('select').selectOption(orgC);
+  await pagedRow.locator(`[data-approve-enrollment="${pagedId}"]`).click();
+  await p.locator('#agent-pending .notice').filter({hasText:'Агент одобрен'}).waitFor();
+  await p.waitForFunction(id=>!document.querySelector(`[data-pending-id="${id}"]`),pagedId);
+  const rejectEntry=page2Paged.find(e=>e.id!==pagedId);
+  if(rejectEntry){
+   const rejectId=rejectEntry.id;
+   const pagedReject=p.locator(`#agent-pending tbody tr[data-pending-id="${rejectId}"]`);
+   await pagedReject.locator('[data-reject-enrollment]').click();
+   await p.locator('dialog[open]').waitFor();
+   await p.locator('dialog[open] button[type=submit]').click();
+   await p.locator('#agent-pending .notice').filter({hasText:'Регистрация отклонена'}).waitFor();
+   await p.waitForFunction(id=>!document.querySelector(`[data-pending-id="${id}"]`),rejectId);
+  }
+ }
  assert.equal(await p.locator('header select').count(),0,'no global organization selector');
  assert.equal(await p.locator('#agent-f-org').inputValue(),'');
  const firstOrgOption=await p.locator('#agent-f-org option').first().textContent();
  assert.ok(firstOrgOption?.includes('Все доступные организации'),'local org filter defaults to all');
  await p.locator('#agent-f-org').selectOption(orgA);
- await p.waitForFunction(()=>document.querySelectorAll('main tbody tr').length===2);
- await p.locator('main tbody tr').filter({hasText:host1}).waitFor();
- await p.locator('main tbody tr').filter({hasText:host2}).waitFor();
- assert.equal(await p.locator('main tbody tr').count(),2);
+ await p.waitForFunction(()=>document.querySelectorAll('.agent-desktop-table tbody tr').length===2);
+ await p.locator('.agent-desktop-table tbody tr').filter({hasText:host1}).waitFor();
+ await p.locator('.agent-desktop-table tbody tr').filter({hasText:host2}).waitFor();
+ assert.equal(await p.locator('.agent-desktop-table tbody tr').count(),2);
  await p.locator('#agent-f-q').fill(host1);
- await p.waitForFunction(h=>document.querySelectorAll('main tbody tr').length===1&&document.querySelector('main tbody').textContent.includes(h),host1);
+ await p.waitForFunction(h=>document.querySelectorAll('.agent-desktop-table tbody tr').length===1&&document.querySelector('.agent-desktop-table tbody').textContent.includes(h),host1);
  await p.locator('#agent-f-q').fill('');
  await p.locator('#agent-f-status').selectOption('never_seen');
- await p.waitForFunction(()=>document.querySelectorAll('main tbody tr').length===1);
- await p.locator('main tbody tr').filter({hasText:host2}).waitFor();
- assert.equal(await p.locator('main tbody tr').count(),1);
+ await p.waitForFunction(()=>document.querySelectorAll('.agent-desktop-table tbody tr').length===1);
+ await p.locator('.agent-desktop-table tbody tr').filter({hasText:host2}).waitFor();
+ assert.equal(await p.locator('.agent-desktop-table tbody tr').count(),1);
  await p.locator('#agent-f-status').selectOption('');
- await p.waitForFunction(()=>document.querySelectorAll('main tbody tr').length===2);
- await p.locator('main tbody tr').filter({hasText:host1}).waitFor();
+ await p.waitForFunction(()=>document.querySelectorAll('.agent-desktop-table tbody tr').length===2);
+ await p.locator('.agent-desktop-table tbody tr').filter({hasText:host1}).waitFor();
 
  // Snapshot retention is intentionally absent; history is retained for the record lifetime.
  assert.equal(await p.locator('.agent-retention').count(),0,'snapshot retention UI removed');
  assert.equal((await p.locator('main').innerText()).includes('Хранение снимков'),false,'no retention label');
 
  // Agent card: one heading, one back control, manual actions, raw snapshots view/download, history.
- await p.locator('main tbody tr').filter({hasText:host1}).locator('button.agent-link').click();
+ await p.locator('.agent-desktop-table tbody tr').filter({hasText:host1}).locator('button.agent-link').click();
  await p.locator('main h1').filter({hasText:host1}).waitFor();
  assert.equal(await p.locator('main h1').count(),1,'one page heading on agent card');
  assert.equal(await p.locator('main .agent-back').count(),1,'at most one back control');
  assert.equal(await p.locator('main .kb-crumb').count(),0,'no duplicate breadcrumbs');
+ const cfgNow=await nodeAgent('/config?since=1','GET',cred1,undefined,200);
+ const invReq=(cfgNow.requests||[]).find(r=>r.kind==='inventory');
+ if(invReq){
+  await nodeAgent('/requests/'+invReq.request_id+'/result','POST',cred1,{state:'failed',error_code:'collection_failed',error_message:'collection failed on device'},200);
+ }
+ await p.locator('#agent-inventory-status').waitFor();
+ await p.locator('#agent-inventory-status button').first().click();
+ await p.locator('#agent-inventory-status').filter({hasText:'Не удалось собрать данные'}).waitFor();
+ assert.ok(!(await p.locator('#agent-inventory-status').innerText()).includes('collection_failed'),'readable error reason');
  await p.locator('#agent-snapshots').waitFor();
  await p.locator('#agent-snapshots tbody tr').first().waitFor();
  assert.equal(await p.locator('#agent-snapshots tbody tr').count(),2);
@@ -220,6 +395,45 @@ try{
  await p.locator('#agent-snapshot-close').click();
  await p.locator('#agent-run-inventory').click();
  await p.locator('#agent-notice').filter({hasText:'Запрос поставлен'}).waitFor();
+ const retryCfg=await nodeAgent('/config?since=1','GET',cred1,undefined,200);
+ const retryReq=(retryCfg.requests||[]).find(r=>r.kind==='inventory'&&r.reason==='manual');
+ assert.ok(retryReq,'manual inventory request delivered after failure');
+ await nodeAgent('/requests/'+retryReq.request_id+'/result','POST',cred1,{state:'succeeded',result:{sample_id:sample2,snapshot_status:'accepted'}},200);
+ await p.locator('#agent-inventory-status .agent-section-head button').click();
+ await p.locator('#agent-inventory-status [data-inventory-state="succeeded"]').waitFor();
+ await p.locator('#agent-inventory-status [data-open-snapshot="'+sample2+'"]').waitFor();
+ await p.locator('#agent-inventory-status [data-open-snapshot="'+sample2+'"]').click();
+ await p.locator('#agent-snapshot-view').waitFor();
+ assert.ok((await p.locator('#agent-snapshot-view').innerText()).includes(sample2),'request snapshot link opens the linked snapshot');
+ await p.locator('#agent-snapshot-close').click();
+ // A pending/failed request never borrows the previous result; latest success is separate.
+ const previousDetail=await req('/agents/'+agent1);
+ const previousRequestId=previousDetail.latest_inventory_request?.id||'';
+ await p.locator('#agent-run-inventory').click();
+ let pendingDetail=null;
+ for(let i=0;i<20&&!pendingDetail;i++){
+  const candidate=await req('/agents/'+agent1);
+  const latest=candidate.latest_inventory_request;
+  if(latest&&latest.id!==previousRequestId&&latest.state==='pending')pendingDetail=candidate;
+  else await new Promise(r=>setTimeout(r,150));
+ }
+ assert.ok(pendingDetail,'second manual inventory request queued');
+ const pendingReqId=pendingDetail.latest_inventory_request.id;
+ await p.locator('#agent-inventory-status .agent-section-head button').click();
+ await p.locator('#agent-inventory-status .agent-list-item[data-inventory-state="pending"]').waitFor();
+ assert.equal(await p.locator('#agent-inventory-status .agent-list-item[data-inventory-state="pending"] [data-open-snapshot]').count(),0,'pending request has no borrowed snapshot');
+ await p.locator('#agent-last-successful-inventory [data-open-successful-snapshot="'+sample2+'"]').waitFor();
+ const pendingCfg=await nodeAgent('/config?since=1','GET',cred1,undefined,200);
+ assert.ok((pendingCfg.requests||[]).some(r=>r.request_id===pendingReqId),'pending request delivered to agent');
+ await nodeAgent('/requests/'+pendingReqId+'/result','POST',cred1,{state:'failed',error_code:'collection_failed',error_message:'collector failed again'},200);
+ await p.locator('#agent-inventory-status .agent-section-head button').click();
+ await p.locator('#agent-inventory-status .agent-list-item[data-inventory-state="failed"]').waitFor();
+ assert.equal(await p.locator('#agent-inventory-status .agent-list-item[data-inventory-state="failed"] [data-open-snapshot]').count(),0,'failed request has no previous result');
+ assert.ok((await p.locator('#agent-inventory-status').innerText()).includes('Не удалось собрать данные'));
+ await p.locator('#agent-last-successful-inventory [data-open-successful-snapshot="'+sample2+'"]').click();
+ await p.locator('#agent-snapshot-view').waitFor();
+ assert.ok((await p.locator('#agent-snapshot-view').innerText()).includes(sample2),'last successful link opens its own snapshot');
+ await p.locator('#agent-snapshot-close').click();
  await p.locator('#agent-run-diagnostics').click();
  await p.locator('#agent-notice').filter({hasText:'Запрос диагностики поставлен'}).waitFor();
  await p.locator('#agent-rotate').click();
@@ -239,6 +453,8 @@ try{
  await p.locator('dialog[open] button[type=submit]').click();
  await p.locator('#agent-notice').filter({hasText:'Агент восстановлен'}).waitFor();
  await p.locator('#agent-history .agent-list-item').first().waitFor();
+ const historyText=await p.locator('#agent-history').innerText();
+ assert.ok(!/request\.result\.|agent\.enrolled|snapshot\.received/.test(historyText),'history uses readable localized labels');
 
  // History/versions/latest views stay loaded; status filters reflect active list.
  console.log('PASS '+engine+' agent keys/install, agents list/filter, history UI, card actions and raw snapshot view/download');
@@ -449,9 +665,9 @@ try{
   await viewer.locator('main h1').filter({hasText:'Агенты'}).waitFor();
   assert.equal(await viewer.locator('#agent-f-org').inputValue(),'');
   assert.equal(await viewer.locator('#agent-f-org option').count(),2,'viewer sees only accessible organization');
-  await viewer.waitForFunction(()=>document.querySelectorAll('main tbody tr').length===2);
-  await viewer.locator('main tbody tr').filter({hasText:host1}).waitFor();
-  await viewer.locator('main tbody tr').filter({hasText:host2}).waitFor();
+  await viewer.waitForFunction(()=>document.querySelectorAll('.agent-desktop-table tbody tr').length===2);
+  await viewer.locator('.agent-desktop-table tbody tr').filter({hasText:host1}).waitFor();
+  await viewer.locator('.agent-desktop-table tbody tr').filter({hasText:host2}).waitFor();
   await viewer.locator('#agent-f-org').selectOption(orgA);
   assert.equal(await viewer.locator('.agent-retention').count(),0);
   await nav(viewer,'nav-agent-keys');

@@ -1,10 +1,10 @@
 # M.I.R.V. 0.5.1 — MCP parity and Runbook attachment deletion (release notes)
 
-Status: prepared for patch release `v0.5.1` from `main`; **not published yet**.
-`v0.5.0` (tag `v0.5.0`, schema 51, published 2026-12-27) remains the latest
-published release. Publication of `v0.5.1` requires green CI on the exact
-main commit and explicit owner approval; branch pushes never publish releases.
-This is a development release, not a production-readiness guarantee.
+Status: published patch release `v0.5.1` (tag `v0.5.1`, merge commit
+`2d504f514824db20eedfa79676b9400998af158c`, schema 53, published 2026-12-29).
+It was the latest published release until `v0.5.2` is published; branch
+pushes never publish releases. This is a development release, not a
+production-readiness guarantee.
 
 ## Changes since 0.5.0
 

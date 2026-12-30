@@ -20,8 +20,10 @@ configuration/bootstrap examples are in [`examples/`](examples/README.md);
 verification results and declared/unconfirmed scenarios are in
 [`docs/agent-verification.md`](../docs/agent-verification.md). The manual
 release workflow builds, embeds and verifies the unsigned artifact catalog
-without publisher keys or signing secrets; `v0.5.0` was published on
-27.12.2026, owner acceptance/publication approval remains an explicit owner
+without publisher keys or signing secrets. `v0.5.1` was published on
+29.12.2026 (schema 53), and `main` prepares `v0.5.2` (schema 55) with keyless
+approval registration and configured packages; `v0.5.0` was published on
+27.12.2026. Owner acceptance/publication approval remains an explicit owner
 step for future releases, and branch pushes never publish releases.
 
 ## Stage 3 and 4 scope
@@ -242,23 +244,40 @@ installers in the image, verifies the exact published image, and publishes
 the release without publisher keys or GitHub signing secrets. `v0.5.0` was
 published on 27.12.2026 (schema 51). Release publication requires explicit
 owner approval, the workflow requires an explicit validated `min_version`
-input for publish (`0.5.0` for `v0.5.1`, so installed 0.5.0 agents can
+input for publish (`0.5.0` recommended for `v0.5.2`, so installed 0.5.0/0.5.1 agents can
 self-update), and `build-release.sh` requires `--min-version`. Branch pushes
 never publish a release and the preview release workflow stays manual
 (`workflow_dispatch`).
 
 ## Tests
 
-The installer smoke test `tests/agent-installer-smoke.sh` builds unsigned
+Keyless enrollment uses a short-lived single-use server challenge bound to
+the persistent Ed25519 identity and server origin; challenge + signed fields
+(including capabilities) are verified/consumed atomically with registration
+or credential issuance, unauthenticated challenges and invalid keyless proofs
+are limited by client IP (TCP peer by default; forwarding headers honored
+only from an explicit trusted proxy allowlist with strict validation and safe
+peer fallback), the identity quota applies only after a valid signature and
+fresh challenge check, temporary 429 responses preserve pending state and
+retry after bounded Retry-After, and pending queue cleanup uses a 24h
+activity TTL.
+The configured package smoke test `tests/agent-install-packages-smoke.sh`
+verifies direct keyless/auto package downloads, embedded server URL/key,
+`no-store` headers, package key validation errors (invalid/revoked/expired/
+exhausted/mismatch/unbound instance), Windows EXE/MSI extraction, arm64
+package metadata and real Linux DEB/RPM installs through pending approval and
+inventory. The
+installer smoke test `tests/agent-installer-smoke.sh` builds unsigned
 test artifacts, packages and runs isolated Linux containers covering manifest
 and artifact checksum negatives, binary/DEB/RPM install, unsigned update from
-the configured server (version/hash/restart/backup and preserved config),
+the configured server (version/hash/restart/backup and preserved config,
+including `0.5.1 -> 0.5.2`),
 upgrade, uninstall with credential preserve/revoke, preseed bootstrap 0600,
 service account/health/first snapshot, and coexistence with MirvMon
 paths/services. It also checks statically that the agent has no inbound
 listener, no MirvMon runtime dependency/import and no MirvMon agent/management
 API namespace. The release smoke test `tests/agent-release-smoke.sh` (CI job
-`agent-release`) exercises the release build without keys: all 11 v0.5.1
+`agent-release`) exercises the release build without keys: all 11 v0.5.2
 artifacts with `min_version=0.5.0`, manifest/catalog validation, exact image
 serving, install from the built server catalog, and negative
 mismatch/missing/invalid scenarios.

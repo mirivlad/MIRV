@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -376,23 +377,45 @@ type EnrollBinding struct {
 	LocationID   *string `json:"location_id"`
 }
 
+// EnrollIdentity carries proof of possession for keyless pending enrollment.
+type EnrollIdentity struct {
+	Algorithm string `json:"algorithm"`
+	PublicKey string `json:"public_key"`
+	Signature string `json:"signature"`
+}
+
 // EnrollRequest is the strict POST /api/v1/mirv-agent/enroll request.
 type EnrollRequest struct {
-	SchemaVersion   int           `json:"schema_version"`
-	RegistrationKey string        `json:"registration_key"`
-	Binding         EnrollBinding `json:"binding"`
-	Hostname        string        `json:"hostname"`
-	OS              string        `json:"os"`
-	Arch            string        `json:"arch"`
-	AgentVersion    string        `json:"agent_version"`
-	Capabilities    []string      `json:"capabilities"`
-	Nonce           string        `json:"nonce"`
+	SchemaVersion   int             `json:"schema_version"`
+	RegistrationKey string          `json:"registration_key,omitempty"`
+	Identity        *EnrollIdentity `json:"identity,omitempty"`
+	Binding         EnrollBinding   `json:"binding"`
+	Hostname        string          `json:"hostname"`
+	OS              string          `json:"os"`
+	Arch            string          `json:"arch"`
+	AgentVersion    string          `json:"agent_version"`
+	Capabilities    []string        `json:"capabilities"`
+	Nonce           string          `json:"nonce"`
+	Challenge       string          `json:"challenge,omitempty"`
 }
 
 // Validate checks enrollment request fields before sending.
 func (request EnrollRequest) Validate() error {
-	if request.SchemaVersion != SchemaVersion || !ValidRegistrationKey(request.RegistrationKey) {
+	keyMode := request.RegistrationKey != ""
+	if request.SchemaVersion != SchemaVersion {
 		return ErrInvalidEnroll
+	}
+	if keyMode {
+		if !ValidRegistrationKey(request.RegistrationKey) || request.Identity != nil || request.Challenge != "" {
+			return ErrInvalidEnroll
+		}
+	} else {
+		if request.Identity == nil || request.Identity.Algorithm != "ed25519" ||
+			!validEnrollToken(request.Identity.PublicKey, 32) || !validEnrollToken(request.Identity.Signature, 64) ||
+			!ValidEnrollmentChallenge(request.Challenge) ||
+			request.Binding.OrgID != nil || request.Binding.DepartmentID != nil || request.Binding.LocationID != nil {
+			return ErrInvalidEnroll
+		}
 	}
 	if !validText(request.Hostname, 255) || strings.ContainsAny(request.Hostname, "\x00\r\n\t") ||
 		!validText(request.OS, 128) || strings.ContainsAny(request.OS, "\x00\r\n\t") ||
@@ -411,6 +434,40 @@ func (request EnrollRequest) Validate() error {
 		}
 	}
 	return nil
+}
+
+func validEnrollToken(value string, size int) bool {
+	raw, err := decodeRawURL(value)
+	return err == nil && len(raw) == size && encodeRawURL(raw) == value
+}
+
+// ValidEnrollmentChallenge reports whether value is a canonical raw-URL
+// encoded 32-byte server challenge.
+func ValidEnrollmentChallenge(value string) bool {
+	return validEnrollToken(value, 32)
+}
+
+// EnrollSignatureMessage returns the canonical keyless enrollment proof input.
+// Every field is length-prefixed so the challenge, identity fields and
+// capability list cannot be confused or reordered across signing boundaries.
+func EnrollSignatureMessage(origin, challenge, nonce, hostname, osName, arch, version, publicKey string, capabilities []string) []byte {
+	var out strings.Builder
+	field := func(value string) {
+		out.WriteString(strconv.Itoa(len(value)))
+		out.WriteByte(':')
+		out.WriteString(value)
+		out.WriteByte('|')
+	}
+	out.WriteString("mirv-agent-enroll-v2|")
+	for _, value := range []string{origin, challenge, nonce, hostname, osName, arch, version, publicKey} {
+		field(value)
+	}
+	out.WriteString(strconv.Itoa(len(capabilities)))
+	out.WriteByte('|')
+	for _, capability := range capabilities {
+		field(capability)
+	}
+	return []byte(out.String())
 }
 
 // EnrollResponse is the strict POST /api/v1/mirv-agent/enroll 201 response.

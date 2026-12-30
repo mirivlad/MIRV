@@ -2,15 +2,18 @@
 
 Status: accepted by the owner and implemented through TMS stages #216–#225;
 TMS #300 revised 27.12.2026 removes mandatory publisher signing and makes the
-configured MIRV server the trust source (current branch schema 53, including
+configured MIRV server the trust source (current branch schema 55, including
 the `mirv_agent` foundation 035–048, Inventory identity 049–050, unsigned
-artifact catalog migration 051, Inventory MCP parity migration 052 and
-Runbooks MCP parity migration 053). This
+artifact catalog migration 051, Inventory MCP parity migration 052,
+Runbooks MCP parity migration 053, keyless enrollment approval migration 054
+and inventory status links migration 055; TMS #352 prepared `v0.5.2` from
+published `v0.5.1`). This
 ADR supersedes the Agent direction in
 ADR 0009, including the former remote activation and MirvMon integration
-direction. `v0.5.0` was published on 27.12.2026 (tag `v0.5.0`, schema 51);
+direction. `v0.5.1` was published on 29.12.2026 (tag `v0.5.1`, schema 53);
 future release publication remains an explicit owner gate and branch pushes
-never publish releases. Related tasks: #213, #215, #216–#225, #300, #351.
+never publish releases. Related tasks: #213, #215, #216–#225, #300, #351,
+#352.
 
 ## Owner decisions recorded
 
@@ -34,7 +37,13 @@ never publish releases. Related tasks: #213, #215, #216–#225, #300, #351.
    lifetime of the PC agent record with no time-based snapshot retention
    (owner decision 25.12; other data retention is unchanged).
 5. Registration keys exist at instance and organization scope. Agent
-   credentials are individual.
+   credentials are individual. Per TMS #352 (0.5.2), keyless registration
+   with administrator approval is the default: a persistent cryptographic
+   host identity enters a rate-limited pending queue, an administrator
+   chooses an organization and approves/rejects, and only approval issues an
+   individual credential; registration keys remain as optional bootstrap-only
+   automatic registration. Configured install packages embed the server URL
+   (and key only for automatic mode) without keys in URLs/logs/shared cache.
 6. MCP agent management is part of v1 with ACL and audit, and never exposes
    secret values or credentials.
 7. Updates are accepted only from the agent's configured MIRV server over
@@ -156,9 +165,9 @@ The complete endpoint, payload and error contract is in
 
 - PostgreSQL is the only new persistence; no new service, broker or search
   engine. Migrations begin at 035, leave 001–034 untouched, are forward-only
-  and are tested as an upgrade from v0.4.0-rc.2 (schema 34) and v0.5.0
-  (schema 51 to current schema 53 with populated data, repeated migration and
-  restart).
+  and are tested as an upgrade from v0.4.0-rc.2 (schema 34), v0.5.0 (schema 51)
+  and v0.5.1 (schema 53) to current schema 55 with populated data, repeated
+  migration and restart.
 - Proposed schema `mirv_agent` owns registration keys, agent registrations,
   credentials, groups, schedules, requests/events, snapshots, normalized
   observations/identifiers, observation-to-asset matches, discrepancies,
@@ -278,7 +287,7 @@ risk in exchange for no publisher key infrastructure.
   installation/operations/recovery in
   [docs/agent-operations.md](../agent-operations.md), and validated examples
   in [`agent/examples/`](../../agent/examples/README.md).
-- Automated coverage includes migration upgrade/restore (through schema 53),
+- Automated coverage includes migration upgrade/restore (through schema 55),
   ACL/cross-tenant negatives, offline queue/retry/dedup, matching/conflicts,
   unsigned update/rollback and full install/update path, Linux
   installer/package/script install-upgrade-uninstall and MirvMon
@@ -294,6 +303,8 @@ risk in exchange for no publisher key infrastructure.
   without signing keys or GitHub secrets. `v0.5.0` was published on 27.12.2026;
   future releases remain owner-gated, and branch pushes or ordinary CI never
   publish releases. Release builds require an explicit validated `min_version`
-  (0.5.0 for `v0.5.1`) so self-update from v0.5.0 remains compatible.
+  (0.5.0 for `v0.5.1` and recommended for `v0.5.2`) so self-update from
+  v0.5.0/v0.5.1 remains compatible; `v0.5.1` was published on 29.12.2026 and
+  `v0.5.2` remains owner-gated.
   Compatibility limits with earlier signed-build agents and bootstrap files
   are documented in [agent-operations.md](../agent-operations.md).

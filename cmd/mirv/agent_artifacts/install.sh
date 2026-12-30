@@ -8,7 +8,7 @@ LC_ALL=C
 
 usage() {
   cat >&2 <<'EOF'
-Usage: install.sh --url SERVER_URL --key MIRVK_KEY [--org UUID] [--department UUID] [--location UUID] [--format binary|deb|rpm]
+Usage: install.sh --url SERVER_URL [--key MIRVK_KEY] [--org UUID] [--department UUID] [--location UUID] [--format binary|deb|rpm]
        install.sh --uninstall [--preserve-credentials|--revoke-credentials]
          (--revoke-credentials removes local credentials/state only; an
           administrator must revoke the server credential separately)
@@ -77,7 +77,7 @@ if [ "$uninstall" -eq 1 ]; then
       systemctl daemon-reload >/dev/null 2>&1 || true
     fi
     if [ "$credentials" = revoke ]; then
-      rm -f /etc/mirv-agent/config.json
+      rm -f /etc/mirv-agent/config.json /etc/mirv-agent/identity.json /etc/mirv-agent/pending-enrollment.json
       rm -f /var/lib/mirv-agent/queue.json /var/lib/mirv-agent/health.json \
         /var/lib/mirv-agent/last-collection.json /var/lib/mirv-agent/snapshot-delivery.json \
         /var/lib/mirv-agent/update-state.json /var/lib/mirv-agent/update-request.json \
@@ -93,7 +93,7 @@ if [ "$uninstall" -eq 1 ]; then
   exit 0
 fi
 
-if [ -z "$server_url" ] || [ -z "$registration_key" ]; then
+if [ -z "$server_url" ]; then
   usage
   exit 2
 fi
@@ -105,9 +105,20 @@ validate_token() {
   esac
   printf '%s' "$1" | grep -Eq '^[A-Za-z0-9._~:/@-]+$'
 }
-if ! validate_token "$server_url" || ! printf '%s' "$registration_key" | grep -Eq '^mirvk_[A-Za-z0-9_-]{16,}$'; then
-  echo "Invalid --url or --key value" >&2
+if ! validate_token "$server_url"; then
+  echo "Invalid --url value" >&2
   exit 2
+fi
+if [ -n "$registration_key" ]; then
+  if ! printf '%s' "$registration_key" | grep -Eq '^mirvk_[A-Za-z0-9_-]{16,}$'; then
+    echo "Invalid --key value" >&2
+    exit 2
+  fi
+else
+  if [ -n "$org_id$department_id$location_id" ]; then
+    echo "Organization binding requires --key" >&2
+    exit 2
+  fi
 fi
 for id in "$org_id" "$department_id" "$location_id"; do
   if [ -n "$id" ] && ! printf '%s' "$id" | grep -Eq '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'; then
@@ -232,11 +243,15 @@ config_exists=0
 enrollment="$tmp_dir/bootstrap.json"
 if [ "$config_exists" -eq 0 ]; then
   {
-    printf '{"server_url":"%s","key":"%s","os":"%s","arch":"%s"' "$server_url" "$registration_key" "$os_name" "$arch_name"
-    [ -z "$org_id" ] || printf ',"org_id":"%s"' "$org_id"
-    [ -z "$department_id" ] || printf ',"department_id":"%s"' "$department_id"
-    [ -z "$location_id" ] || printf ',"location_id":"%s"' "$location_id"
-    printf '}\n'
+    if [ -n "$registration_key" ]; then
+      printf '{"server_url":"%s","key":"%s","os":"%s","arch":"%s"' "$server_url" "$registration_key" "$os_name" "$arch_name"
+      [ -z "$org_id" ] || printf ',"org_id":"%s"' "$org_id"
+      [ -z "$department_id" ] || printf ',"department_id":"%s"' "$department_id"
+      [ -z "$location_id" ] || printf ',"location_id":"%s"' "$location_id"
+      printf '}\n'
+    else
+      printf '{"server_url":"%s","os":"%s","arch":"%s"}\n' "$server_url" "$os_name" "$arch_name"
+    fi
   } > "$enrollment"
   chmod 600 "$enrollment"
 fi

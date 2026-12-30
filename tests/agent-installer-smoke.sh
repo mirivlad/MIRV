@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 repo=$PWD
 work=".work/agent-installer-smoke-$$"
 rm -rf "$work"
-mkdir -p "$work/bin" "$work/e2e" "$work/artifacts/0.5.0" "$work/artifacts-update/0.5.0" "$work/artifacts-update/0.5.1" "$work/packages" "$work/packages-051" "$work/winpkgs" "$work/winbin" "$work/telemetry"
+mkdir -p "$work/bin" "$work/e2e" "$work/artifacts/0.5.0" "$work/artifacts-update/0.5.0" "$work/artifacts-update/0.5.1" "$work/artifacts-update/0.5.2" "$work/packages" "$work/packages-051" "$work/winpkgs" "$work/winbin" "$work/telemetry"
 containers=()
 cleanup() {
   for name in "${containers[@]}"; do docker rm -f "$name" >/dev/null 2>&1 || true; done
@@ -78,6 +78,7 @@ build_agent "$AGENT_IMAGE" windows amd64 v1 windows-amd64 winbin/mirv-agent-wind
 build_agent "$AGENT_LEGACY_IMAGE" windows amd64 v1 windows-legacy-amd64 winbin/mirv-agent-windows-legacy-amd64.exe 0.5.0
 build_agent "$AGENT_IMAGE" linux amd64 "" mirv-agent-linux-amd64 artifacts-update/0.5.0/mirv-agent-linux-amd64 0.5.0
 build_agent "$AGENT_IMAGE" linux amd64 "" mirv-agent-linux-amd64 artifacts-update/0.5.1/mirv-agent-linux-amd64 0.5.1
+build_agent "$AGENT_IMAGE" linux amd64 "" mirv-agent-linux-amd64 artifacts-update/0.5.2/mirv-agent-linux-amd64 0.5.2
 pass "agent test binaries built (linux amd64/arm64, windows modern/legacy)"
 
 # Build packages in a root container, then drop privileges so outputs stay owned by the caller.
@@ -97,27 +98,34 @@ msi="/work/$WORKDIR/winpkgs/mirv-agent-0.5.0-x64.msi"
 msiinfo export "$msi" Property | tr -d '\r' > "/work/$WORKDIR/telemetry/msi-property.tsv"
 msiinfo export "$msi" CustomAction | tr -d '\r' > "/work/$WORKDIR/telemetry/msi-customaction.tsv"
 msiinfo export "$msi" InstallExecuteSequence | tr -d '\r' > "/work/$WORKDIR/telemetry/msi-sequence.tsv"
-grep -q '^SecureCustomProperties	WIX_DOWNGRADE_DETECTED;WIX_UPGRADE_DETECTED;URL;KEY;ORG;DEPARTMENT;LOCATION;BOOTSTRAP;REVOKE;CREDENTIALS$' "/work/$WORKDIR/telemetry/msi-property.tsv"
+grep -q '^SecureCustomProperties	WIX_DOWNGRADE_DETECTED;WIX_UPGRADE_DETECTED;URL;KEY;ORG;DEPARTMENT;LOCATION;BOOTSTRAP;EMBEDDED_BOOTSTRAP;REVOKE;CREDENTIALS$' "/work/$WORKDIR/telemetry/msi-property.tsv"
 grep -q '^MsiHiddenProperties	.*KEY.*CustomActionData' "/work/$WORKDIR/telemetry/msi-property.tsv"
 grep -q '^SetInstallAgentBootstrap	2099	InstallAgentBootstrap	install --bootstrap' "/work/$WORKDIR/telemetry/msi-customaction.tsv"
 grep -q '^SetInstallAgentProperties	2099	InstallAgentProperties	install --url' "/work/$WORKDIR/telemetry/msi-customaction.tsv"
+grep -q '^SetInstallAgentEmbedded	2099	InstallAgentEmbedded	install --bootstrap-base64' "/work/$WORKDIR/telemetry/msi-customaction.tsv"
 grep -q '^InstallAgentBootstrap	3090	mirvAgentExe	\[CustomActionData\]' "/work/$WORKDIR/telemetry/msi-customaction.tsv"
 grep -q '^InstallAgentProperties	3090	mirvAgentExe	\[CustomActionData\]' "/work/$WORKDIR/telemetry/msi-customaction.tsv"
+grep -q '^InstallAgentEmbedded	3090	mirvAgentExe	\[CustomActionData\]' "/work/$WORKDIR/telemetry/msi-customaction.tsv"
 if grep -Eq '^(StopAgent|UninstallAgent).*	3154	' "/work/$WORKDIR/telemetry/msi-customaction.tsv"; then
   echo "MSI uninstall custom action ignores failures" >&2
   exit 1
 fi
+dpkg-deb -c /work/$WORKDIR/packages/mirv-agent_0.5.0_amd64.deb | grep -q 'etc/mirv-agent/embedded-bootstrap.json'
+dpkg-deb -c /work/$WORKDIR/packages/mirv-agent_0.5.0_arm64.deb | grep -q 'etc/mirv-agent/embedded-bootstrap.json'
+rpm -qlp /work/$WORKDIR/packages/mirv-agent-0.5.0-1.x86_64.rpm | grep -q '^/etc/mirv-agent/embedded-bootstrap.json$'
 awk -F '\t' '
   $1 == "SetInstallAgentBootstrap" { bset = $3 }
   $1 == "InstallAgentBootstrap" { brun = $3 }
   $1 == "SetInstallAgentProperties" { pset = $3 }
   $1 == "InstallAgentProperties" { prun = $3 }
+  $1 == "SetInstallAgentEmbedded" { eset = $3 }
+  $1 == "InstallAgentEmbedded" { erun = $3 }
   $1 == "StopAgent" { stop = $3 }
   $1 == "UninstallAgentRevoke" { urev = $3 }
   $1 == "UninstallAgentPreserve" { upres = $3 }
   $1 == "RemoveFiles" { rm = $3 }
   END {
-    if (bset < 1 || brun <= bset || pset < 1 || prun <= pset || stop < 1 || urev < 1 || upres < 1 || stop >= rm || urev >= rm || upres >= rm) exit 1
+    if (bset < 1 || brun <= bset || pset < 1 || prun <= pset || eset < 1 || erun <= eset || stop < 1 || urev < 1 || upres < 1 || stop >= rm || urev >= rm || upres >= rm) exit 1
   }' "/work/$WORKDIR/telemetry/msi-sequence.tsv"
 BUILDPACKAGES
 chmod 0755 "$repo/$work/e2e/build-packages.sh"
@@ -133,7 +141,17 @@ for file in \
   "$work/winpkgs/mirv-agent-0.5.0-legacy-x64.msi"; do
   [ -s "$file" ] || fail "missing package $file"
 done
-pass "Linux DEB/RPM and Windows EXE/MSI packages built"
+python3 - "$repo/$work" <<'PYTEST'
+import sys
+from pathlib import Path
+work=Path(sys.argv[1])
+for name in ("winpkgs/mirv-agent-setup-0.5.0-x64.exe","winpkgs/mirv-agent-0.5.0-x64.msi","winpkgs/mirv-agent-0.5.0-legacy-x64.msi"):
+    data=(work/name).read_bytes()
+    marker=b"MIRV-BOOTSTRAP-BASE64-PLACEHOLDER-V1" if name.endswith(".msi") else b"MIRV-BOOTSTRAP-PLACEHOLDER-V1"
+    if data.count(marker)!=1:
+        raise SystemExit(f"{name}: placeholder marker not stored once")
+PYTEST
+pass "Linux DEB/RPM and Windows EXE/MSI packages built with embedded bootstrap placeholders"
 
 # Copy artifacts served by the fake API and write unsigned manifests.
 cp "$repo/$work/packages/mirv-agent_0.5.0_amd64.deb" "$repo/$work/artifacts/0.5.0/"
@@ -180,6 +198,16 @@ update_releases.append(entry(update, "0.5.1", "mirv-agent-linux-amd64", "linux",
                              min_version="0.5.0", published="2026-01-02T00:00:00Z"))
 with open(os.path.join(update, "manifest.json"), "w", encoding="utf-8") as handle:
     json.dump({"schema_version": 1, "releases": update_releases}, handle, separators=(",", ":"))
+update052 = os.path.join(work, "artifacts-update-052")
+for version in ("0.5.1", "0.5.2"):
+    os.makedirs(os.path.join(update052, version), exist_ok=True)
+    shutil.copy2(os.path.join(update, version, "mirv-agent-linux-amd64"), os.path.join(update052, version, "mirv-agent-linux-amd64"))
+update052_releases = [
+    entry(update052, "0.5.1", "mirv-agent-linux-amd64", "linux", "amd64", published="2026-01-02T00:00:00Z"),
+    entry(update052, "0.5.2", "mirv-agent-linux-amd64", "linux", "amd64", published="2026-01-03T00:00:00Z"),
+]
+with open(os.path.join(update052, "manifest.json"), "w", encoding="utf-8") as handle:
+    json.dump({"schema_version": 1, "releases": update052_releases}, handle, separators=(",", ":"))
 bad_update = os.path.join(work, "artifacts-update-bad")
 shutil.copytree(update, bad_update)
 bad_update_manifest = os.path.join(bad_update, "manifest.json")
@@ -387,6 +415,60 @@ if ! docker run --rm -u 0:0 --name "$name" -v "$repo:/work" -w /work "$AGENT_IMA
 fi
 grep -q "update installer e2e passed" "$repo/$work/e2e/update.log" || fail "update installer e2e incomplete"
 pass "unsigned update e2e from configured server (version, hash, restart, backup, credential config preserved)"
+
+# Update container: 0.5.1 -> 0.5.2 from configured server preserves data/credentials.
+name="mirv-installer-update-052-$$"
+containers+=("$name")
+cat > "$repo/$work/e2e/update-052-test.sh" <<'CONTAINER'
+set -eu
+apt-get update -qq >/dev/null
+apt-get install -y -qq --no-install-recommends curl python3 ca-certificates passwd init-system-helpers procps dpkg >/dev/null
+W="/work/WORKDIR"
+python3 /work/tests/mirv-agent-fake-server.py --artifacts "$W/artifacts-update-052" --port-file /tmp/port \
+  --update-version 0.5.2 --update-artifact mirv-agent-linux-amd64 >/tmp/fake.log 2>&1 &
+FAKE=$!
+for i in $(seq 1 50); do [ -s /tmp/port ] && break; sleep 0.1; done
+PORT=$(cat /tmp/port)
+KEY=mirvk_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+sh "$W/e2e/install-test.sh" --url "http://127.0.0.1:$PORT" --key "$KEY" --format binary >/tmp/install.log
+for i in $(seq 1 60); do
+  STATE=$(curl -fsS "http://127.0.0.1:$PORT/__state")
+  echo "$STATE" | grep -q '"snapshots": 1' && break
+  sleep 0.5
+done
+echo "$STATE" | grep -q '"snapshots": 1'
+CRED_BEFORE=$(grep -o 'mirva_[A-Za-z0-9_-]*' /etc/mirv-agent/config.json | head -n 1)
+AGENT_BEFORE=$(grep -o '"agent_id":"[^"]*"' /etc/mirv-agent/config.json | head -n 1)
+[ "$(/opt/mirv-agent/mirv-agent version | awk '{print $1}')" = "0.5.1" ]
+[ -f /var/lib/mirv-agent/queue.json ]
+for i in $(seq 1 160); do
+  STATE=$(curl -fsS "http://127.0.0.1:$PORT/__state")
+  echo "$STATE" | grep -q '"update_reported": true' && break
+  sleep 0.5
+done
+echo "$STATE" | grep -q '"update_reported": true'
+echo "$STATE" | grep -q '"update_downloads": 1'
+[ "$(/opt/mirv-agent/mirv-agent version | awk '{print $1}')" = "0.5.2" ]
+cat /var/lib/mirv-agent/health.json | grep -q '"agent_version":"0.5.2"'
+CRED_AFTER=$(grep -o 'mirva_[A-Za-z0-9_-]*' /etc/mirv-agent/config.json | head -n 1)
+AGENT_AFTER=$(grep -o '"agent_id":"[^"]*"' /etc/mirv-agent/config.json | head -n 1)
+[ "$CRED_BEFORE" = "$CRED_AFTER" ]
+[ "$AGENT_BEFORE" = "$AGENT_AFTER" ]
+[ -f /var/lib/mirv-agent/queue.json ]
+grep -q '"state":"succeeded"' /var/lib/mirv-agent/update-state.json
+[ -x /opt/mirv-agent/mirv-agent.previous ]
+[ "$(/opt/mirv-agent/mirv-agent.previous version | awk '{print $1}')" = "0.5.1" ]
+ps -eo user:20,args | grep -Eq '^mirv-agent +/opt/mirv-agent/mirv-agent run'
+kill $FAKE || true
+echo "update 0.5.1 to 0.5.2 installer e2e passed"
+CONTAINER
+sed -i "s#WORKDIR#$work#" "$repo/$work/e2e/update-052-test.sh"
+if ! docker run --rm -u 0:0 --name "$name" -v "$repo:/work" -w /work "$AGENT_IMAGE" sh "/work/$work/e2e/update-052-test.sh" 2>&1 | tee "$repo/$work/e2e/update-052.log" | tail -60; then
+  tail -120 "$repo/$work/e2e/update-052.log" >&2
+  fail "0.5.1 to 0.5.2 update e2e failed"
+fi
+grep -q "update 0.5.1 to 0.5.2 installer e2e passed" "$repo/$work/e2e/update-052.log" || fail "0.5.1 to 0.5.2 update e2e incomplete"
+pass "unsigned 0.5.1 -> 0.5.2 update e2e preserves config, credentials and rollback"
 
 # Negative update container: bad artifact digest must fail without replacing.
 name="mirv-installer-update-bad-$$"

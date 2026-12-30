@@ -9,20 +9,105 @@ in TMS #300 and PR #10 checks.
 Status: implementation and automated checks are complete for the revised
 architecture. The configured MIRV server is the trust source for installation
 and updates; publisher signing, embedded keys, key rotation and GitHub Actions
-signing secrets are not used. `v0.5.0` was published on 27.12.2026 (tag
-`v0.5.0`, schema 51); future release publication remains an explicit owner
-gate and branch pushes never publish releases. The current `main` branch is
-schema 53 (agent foundation 035–048, Inventory identity 049–050, unsigned
-artifact catalog migration 051, Inventory MCP parity 052 and Runbooks MCP
-parity 053) and is prepared for `v0.5.1`.
+signing secrets are not used. `v0.5.1` was published on 29.12.2026 (tag `v0.5.1`, schema 53); future release
+publication remains an explicit owner gate and branch pushes never publish
+releases. The current `main` branch is schema 55 (agent foundation 035–048,
+Inventory identity 049–050, unsigned artifact catalog 051, Inventory MCP
+parity 052, Runbooks MCP parity 053, keyless enrollment approval 054 and
+inventory status links 055) and is prepared for `v0.5.2`.
 
-Post-0.5.0 work on `main` (TMS #316–#318, #226, #351) adds Inventory/Stock/
-Runbooks MCP parity, Runbook attachment deletion UI, an explicit validated
+## TMS #352 — 0.5.2 acceptance verification
+
+- Installation page/config packages: `tests/agent-install-packages-smoke.sh`
+  (run against the built release image) verifies install options, all seven
+  keyless and automatic package downloads with `no-store` headers, no key in
+  URLs/filenames, patched Windows EXE/MSI bootstrap extraction and NSIS CRC,
+  arm64 DEB/RPM metadata/bootstrap, keyless DEB service pending → admin
+  approval → inventory → manual inventory, automatic-key DEB immediate
+  enrollment with no retained key/config/arg leakage, and keyless RPM
+  pending/approval/inventory; a full-pending-queue initial 429 scenario
+  verifies protected pending state/`retry_at`, service start/restart without
+  early retry, automatic Retry-After retry, approval, first inventory and no
+  duplicate identity/agent. The installer smoke checks MSI hidden
+  properties/custom actions, package embedded-bootstrap placeholders, existing
+  binary/DEB/RPM preseed, upgrade, `0.5.1 -> 0.5.2` update preserving
+  config/credentials/`.previous`, and update negative checks. Its package API
+  tests also cover invalid/revoked/expired/exhausted keys, org mismatch,
+  unbound instance `organization_required`, organization-key resolution and
+  no key in URL/filename/headers.
+- Keyless registration/security: `tests/agent-smoke.py` verifies Ed25519
+  proof-of-possession with short-lived one-time challenges, replay before and
+  after approval, parallel replay, signature-field/capabilities tampering,
+  foreign challenge, simulated lost-response retry preserving agent_id,
+  revoked/rejected refusal, active credential preservation, foreign-public-key
+  challenge/invalid-signature/replay floods not consuming victim quota with
+  legitimate registration afterwards, TCP-peer IP rate limits with spoofed
+  forwarding headers ignored for untrusted peers, trusted reverse-proxy
+  client IP selection (explicit `MIRV_TRUSTED_PROXIES`, right-to-left chain,
+  malformed fallback, IPv4/IPv6), bounded Retry-After/`retry_at` persistence
+  for first challenge/enroll and repeated polling 429 with the same identity
+  and terminal rejection, pending queue coalescing/approve/reject and org
+  authorization, same-agent credential reissue, no duplicate agents, key-mode
+  preservation and request-specific inventory result links.
+  `tests/schema-smoke.sh` covers expired challenge rejection in SQL, 24h
+  pending TTL cleanup preserving approved/rejected records, stale identity
+  re-registration, rejected non-revival, concurrent atomic queue-cap
+  enforcement near 500, and valid identity quota/replay/concurrency behavior
+  (`enroll_keyless` allows 240 then rejects, replay leaves attempts unchanged,
+  concurrent near-limit calls accept exactly one and consume one challenge).
+  `tests/compose-smoke.sh` runs `tests/trusted-proxy-smoke.py` after
+  recreating only the app with an explicit trusted proxy allowlist, verifying
+  different client IPs behind one proxy, one-client exhaustion not blocking
+  another, IPv4/IPv6, rightmost chain and malformed-header peer fallback, and
+  enroll failure buckets. `tests/agent-install-packages-smoke.sh` verifies a
+  real Linux keyless DEB initial enroll 429 preserves protected pending state
+  and service across restart, retries automatically after Retry-After, then
+  approves and completes the first inventory with one identity/agent and no
+  duplicates. The hourly agent worker reuses `enroll_cleanup`.
+- Pending queue pagination and existing-key UI: `tests/compose-smoke.sh`
+  seeds >100 pending entries; `web/agents-smoke.mjs` processes entries beyond
+  the first page in Chromium and Firefox, and verifies reusing an active key
+  after reload, protected input/no browser storage/URL leakage, org mismatch,
+  invalid/revoked/exhausted keys, explicit unbound-instance organization
+  selection and package downloads against published packages or deterministic
+  route-mocked package metadata/API responses in the PR smoke image. Additional
+  UI checks cover pending/failed requests never borrowing the previous
+  snapshot, separate last-successful/current links and direct opening of the
+  linked snapshot.
+- Inventory failure regression and UI: Go tests cover non-nil observation
+  identifier arrays; SQL normalization accepts legacy `null`; real Linux
+  snapshot upload/processing is verified in keyless e2e and configured package
+  tests; `web/agents-smoke.mjs` verifies pending approval queue UI with
+  independent pagination, simplified install page/no artifact table,
+  inventory failure reason, manual retry success, pending/failed isolation
+  and separate last-successful/current snapshot/asset/discovered links,
+  localized history without raw event codes, desktop/mobile, light/dark,
+  keyboard and RU/EN. Connection status is not treated as inventory success.
+  `tests/agent-smoke.py` verifies result linking by `result.sample_id` within
+  org/agent scope, unchanged-content dedup receipts without extra snapshots,
+  older snapshot links after later delivery, pending/failed unlinked fields,
+  unknown/other-agent samples honestly unlinked and direct snapshot access.
+- Upgrade and credentials: `tests/org-upgrade-smoke.sh` with
+  `MIRV_UPGRADE_FROM=v0.5.1` upgrades published schema 53 to schema 55 with
+  populated agent/Inventory/stock/Runbooks data, repeat migration, restart and
+  MCP reads; `v0.5.0` (schema 51) and historical paths remain. Agent
+  package/self-update tests cover `0.5.1 -> 0.5.2` preserving config,
+  credentials and `.previous`.
+- Windows and arm64 runtime installation are explicitly unverified on tomas
+  (no Windows/arm64 host); package structure/extraction/cross-compilation are
+  automated, while real target-OS checks remain post-release owner tests.
+- Release gate: PR prepared after self-review; release publication requires
+  independent review, green CI on the exact commit and explicit owner
+  approval. No release was published by this task.
+
+Post-0.5.0 work on `main` (TMS #316–#318, #226, #351) added Inventory/Stock/
+Runbooks MCP parity, Runbook attachment deletion UI and an explicit validated
 `min_version` in release builds (`0.5.0` for `v0.5.1`, so installed `0.5.0`
-agents can self-update), and a permanent upgrade regression from published
-`v0.5.0` (schema 51) to schema 53 with populated Inventory, stock, Runbooks
-attachments and agent data, repeated migration, app restart and MCP reads.
-No new services, protocol changes or table/data rewrites are introduced.
+agents can self-update), with a permanent upgrade regression from published
+`v0.5.0` (schema 51) to schema 53. `v0.5.1` was published on 29.12.2026; TMS
+#352 on `main` prepares `v0.5.2` (schema 55) with keyless pending approval,
+configured package downloads, the observation identifier fix and enriched
+agent inventory result/history APIs. No new services are introduced.
 
 ## Requirement checklist and verdict (revised TMS #300)
 
@@ -86,7 +171,7 @@ cross-compile, matching CI):
   artifact sync/manifest validation without signatures, update request
   validation/coalescing/authorization, ACL/cross-tenant negatives, snapshot
   history/retention, restore of nonempty agent data, upgrades from published
-  releases (e.g. `v0.4.0-rc.2` schema 34 to current schema 53 and `v0.5.0`
+  releases (e.g. `v0.4.0-rc.2` schema 34, `v0.5.0` schema 51 and `v0.5.1` schema 53 to current schema 55 and `v0.5.0`
   schema 51 to 53 with populated Inventory/stock/Runbooks attachments/agent
   data, repeated migration, restart and MCP reads in CI and release workflow)
   and browser UX (`web/agents-smoke.mjs`, Chromium/Firefox in CI).
@@ -112,23 +197,25 @@ cross-compile, matching CI):
   guardrails (manual `workflow_dispatch` only, no signing secret/key/
   `mirv-agentsign`, explicit `min_version` input and `--min-version` flag),
   rejects missing/malformed/newer `min_version` values before building,
-  builds all 11 `v0.5.1` artifacts with `min_version=0.5.0` and unsigned
+  builds all 11 `v0.5.2` artifacts with `min_version=0.5.0` and unsigned
   catalog without keys, checks exact manifest fields/version metadata (no
   `key_id`/`signature`), builds the
   server image from the staged catalog, verifies the exact image serves the
   exact manifest, all artifacts, and unsigned
   scripts; rejects a mismatched manifest for the same image; installs the
   exact built release artifact from a fake configured server and verifies
-  enrollment/first snapshot/config ownership/version. No release or
-  production secret is touched. Negative unit/e2e coverage for incompatible
-  `min_version`, downgrade refusal and rollback is retained.
+  enrollment/first snapshot/config ownership/version; `tests/agent-install-packages-smoke.sh`
+  verifies configured keyless/auto package downloads and real Linux DEB/RPM
+  installs. No release or production secret is touched. Negative unit/e2e
+  coverage for incompatible `min_version`, downgrade refusal and rollback is
+  retained.
 
 ### 4. Compatibility and principal limitations
 
 - Existing registered agents, credentials, config, schedules and snapshot
   history are preserved; new installer/update preserves `config.json`,
   `agent_id` and credentials (tested in update e2e including `0.5.0 -> 0.5.1`).
-  Normal inventory/config/diagnostics APIs are unchanged. `v0.5.1` release
+  Normal inventory/config/diagnostics APIs are unchanged. `v0.5.2` release
   manifests declare `min_version=0.5.0`; agents below the declared minimum are
   still rejected with `min_version_not_met`, and downgrade/rollback negatives
   remain covered by manager/apply tests.
@@ -167,8 +254,8 @@ but remain post-release owner practical tests:
    checks; install both real products on a target host as a post-release test.
 5. **PowerShell** if `pwsh` is unavailable: syntax/selector check is skipped
    locally when missing and runs in CI when available.
-6. **Release publication**: `v0.5.0` was published on 27.12.2026; owner must
-   approve future publication (`v0.5.1` is not published yet); the manual
+6. **Release publication**: `v0.5.1` was published on 29.12.2026; owner must
+   approve future publication (`v0.5.2` is prepared and not published yet); the manual
    release workflow builds/verifies the unsigned catalog/image and requires no
    signing keys or secrets. Repository default catalog remains empty and
    fail-closed; branch pushes never publish. The release workflow requires the
@@ -189,9 +276,10 @@ node tests/mirv-agent-schema-smoke.mjs
 node tests/agent-prototype-smoke.mjs
 ./tests/agent-installer-smoke.sh   # unsigned install/update/rollback/coexistence e2e
 ./tests/agent-unsigned-upgrade-smoke.sh # migration 051 compatibility/unsigned catalog
-./tests/agent-release-smoke.sh     # 11-artifact v0.5.1/min_version=0.5.0 build, exact image serve/install, negatives
+./tests/agent-release-smoke.sh     # 11-artifact v0.5.2/min_version=0.5.0 build, exact image serve/install, configured package e2e, negatives
 ./tests/compose-smoke.sh           # schema/agent/matching/restore/upgrade/browser smoke
-MIRV_UPGRADE_FROM=v0.5.0 ./tests/org-upgrade-smoke.sh # filled v0.5.0 schema 51->53 regression
+MIRV_UPGRADE_FROM=v0.5.0 ./tests/org-upgrade-smoke.sh # filled v0.5.0 schema 51->55 regression
+MIRV_UPGRADE_FROM=v0.5.1 ./tests/org-upgrade-smoke.sh # filled v0.5.1 schema 53->55 regression
 ```
 
 CI on PR #10 (branch `agent-0.5-control`) runs:
@@ -202,7 +290,8 @@ vulnerability scan), reproducible builds for all four artifacts, installer
 packaging/unsigned update/Linux container e2e, and release build/exact image
 serving/install smoke (`agent-release`). CI result for the final commit is
 tracked in TMS #300/PR #10; task #225 remains a stage record. Current `main`
-and v0.5.1 PR CI additionally run the `v0.5.0` upgrade regression and the
-explicit `min_version=0.5.0` release manifest checks; no release is published
-until all required checks are green and the owner approves publication
+and v0.5.2 PR CI additionally run the `v0.5.0`/`v0.5.1` upgrade regressions,
+the explicit `min_version=0.5.0` release manifest checks and configured
+keyless/auto package e2e; no release is published until all required checks
+are green, independent review is complete and the owner approves publication
 separately.

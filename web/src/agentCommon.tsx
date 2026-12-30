@@ -10,8 +10,13 @@ export type Agent={id:string;org_id:string;org_name:string;hostname:string;os:st
  collector_version:string;capabilities:string[];config_revision:number;last_seen_at:string|null;enrolled_at:string;
  archived_at:string|null;revoked_at:string|null;version:number;created_at:string;updated_at:string;
  status:'online'|'degraded'|'offline'|'never_seen';group:{id:string;name:string}|null;last_inventory_at:string|null;
- next_inventory_at:string|null;active_request_count:number;role?:string;effective_schedule?:Schedule|null;
- active_requests?:RequestRow[];latest_snapshot?:SnapshotSummary|null;versions?:{version:string;collector_version:string;at:string}[]};
+ next_inventory_at:string|null;active_request_count:number;latest_inventory_state?:string|null;
+ latest_inventory_error_code?:string|null;latest_inventory_request_at?:string|null;role?:string;effective_schedule?:Schedule|null;
+ active_requests?:RequestRow[];latest_inventory_request?:RequestRow|null;
+ latest_successful_inventory_request?:RequestRow|null;
+ latest_inventory_linked_assets?:{id:string;name:string}[];
+ latest_inventory_discovered?:{id:string;entity_kind:string;match_state:string;hostname:string;component?:string;label:string}[];
+ latest_snapshot?:SnapshotSummary|null;versions?:{version:string;collector_version:string;at:string}[]};
 
 export type Schedule={id:string;scope_type:'global'|'org'|'group'|'agent';scope_id:string|null;org_id?:string|null;
  kind:'interval'|'time'|'cron';interval_seconds:number|null;time_of_day:string|null;cron:string|null;timezone:string;
@@ -23,7 +28,13 @@ export type RequestRow={id:string;request_id:string;org_id:string;agent_id:strin
  kind:'inventory'|'config'|'diagnostics'|'update';reason:string;payload:Record<string,unknown>;
  state:'pending'|'running'|'succeeded'|'failed'|'canceled';requested_by:string|null;batch_id:string|null;
  schedule_id:string|null;scheduled_for:string|null;result:Record<string,unknown>|null;error_code:string|null;
- error_message:string|null;created_at:string;updated_at:string;version:number;events?:RequestEvent[]};
+ error_message:string|null;created_at:string;updated_at:string;version:number;events?:RequestEvent[];
+ snapshot_id?:string|null;snapshot_sample_id?:string|null;result_sample_id?:string|null;result_linked?:boolean;
+ snapshot_received_at?:string|null;snapshot_collected_at?:string|null;
+ request_kind?:string;request_reason?:string;request_state?:string};
+
+export type PendingEnrollment={id:string;hostname:string;os:string;arch:string;agent_version:string;
+ capabilities:string[];identity_fingerprint:string;status:string;created_at:string;updated_at:string;last_request_at:string};
 
 export type KeyRow={id:string;scope:'instance'|'org';key_kind:string;org_id:string|null;label:string;
  binding_department_id:string|null;binding_department_name:string|null;binding_location_id:string|null;
@@ -71,8 +82,13 @@ const errors:Record<string,[string,string]>={
  unauthenticated:['Сессия завершена. Войдите снова.','Session ended. Sign in again.'],
  unavailable:['Сервис недоступен','Service unavailable'],
  invalid_registration_key:['Ключ регистрации недействителен','Registration key is invalid'],
+ invalid_enrollment_signature:['Не удалось подтвердить идентичность агента','Agent identity verification failed'],
+ enrollment_rejected:['Регистрация агента отклонена администратором','Agent registration was rejected by an administrator'],
  request_unavailable:['Запрос недоступен','Request unavailable'],
- result_conflict:['Конфликт результата запроса','Request result conflict']
+ result_conflict:['Конфликт результата запроса','Request result conflict'],
+ organization_required:['Для ключа экземпляра выберите организацию','Select an organization for this instance key'],
+ invalid_enrollment_challenge:['Запрос регистрации устарел. Повторите попытку.','Registration request expired. Try again.'],
+ download_failed:['Не удалось скачать пакет','Could not download the package']
 };
 export function errCode(e:unknown):string{
  return e&&typeof e==='object'&&'message' in e?String((e as {message?:unknown}).message||'unavailable'):'unavailable';
@@ -108,4 +124,81 @@ export function scheduleSummary(s:Schedule,lang:Lang):string{
  if(s.kind==='interval')return (ru?'Интервал: ':'Interval: ')+(s.interval_seconds??0)+(ru?' сек':' sec');
  if(s.kind==='time')return (ru?'Время: ':'Time: ')+(s.time_of_day||'—')+' · '+s.timezone;
  return 'CRON: '+(s.cron||'—')+' · '+s.timezone;
+}
+
+const kindLabels:{[key:string]:[string,string]}={inventory:['Инвентаризация','Inventory'],config:['Конфигурация','Configuration'],diagnostics:['Диагностика','Diagnostics'],update:['Обновление','Update']};
+const stateLabels:{[key:string]:[string,string]}={pending:['Ожидает','Pending'],running:['Выполняется','Running'],succeeded:['Выполнена','Succeeded'],failed:['Ошибка','Failed'],canceled:['Отменена','Canceled']};
+const reasonLabels:{[key:string]:[string,string]}={manual:['Ручной запуск','Manual run'],bulk:['Массовый запуск','Bulk run'],schedule:['Расписание','Schedule'],enroll:['Регистрация','Enrollment']};
+const errorLabels:{[key:string]:[string,string]}={
+ collection_failed:['Не удалось собрать данные на устройстве','Collection failed on the device'],
+ snapshot_rejected:['Сервер отклонил снимок','The server rejected the snapshot'],
+ delivery_pending:['Снимок ожидает повторной доставки','Snapshot delivery is pending retry'],
+ last_collection_failed:['Не удалось сохранить время сбора','Could not save collection time'],
+ snapshot_store_failed:['Не удалось сохранить снимок локально','Could not store the snapshot locally'],
+ invalid_request:['Некорректный запрос','Invalid request'],
+ authentication_failed:['Ошибка аутентификации агента','Agent authentication failed'],
+ diagnostics_failed:['Не удалось выполнить диагностику','Diagnostics failed'],
+ update_unavailable:['Обновление недоступно','Update unavailable'],
+ update_failed:['Не удалось выполнить обновление','Update failed'],
+ invalid_update:['Некорректный запрос обновления','Invalid update request'],
+ unsupported_request:['Запрос не поддерживается агентом','Request is not supported by the agent'],
+ result_too_large:['Результат запроса слишком большой','Request result is too large'],
+ request_failed:['Не удалось выполнить запрос','Request failed']
+};
+export function requestKindLabel(kind:string|undefined|null,lang:Lang):string{
+ const m=kindLabels[kind||'']; return m?m[lang==='ru'?0:1]:(lang==='ru'?'Запрос':'Request');
+}
+export function requestStateLabel(state:string|undefined|null,lang:Lang):string{
+ const m=stateLabels[state||'']; return m?m[lang==='ru'?0:1]:(state||'—');
+}
+export function requestReasonLabel(reason:string|undefined|null,lang:Lang):string{
+ const m=reasonLabels[reason||'']; return m?m[lang==='ru'?0:1]:(reason||'—');
+}
+export function requestErrorText(code:string|undefined|null,message:string|undefined|null,lang:Lang):string{
+ const m=errorLabels[code||'']; const base=m?m[lang==='ru'?0:1]:(lang==='ru'?'Не удалось выполнить запрос':'Request failed');
+ const clean=(message||'').trim();
+ return clean && clean!=='snapshot rejected' && clean!==code ? base+' · '+clean : base;
+}
+export function actorLabel(actor:string|undefined|null,lang:Lang):string{
+ const m:{[key:string]:[string,string]}={user:['Пользователь','User'],agent:['Агент','Agent'],system:['Система','System'],mcp:['MCP','MCP']};
+ const v=m[actor||'']; return v?v[lang==='ru'?0:1]:(lang==='ru'?'Система':'System');
+}
+export type AgentEventLike={kind:string;action?:string;to_state?:string;from_state?:string|null;request_kind?:string;request_reason?:string;request_state?:string;error_code?:string|null;details?:Record<string,unknown>;occurred_at:string};
+export function agentEventText(item:AgentEventLike,lang:Lang):string{
+ const ru=lang==='ru';
+ const details=item.details||{};
+ const errorCode=(typeof details.error_code==='string'&&details.error_code)||item.error_code||'';
+ if(item.kind==='request'){
+  const kind=requestKindLabel(item.request_kind,lang);
+  const from=item.from_state?requestStateLabel(item.from_state,lang):(ru?'создан':'created');
+  const to=requestStateLabel(item.to_state||item.action,lang);
+  const error=errorCode?': '+requestErrorText(errorCode,'',lang):'';
+  return kind+': '+from+' → '+to+error;
+ }
+ if(item.kind==='snapshot'){
+  const sample=typeof details.sample_id==='string'?details.sample_id.slice(0,8):'';
+  return (ru?'Получен снимок':'Snapshot received')+(sample?' · '+sample:'');
+ }
+ const action=item.action||'';
+ if(action==='agent.enrolled')return ru?'Агент зарегистрирован':'Agent enrolled';
+ if(action==='agent.enrollment.approve')return ru?'Регистрация ожидающего агента одобрена':'Pending agent registration approved';
+ if(action==='agent.enrollment.reject')return ru?'Регистрация ожидающего агента отклонена':'Pending agent registration rejected';
+ if(action==='agent.request.canceled')return ru?'Запрос агента отменён':'Agent request canceled';
+ if(action.startsWith('request.result.')){
+  const result=action.slice('request.result.'.length);
+  const kind=typeof details.kind==='string'?requestKindLabel(details.kind,lang):(ru?'Запрос':'Request');
+  if(result==='succeeded')return kind+': '+(ru?'выполнен':'succeeded');
+  if(result==='failed')return kind+': '+(ru?'ошибка':'failed')+(errorCode?' · '+requestErrorText(errorCode,'',lang):'');
+  if(result==='canceled')return kind+': '+(ru?'отменён':'canceled');
+  return kind+': '+requestStateLabel(result,lang);
+ }
+ if(action==='snapshot.received')return ru?'Снимок принят сервером':'Snapshot accepted by the server';
+ if(action==='snapshot.duplicate')return ru?'Повторный снимок принят идемпотентно':'Duplicate snapshot accepted idempotently';
+ if(action==='agent.discovered.auto_create')return ru?'Создана карточка для обнаруженного устройства':'Card created for discovered device';
+ if(action==='agent.discrepancy.detected')return ru?'Обнаружено расхождение инвентаризации':'Inventory discrepancy detected';
+ if(action==='agent.credential.rotate')return ru?'Credentials агента обновлены':'Agent credentials rotated';
+ if(action==='agent.revoke')return ru?'Агент отозван':'Agent revoked';
+ if(action==='agent.archive')return ru?'Агент архивирован':'Agent archived';
+ if(action==='agent.restore')return ru?'Агент восстановлен из архива':'Agent restored';
+ return ru?'Событие агента':'Agent event';
 }

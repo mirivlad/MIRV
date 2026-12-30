@@ -4,6 +4,7 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -13,12 +14,14 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 var agentArchPattern = regexp.MustCompile(`^[a-z0-9_.-]{1,64}$`)
@@ -41,6 +44,7 @@ type agentPrincipal struct {
 type agentContextKey struct{}
 
 func (s *identity) registerAgent(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/v1/mirv-agent/enroll/challenge", s.agentKeylessChallenge)
 	mux.HandleFunc("POST /api/v1/mirv-agent/enroll", s.agentEnroll)
 	mux.HandleFunc("GET /api/v1/mirv-agent/config", s.agentConfig)
 	mux.HandleFunc("POST /api/v1/mirv-agent/requests/{request_id}/result", s.agentRequestResult)
@@ -75,18 +79,132 @@ func agentTokenDigest(token, prefix string) ([]byte, bool) {
 	return digest[:], true
 }
 
-func agentRemoteIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
+type trustedProxySet []netip.Prefix
+
+func parseTrustedProxies(raw string) (trustedProxySet, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	if len(parts) > 64 {
+		return nil, errors.New("too many trusted proxies")
+	}
+	trusted := make(trustedProxySet, 0, len(parts))
+	for _, part := range parts {
+		token := strings.TrimSpace(part)
+		if token == "" || len(token) > 64 {
+			return nil, errors.New("invalid trusted proxy")
+		}
+		var prefix netip.Prefix
+		if strings.Contains(token, "/") {
+			p, err := netip.ParsePrefix(token)
+			if err != nil || p.Addr().Zone() != "" {
+				return nil, errors.New("invalid trusted proxy")
+			}
+			bits := p.Bits()
+			addr := p.Addr()
+			if addr.Is4In6() {
+				if bits < 96 {
+					return nil, errors.New("invalid trusted proxy")
+				}
+				addr = addr.Unmap()
+				bits -= 96
+			}
+			prefix = netip.PrefixFrom(addr, bits)
+		} else {
+			addr, err := netip.ParseAddr(token)
+			if err != nil || addr.Zone() != "" {
+				return nil, errors.New("invalid trusted proxy")
+			}
+			if addr.Is4In6() {
+				addr = addr.Unmap()
+			}
+			prefix = netip.PrefixFrom(addr, addr.BitLen())
+		}
+		if !prefix.IsValid() || prefix.Bits() == 0 || prefix.Addr().Zone() != "" ||
+			prefix.Addr().IsUnspecified() || prefix.Addr().IsMulticast() {
+			return nil, errors.New("invalid trusted proxy")
+		}
+		trusted = append(trusted, prefix.Masked())
+	}
+	return trusted, nil
+}
+
+func agentAddrTrusted(addr netip.Addr, trusted trustedProxySet) bool {
+	for _, prefix := range trusted {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseAgentPeer(remoteAddr string) (netip.Addr, bool) {
+	host, _, err := net.SplitHostPort(remoteAddr)
 	if err != nil {
-		host = r.RemoteAddr
+		host = remoteAddr
 	}
-	if host == "" {
-		host = "unknown"
+	host = strings.TrimSpace(host)
+	if host == "" || len(host) > 128 {
+		return netip.Addr{}, false
 	}
-	if len(host) > 128 {
-		host = host[:128]
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return netip.Addr{}, false
 	}
-	return host
+	return addr.WithZone("").Unmap(), true
+}
+
+func forwardedAgentClientIP(values []string, trusted trustedProxySet) (netip.Addr, bool) {
+	seen := 0
+	for index := len(values) - 1; index >= 0; index-- {
+		value := values[index]
+		end := len(value)
+		for {
+			comma := strings.LastIndexByte(value[:end], ',')
+			token := strings.TrimSpace(value[comma+1 : end])
+			end = comma
+			if token == "" || len(token) > 64 {
+				return netip.Addr{}, false
+			}
+			addr, err := netip.ParseAddr(token)
+			if err != nil || addr.Zone() != "" || addr.IsUnspecified() || addr.IsMulticast() {
+				return netip.Addr{}, false
+			}
+			addr = addr.Unmap()
+			seen++
+			if seen > 32 {
+				return netip.Addr{}, false
+			}
+			if !agentAddrTrusted(addr, trusted) {
+				return addr, true
+			}
+			if comma < 0 {
+				break
+			}
+		}
+	}
+	return netip.Addr{}, false
+}
+
+// agentRemoteIP returns the registration/rate-limit client address. It uses
+// the direct TCP peer by default. Only when that peer is explicitly listed in
+// MIRV_TRUSTED_PROXIES is the rightmost untrusted address in X-Forwarded-For
+// used; malformed or missing chains safely fall back to the peer. Other
+// forwarding headers are always ignored.
+func (s *identity) agentRemoteIP(r *http.Request) string {
+	peer, ok := parseAgentPeer(r.RemoteAddr)
+	if !ok {
+		return "unknown"
+	}
+	if len(s.trustedProxies) == 0 || !agentAddrTrusted(peer, s.trustedProxies) {
+		return peer.String()
+	}
+	if client, ok := forwardedAgentClientIP(r.Header.Values("X-Forwarded-For"), s.trustedProxies); ok {
+		return client.String()
+	}
+	return peer.String()
 }
 
 func agentHasHeader(r *http.Request, name string) bool {
@@ -177,12 +295,18 @@ func (s *identity) agentEnroll(w http.ResponseWriter, r *http.Request) {
 			DepartmentID *string `json:"department_id"`
 			LocationID   *string `json:"location_id"`
 		} `json:"binding"`
+		Identity *struct {
+			Algorithm string `json:"algorithm"`
+			PublicKey string `json:"public_key"`
+			Signature string `json:"signature"`
+		} `json:"identity"`
 		Hostname     string   `json:"hostname"`
 		OS           string   `json:"os"`
 		Arch         string   `json:"arch"`
 		AgentVersion string   `json:"agent_version"`
 		Capabilities []string `json:"capabilities"`
 		Nonce        string   `json:"nonce"`
+		Challenge    string   `json:"challenge"`
 	}
 	if !agentDecodeJSON(w, r, &in, agentEnrollMaxBytes) {
 		return
@@ -205,13 +329,24 @@ func (s *identity) agentEnroll(w http.ResponseWriter, r *http.Request) {
 	if len([]rune(in.RegistrationKey)) > 256 {
 		validBinding = false
 	}
+	keyProvided := in.RegistrationKey != ""
 	keyDigest, keyOK := agentTokenDigest(in.RegistrationKey, "mirvk_")
+	if !keyProvided {
+		if in.Identity == nil {
+			failure(w, 401, "invalid_registration_key")
+			return
+		}
+		s.agentKeylessEnroll(w, r, in.Identity.Algorithm, in.Identity.PublicKey, in.Identity.Signature,
+			hostname, osName, in.Arch, in.AgentVersion, in.Capabilities, in.Nonce, in.Challenge,
+			in.SchemaVersion, validBinding, org != nil || dept != nil || loc != nil)
+		return
+	}
 	var limitKey any
 	if keyOK {
 		limitKey = keyDigest
 	}
 	allowed := false
-	err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.enroll_limit($1,$2)", agentRemoteIP(r), limitKey).Scan(&allowed)
+	err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.enroll_limit($1,$2)", s.agentRemoteIP(r), limitKey).Scan(&allowed)
 	if err != nil {
 		kbError(w, err)
 		return
@@ -268,6 +403,189 @@ func (s *identity) agentEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 	obj["credential"] = credential
 	jsonResponse(w, http.StatusCreated, obj)
+}
+
+func agentIdentitySignatureMessage(origin, challenge, nonce, hostname, osName, arch, version, publicKey string, capabilities []string) []byte {
+	var out strings.Builder
+	field := func(value string) {
+		out.WriteString(strconv.Itoa(len(value)))
+		out.WriteByte(':')
+		out.WriteString(value)
+		out.WriteByte('|')
+	}
+	out.WriteString("mirv-agent-enroll-v2|")
+	for _, value := range []string{origin, challenge, nonce, hostname, osName, arch, version, publicKey} {
+		field(value)
+	}
+	out.WriteString(strconv.Itoa(len(capabilities)))
+	out.WriteByte('|')
+	for _, capability := range capabilities {
+		field(capability)
+	}
+	return []byte(out.String())
+}
+
+func (s *identity) agentKeylessChallenge(w http.ResponseWriter, r *http.Request) {
+	if !agentOriginOK(w, r, s.origin) {
+		return
+	}
+	if s.rejectAgentNonBearer(w, r) {
+		return
+	}
+	var allowed bool
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.enroll_challenge_limit($1)", s.agentRemoteIP(r)).Scan(&allowed); err != nil {
+		kbError(w, err)
+		return
+	}
+	if !allowed {
+		w.Header().Set("Retry-After", "60")
+		failure(w, 429, "rate_limited")
+		return
+	}
+	var in struct {
+		SchemaVersion int `json:"schema_version"`
+		Identity      *struct {
+			Algorithm string `json:"algorithm"`
+			PublicKey string `json:"public_key"`
+		} `json:"identity"`
+	}
+	if !agentDecodeJSON(w, r, &in, 8192) {
+		return
+	}
+	if in.SchemaVersion != 1 || in.Identity == nil || in.Identity.Algorithm != "ed25519" {
+		failure(w, 400, "invalid_input")
+		return
+	}
+	publicKey, ok := decodeAgentIdentityToken(in.Identity.PublicKey, ed25519.PublicKeySize)
+	if !ok {
+		failure(w, 400, "invalid_input")
+		return
+	}
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		failure(w, 503, "unavailable")
+		return
+	}
+	challenge := base64.RawURLEncoding.EncodeToString(raw[:])
+	challengeDigest := sha256.Sum256([]byte(challenge))
+	identityDigest := sha256.Sum256(publicKey)
+	var expiresAt time.Time
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.enroll_challenge_create($1,$2,$3,$4)",
+		identityDigest[:], challengeDigest[:], s.origin, 120).Scan(&expiresAt); err != nil {
+		kbError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	jsonResponse(w, 200, map[string]any{
+		"challenge":  challenge,
+		"expires_at": expiresAt.UTC().Format(time.RFC3339Nano),
+	})
+}
+
+func decodeAgentIdentityToken(value string, size int) ([]byte, bool) {
+	raw, err := base64.RawURLEncoding.DecodeString(value)
+	if err != nil || len(raw) != size || base64.RawURLEncoding.EncodeToString(raw) != value {
+		return nil, false
+	}
+	return raw, true
+}
+
+func (s *identity) keylessFailure(w http.ResponseWriter, r *http.Request, status int, code string) {
+	var allowed bool
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.enroll_keyless_failure_limit($1)", s.agentRemoteIP(r)).Scan(&allowed); err != nil {
+		kbError(w, err)
+		return
+	}
+	if !allowed {
+		w.Header().Set("Retry-After", "60")
+		failure(w, 429, "rate_limited")
+		return
+	}
+	failure(w, status, code)
+}
+
+func (s *identity) agentKeylessEnroll(w http.ResponseWriter, r *http.Request, algorithm, publicKeyText, signatureText,
+	hostname, osName, arch, agentVersion string, capabilities []string, nonce, challenge string,
+	schemaVersion int, validBinding bool, bindingProvided bool) {
+	if !validBinding || schemaVersion != 1 || bindingProvided || algorithm != "ed25519" ||
+		hostname == "" || len([]rune(hostname)) > 255 || strings.ContainsAny(hostname, "\x00\r\n\t") ||
+		osName == "" || len([]rune(osName)) > 128 || strings.ContainsAny(osName, "\x00\r\n\t") ||
+		!agentArchPattern.MatchString(arch) || agentVersion == "" || len([]rune(agentVersion)) > 64 || strings.ContainsRune(agentVersion, 0) ||
+		len([]rune(nonce)) < 16 || len([]rune(nonce)) > 256 || !agentNoncePattern.MatchString(nonce) ||
+		capabilities == nil || len(capabilities) > 32 {
+		s.keylessFailure(w, r, 400, "invalid_input")
+		return
+	}
+	if _, ok := decodeAgentIdentityToken(challenge, 32); !ok {
+		s.keylessFailure(w, r, 400, "invalid_input")
+		return
+	}
+	for _, c := range capabilities {
+		if len(c) < 1 || len([]rune(c)) > 64 || strings.ContainsRune(c, 0) {
+			s.keylessFailure(w, r, 400, "invalid_input")
+			return
+		}
+	}
+	publicKey, ok := decodeAgentIdentityToken(publicKeyText, ed25519.PublicKeySize)
+	if !ok {
+		s.keylessFailure(w, r, 400, "invalid_input")
+		return
+	}
+	signature, ok := decodeAgentIdentityToken(signatureText, ed25519.SignatureSize)
+	if !ok {
+		s.keylessFailure(w, r, 400, "invalid_input")
+		return
+	}
+	digest := sha256.Sum256(publicKey)
+	message := agentIdentitySignatureMessage(s.origin, challenge, nonce, hostname, osName, arch, agentVersion, publicKeyText, capabilities)
+	if !ed25519.Verify(ed25519.PublicKey(publicKey), message, signature) {
+		s.keylessFailure(w, r, 401, "invalid_enrollment_signature")
+		return
+	}
+	credential, credDigest, err := randomAgentSecret("mirva_")
+	if err != nil {
+		failure(w, 503, "unavailable")
+		return
+	}
+	capJSON, _ := json.Marshal(capabilities)
+	challengeDigest := sha256.Sum256([]byte(challenge))
+	var out json.RawMessage
+	if err := s.pool.QueryRow(r.Context(), "SELECT mirv_agent.enroll_keyless($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10)",
+		digest[:], publicKey, hostname, osName, arch, agentVersion, capJSON, credDigest, challengeDigest[:], s.origin).Scan(&out); err != nil {
+		var pe *pgconn.PgError
+		if errors.As(err, &pe) {
+			switch pe.Code {
+			case "M0042":
+				s.keylessFailure(w, r, 401, "invalid_enrollment_challenge")
+				return
+			case "M0038":
+				w.Header().Set("Retry-After", "60")
+				failure(w, 429, "rate_limited")
+				return
+			}
+		}
+		kbError(w, err)
+		return
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(out, &obj); err != nil {
+		failure(w, 503, "unavailable")
+		return
+	}
+	status, _ := obj["status"].(string)
+	switch status {
+	case "pending":
+		jsonResponse(w, http.StatusAccepted, map[string]any{"status": "pending", "retry_after": 30})
+	case "rejected":
+		failure(w, 403, "enrollment_rejected")
+	case "approved":
+		delete(obj, "status")
+		obj["credential"] = credential
+		jsonResponse(w, http.StatusCreated, obj)
+	default:
+		failure(w, 503, "unavailable")
+	}
 }
 
 func (s *identity) agentConfig(w http.ResponseWriter, r *http.Request) {

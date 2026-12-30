@@ -54,12 +54,29 @@ type Request struct {
 // Bootstrap is the strict installer enrollment file.
 type Bootstrap struct {
 	ServerURL    string  `json:"server_url"`
-	Key          string  `json:"key"`
+	Key          string  `json:"key,omitempty"`
 	OS           string  `json:"os"`
 	Arch         string  `json:"arch"`
 	OrgID        *string `json:"org_id,omitempty"`
 	DepartmentID *string `json:"department_id,omitempty"`
 	LocationID   *string `json:"location_id,omitempty"`
+}
+
+// ErrPendingApproval means a keyless enrollment was registered and is waiting
+// for an administrator decision. A protected pending-enrollment file remains.
+var ErrPendingApproval = errors.New("enrollment pending administrator approval")
+
+// ErrEnrollmentRejected means an administrator rejected this keyless
+// enrollment identity.
+var ErrEnrollmentRejected = errors.New("enrollment rejected by administrator")
+
+// PendingState is the protected keyless enrollment state stored beside the
+// agent configuration until approval. It contains no secret material.
+type PendingState struct {
+	SchemaVersion int    `json:"schema_version"`
+	ServerURL     string `json:"server_url"`
+	QueuePath     string `json:"queue_path"`
+	RetryAt       string `json:"retry_at,omitempty"`
 }
 
 // Activate consumes one enrollment bootstrap, posts the strict enrollment
@@ -85,21 +102,25 @@ func Activate(ctx context.Context, request Request) error {
 		return errors.New("invalid enrollment bootstrap")
 	}
 	baseURL, err := config.NormalizeServerURL(bootstrap.ServerURL)
-	if err != nil || !protocol.ValidRegistrationKey(bootstrap.Key) ||
-		!bootstrapPlatformValid(bootstrap) {
+	if err != nil || (bootstrap.Key != "" && !protocol.ValidRegistrationKey(bootstrap.Key)) ||
+		(bootstrap.Key == "" && bootstrap.OrgID != nil) || (bootstrap.Key == "" && bootstrap.DepartmentID != nil) ||
+		(bootstrap.Key == "" && bootstrap.LocationID != nil) || !bootstrapPlatformValid(bootstrap) {
 		return errors.New("invalid enrollment bootstrap")
 	}
 	hostname, err := os.Hostname()
 	if err != nil || !validHostname(hostname) {
 		return errors.New("invalid host identity")
 	}
-	nonce, err := newNonce()
-	if err != nil {
-		return errors.New("enrollment request failed")
-	}
 	version := request.Version
 	if version == "" {
 		version = "dev"
+	}
+	if bootstrap.Key == "" {
+		return activateKeyless(ctx, request, baseURL, bootstrap, outputConfig, hostname, version)
+	}
+	nonce, err := newNonce()
+	if err != nil {
+		return errors.New("enrollment request failed")
 	}
 	enrollmentRequest := protocol.EnrollRequest{
 		SchemaVersion:   protocol.SchemaVersion,
@@ -180,6 +201,7 @@ func Activate(ctx context.Context, request Request) error {
 	if err := os.Remove(request.BootstrapPath); err != nil {
 		return errors.New("enrollment bootstrap removal failed")
 	}
+	_ = os.Remove(PendingPath(outputConfig))
 	return nil
 }
 
@@ -191,7 +213,9 @@ func ParseBootstrap(contents []byte) (Bootstrap, error) {
 		return Bootstrap{}, errors.New("invalid enrollment bootstrap")
 	}
 	if _, err := config.NormalizeServerURL(bootstrap.ServerURL); err != nil ||
-		!protocol.ValidRegistrationKey(bootstrap.Key) || !bootstrapPlatformValid(bootstrap) {
+		(bootstrap.Key != "" && !protocol.ValidRegistrationKey(bootstrap.Key)) ||
+		(bootstrap.Key == "" && (bootstrap.OrgID != nil || bootstrap.DepartmentID != nil || bootstrap.LocationID != nil)) ||
+		!bootstrapPlatformValid(bootstrap) {
 		return Bootstrap{}, errors.New("invalid enrollment bootstrap")
 	}
 	return bootstrap, nil

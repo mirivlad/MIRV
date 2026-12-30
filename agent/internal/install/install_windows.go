@@ -73,8 +73,21 @@ func Install(ctx context.Context, options Options) error {
 	configPath := filepath.Join(stateDir, "config.json")
 	queuePath := filepath.Join(stateDir, "queue.json")
 	configExists := regularFile(configPath)
+	pendingExists := enroll.PendingAvailable(configPath)
 	bootstrapPath := normalized.BootstrapPath
-	if bootstrapPath == "" && normalized.Key != "" {
+	if bootstrapPath == "" && normalized.BootstrapBase64 != "" {
+		raw, err := decodeBootstrapBase64(normalized.BootstrapBase64)
+		if err != nil {
+			return err
+		}
+		created, err := writeRawBootstrapWindows(stateDir, raw)
+		if err != nil {
+			return err
+		}
+		bootstrapPath = created
+		defer os.Remove(created)
+	}
+	if bootstrapPath == "" && normalized.ServerURL != "" {
 		created, err := writeWindowsBootstrap(stateDir, normalized)
 		if err != nil {
 			return err
@@ -89,24 +102,38 @@ func Install(ctx context.Context, options Options) error {
 			QueuePath:     queuePath,
 			Version:       buildinfo.Version,
 		}); err != nil {
-			if atomicfile.Committed(err) {
+			if errors.Is(err, enroll.ErrPendingApproval) {
+				pendingExists = true
+			} else if errors.Is(err, enroll.ErrEnrollmentRejected) {
+				return errors.New("agent enrollment rejected")
+			} else if atomicfile.Committed(err) {
 				return errors.New("enrollment committed with warning; durability not confirmed")
+			} else {
+				return errors.New("agent enrollment failed")
 			}
-			return errors.New("agent enrollment failed")
+		} else {
+			if err := protectPath(configPath, windowsSecretSDDL); err != nil {
+				return errors.New("protect enrollment configuration failed")
+			}
+			configExists = true
 		}
-		if err := protectPath(configPath, windowsSecretSDDL); err != nil {
-			return errors.New("protect enrollment configuration failed")
-		}
-		configExists = true
 	} else if configExists && bootstrapPath != "" {
 		if err := os.Remove(bootstrapPath); err != nil && !os.IsNotExist(err) {
 			return errors.New("remove unused bootstrap failed")
 		}
 	}
+	for _, name := range []string{"identity.json", "pending-enrollment.json"} {
+		path := filepath.Join(stateDir, name)
+		if regularFile(path) {
+			if err := protectPath(path, windowsSecretSDDL); err != nil {
+				return errors.New("protect enrollment state failed")
+			}
+		}
+	}
 	if err := configureWindowsService(installedBinary, configPath); err != nil {
 		return err
 	}
-	if configExists && !normalized.NoStart {
+	if (configExists || pendingExists) && !normalized.NoStart {
 		if err := startWindowsService(); err != nil {
 			return errors.New("start MirvAgent service failed")
 		}
@@ -359,6 +386,28 @@ func removeWindowsService() error {
 		return errors.New("delete MirvAgent service failed")
 	}
 	return nil
+}
+
+func writeRawBootstrapWindows(stateDir string, raw []byte) (string, error) {
+	file, err := os.CreateTemp(stateDir, ".bootstrap-*.json")
+	if err != nil {
+		return "", errors.New("create bootstrap file failed")
+	}
+	path := file.Name()
+	if _, err := file.Write(raw); err != nil {
+		_ = file.Close()
+		_ = os.Remove(path)
+		return "", errors.New("write bootstrap failed")
+	}
+	if err := file.Close(); err != nil {
+		_ = os.Remove(path)
+		return "", errors.New("write bootstrap failed")
+	}
+	if err := protectPath(path, windowsSecretSDDL); err != nil {
+		_ = os.Remove(path)
+		return "", errors.New("protect bootstrap file failed")
+	}
+	return path, nil
 }
 
 func writeWindowsBootstrap(stateDir string, options Options) (string, error) {

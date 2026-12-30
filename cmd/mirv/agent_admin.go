@@ -58,6 +58,20 @@ func (s *identity) agentAdminDispatch(w http.ResponseWriter, r *http.Request) {
 			}
 			notFound()
 			return
+		case "enrollments":
+			if method == "GET" {
+				s.agentEnrollmentsList(w, r)
+				return
+			}
+			notFound()
+			return
+		case "install-packages":
+			if method == "POST" {
+				s.agentConfiguredPackageDownload(w, r)
+				return
+			}
+			notFound()
+			return
 		case "groups":
 			if method == "GET" {
 				s.agentGroupsList(w, r)
@@ -146,6 +160,18 @@ func (s *identity) agentAdminDispatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch segs[0] {
+	case "enrollments":
+		if len(segs) == 3 && method == "POST" {
+			r.SetPathValue("id", segs[1])
+			switch segs[2] {
+			case "approve":
+				s.agentEnrollmentApprove(w, r)
+				return
+			case "reject":
+				s.agentEnrollmentReject(w, r)
+				return
+			}
+		}
 	case "registration-keys":
 		if len(segs) == 2 && method == "GET" {
 			r.SetPathValue("id", segs[1])

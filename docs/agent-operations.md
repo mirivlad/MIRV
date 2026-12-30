@@ -5,9 +5,9 @@ included in this repository, version line `0.5.x`. The protocol, API, schema,
 security model and threat model are authoritative in [`agent.md`](agent.md)
 and [ADR 0021](adr/0021-mirv-agent.md). Verification evidence and the list of
 scenarios still awaiting a real target host are in
-[`agent-verification.md`](agent-verification.md). `v0.5.0` was published on
-27.12.2026 (tag `v0.5.0`, schema 51); the current `main` branch is prepared
-for patch release `v0.5.1` (schema 53) and is not published yet. The manual
+[`agent-verification.md`](agent-verification.md). `v0.5.1` was published on
+29.12.2026 (tag `v0.5.1`, schema 53); the current `main` branch is prepared
+for patch release `v0.5.2` (schema 55) and is not published yet. The manual
 release workflow builds/embeds/verifies the unsigned artifact catalog; future
 publication remains an explicit owner approval step and branch pushes never
 publish releases. The configured MIRV server is the trust source; no
@@ -35,10 +35,11 @@ VM or test stand.
 
 ## Requirements
 
-- MIRV server with migrations through the current schema (published v0.5.0
-  schema 51; current `main`/v0.5.1 schema 53: agent foundation 035–048,
+- MIRV server with migrations through the current schema (published v0.5.1
+  schema 53; current `main`/v0.5.2 schema 55: agent foundation 035–048,
   Inventory identity 049–050, unsigned artifact catalog 051, Inventory MCP
-  parity 052 and Runbooks MCP parity 053) and a valid HTTPS public
+  parity 052, Runbooks MCP parity 053, keyless enrollment 054 and inventory
+  status links 055) and a valid HTTPS public
   origin
   (`MIRV_PUBLIC_ORIGIN`). The embedded artifact catalog must contain published
   artifacts before web/script/package downloads and updates can succeed; the
@@ -64,6 +65,76 @@ VM or test stand.
   key it is fixed by the key.
 
 ## Installation
+
+### Configured packages from the install page (0.5.2, default)
+
+Open **Agents → Installation** in the authenticated web UI. The page shows the
+server's released version, platform, registration mode and ready download
+links with short instructions; no artifact table, manifest, SHA-256, byte sizes
+or manual configuration parameters are required.
+
+- **Pending approval (default, no key):** download the package for the target
+  platform. The server embeds its own origin URL into the package; no
+  registration key is present. Linux install with `apt install ./mirv-agent-*.deb`
+  (or the package manager/RPM), Windows with the EXE or MSI (normal elevation
+  is requested; install runs without a console or questions). The service is
+  installed, enabled for automatic start and started by the package. The
+  agent generates a persistent Ed25519 identity, obtains a short-lived
+  single-use server challenge and registers itself into **Agents → Pending
+  approval**. Until an administrator chooses an organization and approves it,
+  the agent has no API credential and no access to data or inventory
+  mutations. Replayed, expired or foreign challenges are rejected without
+  credential rotation; retry after a lost response uses a fresh challenge and
+  keeps the same pending/approved agent id. Repeated connections with the same
+  identity reuse the pending entry (no duplicates); a rejected identity is
+  terminal and is never revived. Pending entries expire after 24 hours without
+  activity (`last_request_at`); the 500-entry queue cap is enforced atomically
+  and the queue has its own pagination in the UI. A temporary `429
+  rate_limited` during first enrollment or later polling writes protected
+  `pending-enrollment.json` with the same persistent identity and a bounded
+  `retry_at` (Retry-After clamped to 1 s–5 min, malformed/missing defaults to
+  30 s), consumes the bootstrap, starts the normal service and retries after
+  the delay (also after a service restart). A rejected identity or invalid
+  configuration remains terminal and is never reported as a successful
+  inventory. Unauthenticated challenge creation (240 per 60 s) and invalid
+  keyless attempts (60 per 15 min) are limited by the client IP; by default
+  that is the TCP peer and all forwarding headers are ignored. Only an
+  explicit `MIRV_TRUSTED_PROXIES` list lets a matching proxy supply
+  `X-Forwarded-For` (right-to-left trusted chain, safe peer fallback), so
+  several independent clients behind Nginx/NAT keep separate buckets. The
+  per-identity enrollment limit (240 valid signed attempts per 15 min) is
+  charged only after a valid Ed25519 signature and a fresh unused one-time
+  challenge; replay/expired/foreign attempts consume no identity quota. On
+  approval the server
+  issues an individual credential and queues the first inventory request; the
+  service completes enrollment and inventory automatically. The agent stores
+  protected local state (`identity.json`, `pending-enrollment.json`, then
+  `config.json`) beside its configuration.
+- **Automatic registration with a key (optional):** create a registration
+  key in **Agents → Registration keys**, or after reload enter a previously
+  saved active key secret in the install page's protected password field
+  (not stored in browser storage or URL). Use the automatic-mode buttons for
+  the target platform. The server validates the key through the authenticated
+  `POST /api/v1/agents/install-packages` (expiry, revocation, max uses,
+  permissions and organization), embeds the server URL, key and
+  organization/bindings only into the returned package, and never places the
+  key in a URL, filename, response header, shared cache or log
+  (`Cache-Control: no-store`). An organization key uses its own organization;
+  an unbound instance key requires explicit organization selection
+  (`organization_required`), while bound instance keys resolve their binding.
+  Invalid/revoked/expired/exhausted keys return `invalid_registration_key`.
+  After first enrollment the key is bootstrap-only, removed with the embedded
+  bootstrap and never needed again.
+- **Extra Shell/PowerShell variants** remain available on the same page for
+  manual installation; they accept `--url` without `--key` (keyless) or with
+  `--key` (automatic), write a protected bootstrap and verify the artifact
+  size/SHA-256 before installing. Linux DEB/RPM packages contain
+  `/etc/mirv-agent/embedded-bootstrap.json`; postinst consumes it (or a
+  operator-supplied `/etc/mirv-agent/bootstrap.json` preseed takes precedence)
+  and removes it. Windows EXE extracts the patched bootstrap into a protected
+  temporary directory; MSI carries it in a hidden base64 property consumed by
+  `install --bootstrap-base64`. Unpatched development artifacts without a
+  release catalog fail closed.
 
 ### Web-generated commands
 
@@ -129,8 +200,11 @@ install -m 0600 /path/to/bootstrap.json /etc/mirv-agent/bootstrap.json
 dpkg -i mirv-agent_0.5.0_amd64.deb      # or rpm -Uvh mirv-agent-0.5.0-1.x86_64.rpm
 ```
 Use the package version matching the release you are deploying (the command
-above shows the published v0.5.0 artifacts; v0.5.1 packages use `0.5.1` and
-preserve existing configuration and credentials on upgrade).
+above shows the published v0.5.0 artifacts; v0.5.1 packages use `0.5.1`, and
+v0.5.2 packages use `0.5.2`; all preserve existing configuration and credentials
+on upgrade). Server-configured packages from **Agents → Installation** embed
+their bootstrap and do not need this preseed file; raw release packages retain
+the unconfigured fallback when installed without a preseed.
 
 Without a preseed file the package post-install invokes `mirv-agent install`
 and enrollment waits for a bootstrap/config; clients must be configured before
@@ -196,7 +270,14 @@ legacy FIFO array migrated atomically), `last-collection.json`,
 `health.json` (secret-free status), `update-state.json`, protected update
 handoff/staging files and `.previous` backup of the installed binary after an
 update. `update-request.json`, `update-handoff`, `update-staged` and
-`update-helper` are used by the privileged update path.
+`update-helper` are used by the privileged update path. Keyless enrollment
+keeps `identity.json` (protected persistent private key) and, while waiting
+for approval, `pending-enrollment.json` beside the config; both are mode `0600`
+(Windows SYSTEM/Administrators ACL) and contain no server credential.
+`pending-enrollment.json` may include `retry_at` after a temporary 429 so the
+existing service resumes after the bounded Retry-After delay even across
+restart. They are preserved on upgrades; uninstall with revoke removes them,
+preserve keeps them.
 
 ## Daily operations
 
@@ -237,6 +318,22 @@ awaiting_restart → succeeded|failed|rolled_back`).
 
 ### Registration keys, credentials and organization lifecycle
 
+- Keyless registration (default): the administrator reviews pending entries
+  in **Agents → Pending approval**, chooses an active organization and
+  approves or rejects. Approval creates the agent and initial enroll request
+  in that organization; the persistent identity receives an individual
+  credential without duplicate agents. Rejection is terminal for that
+  identity. Unauthenticated challenge creation and invalid/replayed keyless
+  attempts are rate-limited by the client IP. The TCP peer is used by
+  default and forwarding headers are ignored; only peers explicitly listed in
+  `MIRV_TRUSTED_PROXIES` may supply a validated `X-Forwarded-For` chain
+  (other headers and malformed chains fall back to the peer). The identity
+  enrollment quota is applied only after a valid signature and fresh
+  challenge, so a foreign public key cannot exhaust a legitimate agent's
+  quota. Pending entries are capped/coalesced to limit spam, and limits are
+  sized for several agents behind one NAT/reverse proxy. `identity.json` is
+  protected host state
+  and must not be copied between hosts; removing it creates a new identity.
 - `instance` keys are created by an instance administrator and must carry or
   resolve an explicit active organization at enrollment. `org` keys are bound
   to one organization and created by its owner/admin. Both support label,
@@ -280,9 +377,20 @@ is no lease, renewal, universal local command journal or arbitrary shell
 execution. Pending requests of the same kind are coalesced (newer cancels
 older pending); running requests can be canceled and late results are treated
 as replayed canceled. Repeated inventory requests always collect fresh state
-and use a new sample ID. Status/last-seen/last-inventory/version history is
-visible in the agent card; `health.json` and diagnostics are redacted and
-never contain credentials, URLs with secrets or arbitrary host data.
+and use a new sample ID. Manual inventory requests from the agent card use the
+same request mechanism; the agent picks them up on its next configuration
+poll (the normal poll interval is 60 seconds) and the card updates with the
+request state and result. The agent card shows connection status separately
+from the latest inventory request state/time and a readable error reason. A
+succeeded request links only to the snapshot resolved from its own
+`result.sample_id` within the same org/agent (including unchanged-state dedup
+receipts); failed/pending requests never borrow a previous snapshot, and the
+last successful inventory is shown separately. Current linked assets and
+discovered devices come from the latest stored snapshot in a separate block
+because historical per-request binding may be unavailable; request/history
+events are localized in RU/EN rather than raw event or error codes.
+`health.json` and diagnostics are redacted and never contain credentials, URLs
+with secrets or arbitrary host data.
 
 Snapshot history stores the first snapshot and each later **changed** state
 after normalization of delivery metadata and known volatile service fields
@@ -362,7 +470,8 @@ tests; no new architecture or signing infrastructure is introduced:
 - `publish` requires a successful CI push run for the exact commit and a new
   release tag allowed by the tag policy. It requires no signing secret or key.
   It requires an explicit `min_version` workflow input, validated as a release
-  version not newer than the tag (`0.5.0` for `v0.5.1`); `build-release.sh`
+  version not newer than the tag (`0.5.0` for `v0.5.1`; recommended `0.5.0`
+  for `v0.5.2`); `build-release.sh`
   requires `--min-version` and rejects missing, malformed or newer values so
   the manifest cannot silently block compatible agent self-updates. It builds
   all 11 supported artifacts (Linux amd64/arm64 binaries and
@@ -383,9 +492,10 @@ tests; no new architecture or signing infrastructure is introduced:
   published release after checking the release, digest and image labels; it
   neither rebuilds nor changes artifacts and ignores `min_version`. Branch
   pushes never trigger the workflow and never publish images, releases or
-  agent artifacts. `v0.5.0` was published on 27.12.2026 with 11 unsigned
-  artifacts whose manifest has `min_version=0.5.0`; `v0.5.1` remains
-  unpublished and requires owner approval.
+  agent artifacts. `v0.5.0` was published on 27.12.2026 and `v0.5.1` on
+  29.12.2026 with 11 unsigned artifacts whose manifest has
+  `min_version=0.5.0`; `v0.5.2` is prepared on `main` and requires independent
+  review, green CI and owner approval.
 
 ### Compatibility with earlier agents and bootstrap files
 
@@ -425,19 +535,20 @@ matches, discrepancies, suggestions, policies and audit, but no plaintext
 registration keys or agent credentials. Protect backups accordingly.
 
 Before any schema upgrade, take a fresh dump and keep the Vault root-key backup
-separate. Migrations 035–053 are forward-only and additive (agent foundation
+separate. Migrations 035–055 are forward-only and additive (agent foundation
 035–048, Inventory identity 049–050, unsigned artifact catalog 051, Inventory
-MCP parity 052 and Runbooks MCP parity 053); never start an older binary on a
-newer schema. `v0.5.0` is schema 51; current `main`/`v0.5.1` is schema 53
-(with migrations 052–053 adding SQL service functions only and no table or
-stored-data rewrite). Migration 051 removes publisher signing
+MCP parity 052, Runbooks MCP parity 053, keyless enrollment 054 and inventory
+status links 055); never start an older binary on a newer schema. `v0.5.0` is
+schema 51; `v0.5.1` is schema 53; current `main`/`v0.5.2` is schema 55
+(054 adds the enrollments table/functions and observation normalization, 055
+replaces API functions without stored-data rewrite). Migration 051 removes publisher signing
 columns/functions and clears derived artifact rows for re-sync of the
 unsigned embedded catalog; existing agent records, credentials, snapshots and
 Inventory data are preserved. The supported rollback is restoring the pre-upgrade dump with the
 matching old image; do not downgrade in place.
-Upgrades from v0.4.0-rc.2 (schema 34) and v0.5.0 (schema 51) and earlier
-supported releases are covered by CI; the release workflow also checks the
-exact release image. The v0.5.0 regression populates Inventory, stock,
+Upgrades from v0.4.0-rc.2 (schema 34), v0.5.0 (schema 51), v0.5.1 (schema 53)
+and earlier supported releases are covered by CI; the release workflow also
+checks the exact release image. The v0.5.0 regression populates Inventory, stock,
 Runbooks attachments and agent data, verifies preservation after migration to
 schema 53, re-runs the migration job, restarts the app and verifies MCP
 access. Restoring an older dump reverts agent records/credentials to
@@ -475,10 +586,15 @@ secret/state after revoking server-side.
 ### Upgrade paths
 
 - Server: use the standard Docker Compose/Portainer migration job; it runs
-  migrations through the current schema (v0.5.0 is schema 51; current
-  branch/v0.5.1 is schema 53) and then starts the app only after readiness.
-  Verify `/healthz`, `/readyz`, agent auth, and a scheduled/manual inventory
-  request.
+  migrations through the current schema (v0.5.0 is schema 51; v0.5.1 is schema
+  53; current branch/v0.5.2 is schema 55) and then starts the app only after
+  readiness. Migration 054 adds keyless enrollments/challenges/functions
+  (single-use challenges, 24-hour stale-pending cleanup, atomic queue cap,
+  package-key metadata validation) and migration 055 adds request-specific
+  snapshot resolution and last-successful/current result fields without
+  rewriting stored data; existing agents, credentials, snapshots, keys,
+  Inventory/stock/Runbooks and audit are preserved. Verify `/healthz`, `/readyz`, agent auth,
+  and a scheduled/manual inventory request.
 - Linux agent: install newer DEB/RPM or re-run `install.sh`/`mirv-agent
   install`; config/credentials are preserved and service restarts. Package
   removal preserves local data unless purge/revoke is explicit.
@@ -486,10 +602,10 @@ secret/state after revoking server-side.
   Verify service `MirvAgent` and local health after upgrade.
 - Self-update: use the admin request/update flow from the configured server
   catalog; check request result and `health.json` version, test rollback in a
-  non-critical host before fleet rollout. `v0.5.1` artifacts declare
-  `min_version=0.5.0`, so an installed 0.5.0 agent can self-update to 0.5.1
-  after the server catalog is updated; older agents below the declared minimum
-  are rejected with `min_version_not_met` and must be upgraded manually.
+  non-critical host before fleet rollout. `v0.5.2` artifacts declare
+  `min_version=0.5.0`, so installed 0.5.0/0.5.1
+  agents can self-update to 0.5.2 after the server catalog is updated; older
+  agents below the declared minimum are rejected with `min_version_not_met` and must be upgraded manually.
   Earlier signed-build agents require a manual reinstall/package upgrade first
   (see compatibility notes above). Real update/rollback on Windows and arm64
   is a post-release owner check.

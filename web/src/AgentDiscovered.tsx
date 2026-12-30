@@ -63,7 +63,7 @@ const labels={
  dialogDetail:'Observation details',version:'Version',linkedAsset:'Asset'}
 };
 
-export function AgentDiscovered({api,orgs,lang,onSessionLost}:{api:Api;orgs:Org[];lang:Lang;onSessionLost:()=>void}){
+export function AgentDiscovered({api,orgs,lang,onSessionLost,initialId}:{api:Api;orgs:Org[];lang:Lang;onSessionLost:()=>void;initialId?:string}){
  const t=labels[lang];
  const [org,setOrg]=useState(''),[match,setMatch]=useState(''),[query,setQuery]=useState(''),[offset,setOffset]=useState(0);
  const [rows,setRows]=useState<Row[]>([]),[loading,setLoading]=useState(false),[error,setError]=useState<unknown>(null),[refresh,setRefresh]=useState(0);
@@ -113,6 +113,7 @@ export function AgentDiscovered({api,orgs,lang,onSessionLost}:{api:Api;orgs:Org[
   setOpenId(id);setDetail(null);setActionError(null);setNotice('');setSelectedAsset('');await loadDetail(id);
  }
  function closeDetail(){setOpenId('');setDetail(null);setDetailError(null);setActionError(null)}
+ useEffect(()=>{if(initialId)void openDetail(initialId)},[initialId])
  async function reloadAll(){setRefresh(x=>x+1)}
  async function matchAction(action:'link_existing'|'create_asset'|'ignore'|'unlink'){
   if(!detail||actionBusy)return;

@@ -90,8 +90,11 @@ try {
 
   if (-not $ServerUrl) { Fail "ServerUrl is required" }
   if (-not $Bootstrap) {
-    if (-not $Key) { Fail "Key is required" }
-    if ($Key -notmatch '^mirvk_[A-Za-z0-9_-]{16,}$') { Fail "invalid registration key" }
+    if ($Key) {
+      if ($Key -notmatch '^mirvk_[A-Za-z0-9_-]{16,}$') { Fail "invalid registration key" }
+    } elseif ($Org -or $Department -or $Location) {
+      Fail "organization binding requires a registration key"
+    }
   }
   if ($ServerUrl -notmatch '^https://' -and $ServerUrl -notmatch '^http://(127\.0\.0\.1|localhost)(:[0-9]+)?$') {
     Fail "HTTPS server URL is required (HTTP allowed only for loopback development)"
@@ -123,8 +126,9 @@ try {
     Protect-Path $enrollmentPath
   } else {
     $enrollment = [ordered]@{
-      server_url = $ServerUrl; key = $Key; os = "windows"; arch = $arch
+      server_url = $ServerUrl; os = "windows"; arch = $arch
     }
+    if ($Key) { $enrollment.key = $Key }
     if ($Org) { $enrollment.org_id = $Org }
     if ($Department) { $enrollment.department_id = $Department }
     if ($Location) { $enrollment.location_id = $Location }

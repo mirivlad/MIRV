@@ -78,8 +78,21 @@ func Install(ctx context.Context, options Options) error {
 	}
 
 	configExists := regularFile(normalized.ConfigPath)
+	pendingExists := enroll.PendingAvailable(normalized.ConfigPath)
 	bootstrapPath := normalized.BootstrapPath
-	if bootstrapPath == "" && normalized.Key != "" {
+	if bootstrapPath == "" && normalized.BootstrapBase64 != "" {
+		raw, err := decodeBootstrapBase64(normalized.BootstrapBase64)
+		if err != nil {
+			return err
+		}
+		created, err := writeRawBootstrapLinux(raw, filepath.Dir(normalized.ConfigPath))
+		if err != nil {
+			return err
+		}
+		bootstrapPath = created
+		defer os.Remove(created)
+	}
+	if bootstrapPath == "" && normalized.ServerURL != "" {
 		created, err := writePropertyBootstrap(normalized)
 		if err != nil {
 			return err
@@ -94,18 +107,24 @@ func Install(ctx context.Context, options Options) error {
 			QueuePath:     normalized.QueuePath,
 			Version:       buildinfo.Version,
 		}); err != nil {
-			if atomicfile.Committed(err) {
+			if errors.Is(err, enroll.ErrPendingApproval) {
+				pendingExists = true
+			} else if errors.Is(err, enroll.ErrEnrollmentRejected) {
+				return errors.New("agent enrollment rejected")
+			} else if atomicfile.Committed(err) {
 				return errors.New("enrollment committed with warning; durability not confirmed")
+			} else {
+				return errors.New("agent enrollment failed")
 			}
-			return errors.New("agent enrollment failed")
+		} else {
+			if err := os.Chown(normalized.ConfigPath, uid, gid); err != nil {
+				return errors.New("protect enrollment configuration failed")
+			}
+			if err := os.Chmod(normalized.ConfigPath, 0600); err != nil {
+				return errors.New("protect enrollment configuration failed")
+			}
+			configExists = true
 		}
-		if err := os.Chown(normalized.ConfigPath, uid, gid); err != nil {
-			return errors.New("protect enrollment configuration failed")
-		}
-		if err := os.Chmod(normalized.ConfigPath, 0600); err != nil {
-			return errors.New("protect enrollment configuration failed")
-		}
-		configExists = true
 	} else if configExists && bootstrapPath != "" {
 		// An upgrade keeps the existing agent identity and credential. Remove
 		// any supplied bootstrap secret instead of enrolling a second agent.
@@ -113,7 +132,18 @@ func Install(ctx context.Context, options Options) error {
 			return errors.New("remove unused bootstrap failed")
 		}
 	}
-	return configureLinuxService(configExists && !normalized.NoStart)
+	for _, name := range []string{"identity.json", "pending-enrollment.json"} {
+		path := filepath.Join(filepath.Dir(normalized.ConfigPath), name)
+		if regularFile(path) {
+			if err := os.Chown(path, uid, gid); err != nil {
+				return errors.New("protect enrollment state failed")
+			}
+			if err := os.Chmod(path, 0600); err != nil {
+				return errors.New("protect enrollment state failed")
+			}
+		}
+	}
+	return configureLinuxService((configExists || pendingExists) && !normalized.NoStart)
 }
 
 func ensureLinuxAccount() (int, int, error) {
@@ -252,6 +282,8 @@ func Uninstall(_ context.Context, options Options) error {
 	if normalized.Credentials == CredentialsRevoke {
 		for _, path := range []string{
 			normalized.ConfigPath,
+			filepath.Join(filepath.Dir(normalized.ConfigPath), "identity.json"),
+			filepath.Join(filepath.Dir(normalized.ConfigPath), "pending-enrollment.json"),
 			filepath.Join(linuxStateDir, "queue.json"),
 			filepath.Join(linuxStateDir, "last-collection.json"),
 			filepath.Join(linuxStateDir, "snapshot-delivery.json"),
@@ -345,6 +377,29 @@ func removeLinuxTemplates() error {
 		}
 	}
 	return nil
+}
+
+func writeRawBootstrapLinux(raw []byte, directory string) (string, error) {
+	file, err := os.CreateTemp(directory, ".bootstrap-*.json")
+	if err != nil {
+		return "", errors.New("create bootstrap file failed")
+	}
+	path := file.Name()
+	if err := file.Chmod(0600); err != nil {
+		_ = file.Close()
+		_ = os.Remove(path)
+		return "", errors.New("write bootstrap failed")
+	}
+	if _, err := file.Write(raw); err != nil {
+		_ = file.Close()
+		_ = os.Remove(path)
+		return "", errors.New("write bootstrap failed")
+	}
+	if err := file.Close(); err != nil {
+		_ = os.Remove(path)
+		return "", errors.New("write bootstrap failed")
+	}
+	return path, nil
 }
 
 func writePropertyBootstrap(options Options) (string, error) {

@@ -106,6 +106,10 @@ test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$base/ready
 owner_sql -c "DELETE FROM public.mirv_schema_migrations WHERE version=60"
 curl --fail --silent "$base/readyz" >/dev/null
 echo 'PASS: future schema refused by older binary'
+# The app's background worker calls scheduler_tick() every 30 seconds as
+# mirv_runtime. Pause that call while the deterministic scheduler scenarios
+# below use committed historical/future fixtures, then restore it below.
+owner_sql -c "REVOKE EXECUTE ON FUNCTION mirv_agent.scheduler_tick(timestamptz) FROM mirv_runtime" >/dev/null
 # Agent schedule hardening SQL checks (task 220)
 AS_ORG='40000000-0000-4000-8000-000000000001'
 AS_A1='40000000-0000-4000-8000-000000000002'
@@ -946,3 +950,4 @@ owner_sql -c "DELETE FROM mirv_agent.enrollments WHERE hostname LIKE 'schema-enr
 owner_sql -c "DELETE FROM mirv_agent.enroll_challenges WHERE origin='$ENROLL_TEST_ORIGIN'"
 owner_sql -c "DELETE FROM mirv_agent.agent_rate_limits WHERE bucket='$limit_bucket'"
 echo 'PASS: keyless challenge single-use/expiry, pending TTL cleanup, atomic queue cap and identity limit'
+owner_sql -c "GRANT EXECUTE ON FUNCTION mirv_agent.scheduler_tick(timestamptz) TO mirv_runtime" >/dev/null

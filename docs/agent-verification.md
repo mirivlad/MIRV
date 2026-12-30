@@ -11,12 +11,13 @@ architecture. The configured MIRV server is the trust source for installation
 and updates; publisher signing, embedded keys, key rotation and GitHub Actions
 signing secrets are not used. `v0.5.1` was published on 29.12.2026 (tag `v0.5.1`, schema 53); future release
 publication remains an explicit owner gate and branch pushes never publish
-releases. `v0.5.3` was published on 30.12.2026 (schema 56). The current branch
-is schema 57 (agent foundation 035–048, Inventory identity 049–050, unsigned
-artifact catalog 051, Inventory MCP parity 052, Runbooks MCP parity 053,
-keyless enrollment approval 054, inventory status links 055, PC adoption 056
-and peripheral review fixes 057) and is prepared for `v0.5.4` on top of
-`v0.5.3`.
+releases. `v0.5.4` was published on 30.12.2026 (schema 57) after `v0.5.2` and
+`v0.5.3`. The current branch is schema 58 (agent foundation 035–048, Inventory
+identity 049–050, unsigned artifact catalog 051, Inventory MCP parity 052,
+Runbooks MCP parity 053, keyless enrollment approval 054, inventory status
+links 055, PC adoption 056, peripheral review fixes 057 and explicit
+peripheral identity fixes 058) and is prepared for `v0.5.5` on top of
+`v0.5.4`.
 
 ## TMS #352 — 0.5.2 acceptance verification
 
@@ -204,8 +205,8 @@ and peripheral review fixes 057) and is prepared for `v0.5.4` on top of
   1.26.12 and legacy Go 1.20.14, Windows-tagged packages/cross-build and Linux
   arm64 build.
 - **Migration 057 and upgrade from 0.5.3:** published 056 is unmodified.
-  `tests/schema-smoke.sh` checks schema 57/privileges/repeat/future refusal;
-  `tests/agent_pc_upgrade.sh` applies 056–057 to a populated schema-055 DB;
+  `tests/schema-smoke.sh` checks schema 58/privileges/repeat/future refusal;
+  `tests/agent_pc_upgrade.sh` applies 056–058 to a populated schema-055 DB;
   `tests/agent_pc_review_upgrade.sh` builds a populated schema-056 DB with an
   erroneous same-model monitor link, applies 057, verifies existing cards,
   serials and active links are untouched, exactly the conflicting link gets an
@@ -231,6 +232,39 @@ and peripheral review fixes 057) and is prepared for `v0.5.4` on top of
   schema/restore/upgrade smoke, full `tests/compose-smoke.sh`, and exact-SHA
   CI before merge/release. Windows/arm64 runtime and unprivileged DMI
   limitations remain declared below.
+
+## TMS #380 independent-review rework — 0.5.5 verification
+
+- **Linux/Windows collectors:** `TestLinuxGPUCollectorFinalPCIBDFBehindBridge`
+  verifies two endpoint GPUs behind one shared bridge path without
+  `PCI_SLOT_NAME`, repeated endpoint deduplication by final BDF, and
+  `pciAddressFromPath` selecting the last path component. Windows unique-serial
+  matching and cross-build checks remain unchanged and run on Go 1.26.12 and
+  legacy Go 1.20.14.
+- **Peripheral identity (migration 058):** `peripheral_strong_match` limits
+  automatic strong matching to serial/inventory identifiers (EDID hash no
+  longer auto-merges); `peripheral_asset_has_strong` includes the card's own
+  normalized `inventory_number`; preview marks weak model/name suggestions as
+  `ambiguous`; adopt rejects unselected ambiguity, accepts explicit validated
+  `asset_id`, supports explicit `create_new:true` without bypassing a strong
+  candidate, and keeps shared-printer explicit reuse atomic and idempotent.
+  Legacy weak-name/EDID/inventory links are flagged as open
+  `peripheral_link_review` discrepancies without changing cards/links.
+- **Upgrade:** new `tests/agent_pc_review_058_upgrade.sh` upgrades a populated
+  schema-057 (0.5.4) database and verifies preservation, expected
+  `weak_identity_unverified`/`strong_identifier_unverified` discrepancies,
+  strong-helper/candidate/preview/privilege behavior and repeat migration;
+  `tests/agent_pc_review_upgrade.sh` and `tests/agent_pc_upgrade.sh` cover
+  schema-056/055 through 058. CI/release run `MIRV_UPGRADE_FROM=v0.5.4`.
+- **API and UI/Playwright:** `tests/agent-pc-adoption-smoke.py` adds two
+  identical serial-less monitors (same EDID and no strong ID), explicit
+  `create_new`, strong-conflict bypass refusal, inventory-number-only card and
+  explicit shared-printer reuse/concurrency. `web/agent-pc-smoke.mjs` adds
+  explicit printer selection and serial-less monitor create/choice flows in
+  Chromium and Firefox.
+- **Self-review/CI:** exact-SHA CI, main push CI, full local
+  `MIRV_FIREFOX_SMOKE=1 ./tests/compose-smoke.sh`, Go test/vet/race on both
+  toolchains, Windows-tagged compilation/cross-build and Linux arm64 build.
 
 Post-0.5.0 work on `main` (TMS #316–#318, #226, #351) added Inventory/Stock/
 Runbooks MCP parity, Runbook attachment deletion UI and an explicit validated
@@ -387,7 +421,7 @@ but remain post-release owner practical tests:
 5. **PowerShell** if `pwsh` is unavailable: syntax/selector check is skipped
    locally when missing and runs in CI when available.
 6. **Release publication**: `v0.5.1` was published on 29.12.2026; owner must
-   approve publication of the prepared `v0.5.4` (`v0.5.2`/`v0.5.3` are
+   approve publication of the prepared `v0.5.5` (`v0.5.2`–`v0.5.4` are
    published); the manual
    release workflow builds/verifies the unsigned catalog/image and requires no
    signing keys or secrets. Repository default catalog remains empty and
@@ -416,8 +450,9 @@ MIRV_UPGRADE_FROM=v0.5.1 ./tests/org-upgrade-smoke.sh # filled v0.5.1 schema 53-
 ```
 
 For TMS #380 the targeted scripts are `tests/agent_pc_upgrade.sh`,
-`tests/agent-pc-adoption-smoke.py`, `tests/agent-pc-e2e.sh` and
-`web/agent-pc-smoke.mjs` in addition to the regression commands above.
+`tests/agent_pc_review_058_upgrade.sh`, `tests/agent-pc-adoption-smoke.py`,
+`tests/agent-pc-e2e.sh` and `web/agent-pc-smoke.mjs` in addition to the
+regression commands above.
 
 CI on PR #10 (branch `agent-0.5-control`) runs:
 `prototype`, `foundation` (frontend build/audit, root Go test/vet/race/vuln,
@@ -427,7 +462,7 @@ vulnerability scan), reproducible builds for all four artifacts, installer
 packaging/unsigned update/Linux container e2e, and release build/exact image
 serving/install smoke (`agent-release`). CI result for the final commit is
 tracked in TMS #300/PR #10; task #225 remains a stage record. Current `main`
-and v0.5.4 PR CI additionally run the `v0.5.0`/`v0.5.1`/`v0.5.3` upgrade regressions,
+and v0.5.5 PR CI additionally run the `v0.5.0`/`v0.5.1`/`v0.5.3`/`v0.5.4` upgrade regressions,
 the explicit `min_version=0.5.0` release manifest checks and configured
 keyless/auto package e2e; no release is published until all required checks
 are green, independent review is complete and the owner approves publication

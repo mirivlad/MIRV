@@ -83,6 +83,7 @@ type agentAdoptPeripheral struct {
 	Include         bool    `json:"include"`
 	InventoryNumber *string `json:"inventory_number"`
 	AssetID         *string `json:"asset_id"`
+	CreateNew       *bool   `json:"create_new,omitempty"`
 }
 
 func (s *identity) agentAdopt(w http.ResponseWriter, r *http.Request) {

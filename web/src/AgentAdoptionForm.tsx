@@ -26,7 +26,7 @@ const labels={
   components:'Внутренние комплектующие',noComponents:'Внутренние комплектующие не обнаружены.',
   peripherals:'Подключённая периферия',peripheralsHint:'Мониторы и принтеры учитываются как отдельные активы со связью с ПК. Клавиатуры, мыши и прочую периферию можно оставить наблюдаемой или выбрать для учёта.',
   includePeripheral:'Учесть как отдельный актив',observedOnly:'Оставить наблюдаемой',existingCard:'Будет связана существующая карточка',
-  chooseExisting:'Выберите существующую карточку',createNew:'Будет создан отдельный актив',peripheralInventory:'Инвентарный номер периферии (необязательно)',
+  chooseExisting:'Выберите существующую карточку',possibleCards:'Возможные карточки',createNew:'Будет создан отдельный актив',createNewChoice:'Создать новую карточку',peripheralInventory:'Инвентарный номер периферии (необязательно)',
   noPeripherals:'Подключённая периферия не обнаружена.',componentWillCreate:'Будет создана новая карточка комплектующей',
   componentWillReuse:'Будет связана существующая карточка',componentConflict:'Конфликт: существующая карточка в другом месте; после принятия будет предложено перемещение или установка',
   componentAmbiguous:'Неоднозначно: требуется ручное решение по комплектующей',componentSkipped:'Пропущено',
@@ -37,7 +37,7 @@ const labels={
   submitCreate:'Принять на учёт',submitLink:'Привязать к карточке',submitting:'Сохранение…',cancel:'Отмена',
   searchAssets:'Поиск существующего актива',searchPlaceholder:'Название, инвентарный или серийный номер',find:'Найти',searching:'Поиск…',
   selectAsset:'Выберите карточку актива',noAssets:'Карточки не найдены',assetOption:'название',serial:'серийный',inventory:'инв. №',
-  invalidForm:'Укажите название актива и корректные данные.',ambiguousPeripheral:'Для неоднозначной периферии выберите существующую карточку или оставьте её наблюдаемой.',
+  invalidForm:'Укажите название актива и корректные данные.',ambiguousPeripheral:'Для неоднозначной периферии выберите существующую карточку, создайте новую или оставьте её наблюдаемой.',
   loadingAssets:'Загрузка карточек…',previewHostName:'Название',previewHostKind:'Тип',previewSerial:'Серийный номер',previewAccounting:'Учёт',
   previewCount:'Комплектующих: создаётся {c}, используется существующих {r}, конфликтов/неоднозначностей {w}',previewPeripherals:'Периферии: учитывается {i}, наблюдается {o}',
   noStrongSerial:'Серийный номер не определён',yes:'Да',no:'Нет'},
@@ -51,7 +51,7 @@ const labels={
   components:'Internal components',noComponents:'No internal components discovered.',
   peripherals:'Connected peripherals',peripheralsHint:'Monitors and printers are accounted as separate assets linked to the PC. Keyboards, mice and other peripherals can remain observed or be selected for accounting.',
   includePeripheral:'Account as a separate asset',observedOnly:'Leave observed',existingCard:'Existing card will be linked',
-  chooseExisting:'Choose an existing card',createNew:'A separate asset will be created',peripheralInventory:'Peripheral inventory number (optional)',
+  chooseExisting:'Choose an existing card',possibleCards:'Possible cards',createNew:'A separate asset will be created',createNewChoice:'Create a new card',peripheralInventory:'Peripheral inventory number (optional)',
   noPeripherals:'No connected peripherals discovered.',componentWillCreate:'A new component card will be created',
   componentWillReuse:'An existing card will be linked',componentConflict:'Conflict: an existing card is elsewhere; a move or install proposal will appear after acceptance',
   componentAmbiguous:'Ambiguous: a manual component decision is required',componentSkipped:'Skipped',
@@ -62,7 +62,7 @@ const labels={
   submitCreate:'Accept into accounting',submitLink:'Link to card',submitting:'Saving…',cancel:'Cancel',
   searchAssets:'Search existing assets',searchPlaceholder:'Name, inventory or serial number',find:'Find',searching:'Searching…',
   selectAsset:'Choose an asset card',noAssets:'No cards found',assetOption:'name',serial:'serial',inventory:'inv. no.',
-  invalidForm:'Enter an asset name and valid values.',ambiguousPeripheral:'For an ambiguous peripheral choose an existing card or leave it observed.',
+  invalidForm:'Enter an asset name and valid values.',ambiguousPeripheral:'For an ambiguous peripheral choose an existing card, create a new card or leave it observed.',
   loadingAssets:'Loading cards…',previewHostName:'Name',previewHostKind:'Type',previewSerial:'Serial number',previewAccounting:'Accounting',
   previewCount:'Components: {c} created, {r} reused, {w} conflicts/ambiguous',previewPeripherals:'Peripherals: {i} accounted, {o} observed',
   noStrongSerial:'Serial number not determined',yes:'Yes',no:'No'}
@@ -99,7 +99,7 @@ export function AgentAdoptionForm({api,orgs,lang,detail,mode,onAdopted,onSession
     const next={...prev};
     for(const item of p.peripherals||[]){
      if(!next[item.observation_id]){
-      const preferred=item.candidates?.length===1?item.candidates[0].asset_id:'';
+      const preferred=item.action==='reuse'&&item.candidates?.length===1?item.candidates[0].asset_id:'';
       const includeDefault=(item.peripheral_kind==='monitor'||item.peripheral_kind==='printer')&&item.action!=='ambiguous';
       next[item.observation_id]={include:includeDefault,inventory_number:'',asset_id:preferred};
      }
@@ -141,9 +141,16 @@ export function AgentAdoptionForm({api,orgs,lang,detail,mode,onAdopted,onSession
   for(const p of activePreview.peripherals||[]){
    const ch=choices[p.observation_id]||{include:false,inventory_number:'',asset_id:''};
    if(!ch.include)continue;
-   if(p.action==='ambiguous'&&!ch.asset_id){setFailure(t.ambiguousPeripheral);return}
-   const row:Record<string,unknown>={observation_id:p.observation_id,include:true,inventory_number:ch.inventory_number||null};
-   if(ch.asset_id)row.asset_id=ch.asset_id;
+   const candidates=p.candidates||[];
+   const strongAmbiguous=candidates.some(c=>c.reason==='strong');
+   const createNew=ch.asset_id==='__new__'&&!strongAmbiguous;
+   const chosenId=createNew?'':ch.asset_id;
+   if(p.action==='ambiguous'&&!chosenId&&!createNew){setFailure(t.ambiguousPeripheral);return}
+   const isNew=createNew||candidates.length===0;
+   const row:Record<string,unknown>={observation_id:p.observation_id,include:true,
+    inventory_number:isNew?(ch.inventory_number||null):null};
+   if(chosenId)row.asset_id=chosenId;
+   if(createNew)row.create_new=true;
    peripherals.push(row);
   }
   const body=mode==='link'
@@ -219,19 +226,25 @@ export function AgentAdoptionForm({api,orgs,lang,detail,mode,onAdopted,onSession
     {visiblePeripherals.length===0?<p className="muted">{t.noPeripherals}</p>:<ul className="agent-preview-list agent-peripherals-list">
      {visiblePeripherals.map(p=>{
       const ch=choices[p.observation_id]||{include:false,inventory_number:'',asset_id:''};
-      const multi=p.candidates.length>1;
-      return <li key={p.observation_id} data-peripheral-preview={p.observation_id} data-kind={p.peripheral_kind}>
+      const candidates=p.candidates||[];
+      const strongCandidates=candidates.some(c=>c.reason==='strong');
+      const ambiguous=candidates.length>0&&p.action==='ambiguous';
+      const forceChoice=ambiguous||(p.action==='reuse'&&candidates.length>1);
+      const allowNew=ambiguous&&!strongCandidates;
+      const showInventory=ch.include&&(candidates.length===0||(ch.asset_id==='__new__'&&allowNew));
+      return <li key={p.observation_id} data-peripheral-preview={p.observation_id} data-kind={p.peripheral_kind} data-action={p.action}>
        <div className="agent-peripheral-info">
         <strong>{p.name}</strong> <span className="agent-pill">{peripheralLabel(p.peripheral_kind,lang)}</span>
         <div className="agent-sub">{p.manufacturer||''}{p.serial_number?` · S/N ${p.serial_number}`:''}</div>
-        {p.candidates.length===1&&<div className="muted">{t.existingCard}: {candidateLabel(p.candidates[0])}</div>}
-        {p.candidates.length>1&&<div className="muted">{t.chooseExisting}: {p.candidates.map(candidateLabel).join('; ')}</div>}
+        {p.action==='reuse'&&candidates.length===1&&<div className="muted">{t.existingCard}: {candidateLabel(candidates[0])}</div>}
+        {ambiguous&&<div className="muted">{t.possibleCards}: {candidates.map(candidateLabel).join('; ')}</div>}
+        {p.action==='reuse'&&candidates.length>1&&<div className="muted">{t.chooseExisting}: {candidates.map(candidateLabel).join('; ')}</div>}
        </div>
        <div className="agent-peripheral-controls">
         <label className="agent-check"><input type="checkbox" data-peripheral-include={p.observation_id} checked={ch.include} disabled={busy} onChange={e=>updateChoice(p.observation_id,{include:e.target.checked})}/><span>{ch.include?t.includePeripheral:t.observedOnly}</span></label>
-        {ch.include&&multi&&<label className="agent-field"><span>{t.chooseExisting}</span><select data-peripheral-asset={p.observation_id} value={ch.asset_id} disabled={busy} onChange={e=>updateChoice(p.observation_id,{asset_id:e.target.value})}><option value="">{t.chooseExisting}</option>{p.candidates.map(c=><option key={c.asset_id} value={c.asset_id}>{candidateLabel(c)}</option>)}</select></label>}
-        {ch.include&&p.candidates.length===0&&<label className="agent-field"><span>{t.peripheralInventory}</span><input data-peripheral-inventory={p.observation_id} maxLength={128} value={ch.inventory_number} disabled={busy} onChange={e=>updateChoice(p.observation_id,{inventory_number:e.target.value})}/></label>}
-        {ch.include&&p.candidates.length===0&&<span className="muted">{t.createNew}</span>}
+        {ch.include&&forceChoice&&<label className="agent-field"><span>{t.chooseExisting}</span><select data-peripheral-asset={p.observation_id} value={ch.asset_id} disabled={busy} onChange={e=>updateChoice(p.observation_id,{asset_id:e.target.value})}><option value="">{t.chooseExisting}</option>{candidates.map(c=><option key={c.asset_id} value={c.asset_id}>{candidateLabel(c)}</option>)}{allowNew&&<option value="__new__">{t.createNewChoice}</option>}</select></label>}
+        {showInventory&&<label className="agent-field"><span>{t.peripheralInventory}</span><input data-peripheral-inventory={p.observation_id} maxLength={128} value={ch.inventory_number} disabled={busy} onChange={e=>updateChoice(p.observation_id,{inventory_number:e.target.value})}/></label>}
+        {showInventory&&<span className="muted">{t.createNew}</span>}
        </div>
       </li>;
      })}

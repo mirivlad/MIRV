@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Sourced by compose-smoke.sh with dc/env ready. Builds an isolated schema-056
 # (0.5.3) database containing a previously erroneous same-model monitor link,
-# applies new migration 057, and verifies non-destructive detection plus new
+# applies migrations 057-058, and verifies non-destructive detection plus new
 # candidate rules.
 set -euo pipefail
 tmpdb="mirv_pc_review_upgrade_$$"
@@ -23,7 +23,7 @@ cleanup_review_upgrade() { admin_psql -c "DROP DATABASE IF EXISTS $tmpdb WITH (F
 trap 'cleanup_review_upgrade; if [[ -n "$prev_exit_trap" ]]; then eval "$prev_exit_trap"; fi' EXIT
 for f in cmd/mirv/migrations/*.sql; do
   case "$f" in
-    *057_inventory_pc_review_fixes.sql) continue ;;
+    *057_inventory_pc_review_fixes.sql|*058_inventory_pc_identity_fixes.sql) continue ;;
   esac
   "${dc[@]}" exec -T -e PGPASSWORD="$MIRV_DB_OWNER_PASSWORD" db \
     psql -X -q -h 127.0.0.1 -U mirv_owner -d "$tmpdb" -v ON_ERROR_STOP=1 < "$f"
@@ -89,18 +89,20 @@ INSERT INTO mirv_auth.sessions(token_hash,user_id,expires_at) VALUES
  (sha256(convert_to('review-upgrade-session','UTF8')),'a9000000-0000-4000-8000-000000000001',now()+interval '1 hour');
 SQL
 
-# Apply migration 057 with the new image against the populated schema-056 DB.
+# Apply migrations 057-058 with the new image against the populated schema-056 DB.
 "${dc[@]}" run --rm --no-deps -e MIRV_DB_NAME="$tmpdb" migrate
-test "$(db_psql -c 'SELECT max(version) FROM public.mirv_schema_migrations')" = 57
+test "$(db_psql -c 'SELECT max(version) FROM public.mirv_schema_migrations')" = 58
 # Existing cards and links are preserved, including the old erroneous link.
 test "$(db_psql -c "SELECT count(*) FROM mirv_inv.assets WHERE org_id='b9000000-0000-4000-8000-000000000001'")" = 3
 test "$(db_psql -c "SELECT serial_number FROM mirv_inv.assets WHERE id='e9000000-0000-4000-8000-000000000001'")" = 'REVIEW-DISTINCT-1'
 test "$(db_psql -c "SELECT serial_number FROM mirv_inv.assets WHERE id='e9000000-0000-4000-8000-000000000002'")" = 'REVIEW-DISTINCT-2'
 test "$(db_psql -c "SELECT count(*) FROM mirv_agent.observation_assets WHERE removed_at IS NULL")" = 4
 test "$(db_psql -c "SELECT asset_id FROM mirv_agent.observation_assets WHERE observation_id='f9000000-0000-4000-8000-000000000003' AND removed_at IS NULL")" = 'e9000000-0000-4000-8000-000000000001'
-# Only the conflicting legacy link is reported as an open discrepancy.
-test "$(db_psql -c "SELECT count(*) FROM mirv_agent.discrepancies WHERE org_id='b9000000-0000-4000-8000-000000000001'")" = 1
-test "$(db_psql -c "SELECT observation_id||'|'||asset_id||'|'||status||'|'||(details->>'reason')||'|'||(details->>'issue')||'|'||(details->>'observed_serial')||'|'||(details->>'target_serial') FROM mirv_agent.discrepancies")" = 'f9000000-0000-4000-8000-000000000003|e9000000-0000-4000-8000-000000000001|open|peripheral_link_review|strong_identifier_conflict|REVIEW-DISTINCT-2|REVIEW-DISTINCT-1'
+# The conflicting monitor link and the legacy weak printer link are reported
+# as open discrepancies without touching cards or links.
+test "$(db_psql -c "SELECT count(*) FROM mirv_agent.discrepancies WHERE org_id='b9000000-0000-4000-8000-000000000001'")" = 2
+test "$(db_psql -c "SELECT observation_id||'|'||asset_id||'|'||status||'|'||(details->>'reason')||'|'||(details->>'issue')||'|'||(details->>'observed_serial')||'|'||(details->>'target_serial') FROM mirv_agent.discrepancies WHERE observation_id='f9000000-0000-4000-8000-000000000003'")" = 'f9000000-0000-4000-8000-000000000003|e9000000-0000-4000-8000-000000000001|open|peripheral_link_review|strong_identifier_conflict|REVIEW-DISTINCT-2|REVIEW-DISTINCT-1'
+test "$(db_psql -c "SELECT observation_id||'|'||asset_id||'|'||status||'|'||(details->>'reason')||'|'||(details->>'issue') FROM mirv_agent.discrepancies WHERE observation_id='f9000000-0000-4000-8000-000000000004'")" = 'f9000000-0000-4000-8000-000000000004|e9000000-0000-4000-8000-000000000003|open|peripheral_link_review|weak_identity_unverified'
 # Detail API exposes the discrepancy without hiding the legacy link.
 detail_json="$(runtime_psql -c "SELECT mirv_agent.discovered_detail(sha256(convert_to('review-upgrade-session','UTF8')),'f9000000-0000-4000-8000-000000000003'::uuid)")"
 test "$(db_psql -c "SELECT (('$detail_json'::jsonb)->'matches'->0->>'asset_id')")" = 'e9000000-0000-4000-8000-000000000001'
@@ -116,7 +118,7 @@ candp="$(db_psql -c "SELECT mirv_agent.peripheral_candidates('b9000000-0000-4000
 test "$(db_psql -c "SELECT jsonb_array_length('$candp'::jsonb)")" = 1
 test "$(db_psql -c "SELECT ('$candp'::jsonb)->0->>'asset_id'")" = 'e9000000-0000-4000-8000-000000000003'
 test "$(db_psql -c "SELECT ('$candp'::jsonb)->0->>'reason'")" = name
-echo 'PASS: schema-056 (0.5.3) upgrade preserves cards/links, flags erroneous monitor link without destructive fix and keeps printer reuse'
+echo 'PASS: schema-056 (0.5.3) upgrade through 058 preserves cards/links, flags conflicting monitor and weak legacy printer links non-destructively and keeps candidate rules'
 cleanup_review_upgrade
 trap - EXIT
 if [[ -n "$prev_exit_trap" ]]; then eval "$prev_exit_trap"; fi

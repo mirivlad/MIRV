@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Sourced by compose-smoke.sh with dc/env ready. Builds an isolated schema-055
-# (0.5.2) database with legacy Inventory/Agent data, applies migrations 056-057 via
+# (0.5.2) database with legacy Inventory/Agent data, applies migrations 056-058 via
 # the new image and verifies preservation plus the new PC acceptance service.
 set -euo pipefail
 tmpdb="mirv_pc_upgrade_$$"
@@ -22,13 +22,13 @@ cleanup_upgrade() { admin_psql -c "DROP DATABASE IF EXISTS $tmpdb WITH (FORCE)" 
 trap 'cleanup_upgrade; if declare -F cleanup >/dev/null 2>&1; then cleanup; fi' EXIT
 for f in cmd/mirv/migrations/*.sql; do
   case "$f" in
-    *056_inventory_pc_adoption.sql|*057_inventory_pc_review_fixes.sql) continue ;;
+    *056_inventory_pc_adoption.sql|*057_inventory_pc_review_fixes.sql|*058_inventory_pc_identity_fixes.sql) continue ;;
   esac
   "${dc[@]}" exec -T -e PGPASSWORD="$MIRV_DB_OWNER_PASSWORD" db \
     psql -X -q -h 127.0.0.1 -U mirv_owner -d "$tmpdb" -v ON_ERROR_STOP=1 < "$f"
 done
 # Record migration history for the already applied 001-055 schema so the new
-# migration service can apply 056-057 and verify exact checksums.
+# migration service can apply 056-058 and verify exact checksums.
 db_psql <<'SQLMETA' >/dev/null
 CREATE TABLE public.mirv_schema_migrations (version integer PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now());
 REVOKE ALL ON public.mirv_schema_migrations FROM PUBLIC;
@@ -110,9 +110,9 @@ INSERT INTO mirv_auth.sessions(token_hash,user_id,expires_at) VALUES
  (sha256(convert_to('upgrade-session','UTF8')),'a8000000-0000-4000-8000-000000000001',now()+interval '1 hour');
 SQL
 
-# Apply migrations 056-057 with the new image against the populated schema-055 DB.
+# Apply migrations 056-058 with the new image against the populated schema-055 DB.
 "${dc[@]}" run --rm --no-deps -e MIRV_DB_NAME="$tmpdb" migrate >/dev/null
-test "$(db_psql -c 'SELECT max(version) FROM public.mirv_schema_migrations')" = 57
+test "$(db_psql -c 'SELECT max(version) FROM public.mirv_schema_migrations')" = 58
 test "$(db_psql -c 'SELECT count(*) FROM mirv_inv.assets')" = 3
 test "$(db_psql -c 'SELECT count(*) FROM mirv_inv.history')" = 2
 test "$(db_psql -c "SELECT count(*) FROM mirv_inv.links WHERE asset_id='e8000000-0000-4000-8000-000000000001' AND target_asset_id='e8000000-0000-4000-8000-000000000003'")" = 1

@@ -1,12 +1,9 @@
 # M.I.R.V. 0.5.2 — installation, registration and inventory results (release notes)
 
-Status: prepared for patch release `v0.5.2` from `main`; **not published yet**.
-`v0.5.1` (tag `v0.5.1`, schema 53, published 2026-12-29) remains the latest
-published release until the exact release commit passes green CI and
-independent review. Publication requires explicit owner approval and the
-manual `Release` workflow on `main` with `operation=publish` and an explicit
-`min_version`; branch pushes never publish releases. This is a development
-release, not a production-readiness guarantee.
+Status: published patch release `v0.5.2` (tag `v0.5.2`, schema 55, published
+2026-12-30). Publication used the manual `Release` workflow on `main` with
+`operation=publish` and an explicit `min_version`; branch pushes never publish
+releases. This is a development release, not a production-readiness guarantee.
 
 ## Fixes and changes
 

@@ -25,13 +25,14 @@ is_running() {
   [ -f "$PIDFILE" ] || return 1
   pid=$(cat "$PIDFILE" 2>/dev/null || true)
   [ -n "$pid" ] || return 1
-  if kill -0 "$pid" 2>/dev/null; then
-    state=$(sed -n 's/^.*) \([A-Z]\).*$/\1/p' "/proc/$pid/stat" 2>/dev/null || true)
-    [ "$state" != "Z" ] && return 0
-  fi
   # The unprivileged agent checks readiness via this init script; it cannot
   # signal the root-owned watcher, so allow a readable live proc entry as proof.
-  [ -r "/proc/$pid/stat" ] && [ "$(sed -n 's/^.*) \([A-Z]\).*$/\1/p' "/proc/$pid/stat" 2>/dev/null || true)" != "Z" ]
+  if [ -r "/proc/$pid/stat" ]; then
+    state=$(sed -n 's/^.*) \([A-Z]\).*$/\1/p' "/proc/$pid/stat" 2>/dev/null || true)
+    [ -n "$state" ] && [ "$state" != "Z" ]
+    return
+  fi
+  kill -0 "$pid" 2>/dev/null
 }
 
 recover_daemon() {
